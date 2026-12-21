@@ -44,7 +44,7 @@ def test_smoke_cli_compiles_svg_to_native_editable_pptx(tmp_path: Path) -> None:
         "--output",
         str(output_pptx),
     ]
-    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    result = subprocess.run(cmd, capture_output=True, encoding="utf-8", check=False)
     assert result.returncode == 0, f"Smoke CLI failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
     assert output_pptx.is_file()
 

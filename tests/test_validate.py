@@ -157,6 +157,8 @@ def test_templates(tmp_path, capsys, spec):
     assert check(capsys, 1, *args) == [("TEMPLATE_DIR", "$.theme.template_dir", None)]
     layouts = tmp_path / "brand" / "layouts"
     layouts.mkdir(parents=True)
+    write(layouts.parent / "brand.json", {})
+    write(layouts.parent / "catalog.md", "# Brand")
     assert check(capsys, 1, *args) == [("ELEMENT_REF", "$.slides[1].element_refs[0]", 2)]
     write(layouts / "logo.svg", svg(""))
     check(capsys, 0, *args)

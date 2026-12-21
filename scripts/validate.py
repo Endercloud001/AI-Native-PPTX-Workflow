@@ -121,7 +121,7 @@ def _inside(root, name):
 
 
 def check_template_refs(path, spec, templates_root):
-    """Resolve template_dir under templates_root and element files under template_dir."""
+    """Resolve template_dir under templates_root and all files under template_dir."""
     root = Path(templates_root).resolve()
     name = spec["theme"].get("template_dir", "").strip()
     directory = _inside(root, name)
@@ -129,7 +129,18 @@ def check_template_refs(path, spec, templates_root):
         return [Issue(path, "$.theme.template_dir", "TEMPLATE_DIR",
                       f"Expected a template directory under {root}, got {name!r}")]
     errors = []
+    for filename in ("brand.json", "catalog.md"):
+        entry = _inside(directory, filename)
+        if not entry or not entry.is_file():
+            errors.append(Issue(path, "$.theme.template_dir", "TEMPLATE_METADATA",
+                                f"Missing {filename} under {directory}"))
     for i, slide in enumerate(spec["slides"]):
+        ref = slide.get("template_layout_ref")
+        if ref:
+            layout = _inside(directory, ref)
+            if not layout or not layout.is_file():
+                errors.append(Issue(path, f"$.slides[{i}].template_layout_ref", "LAYOUT_REF",
+                                    f"Missing template layout {ref!r} under {directory}", i + 1))
         for j, ref in enumerate(slide.get("element_refs", [])):
             element = _inside(directory, ref)
             if not element or not element.is_file():
@@ -166,7 +177,9 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
     theme = data["theme"]
     if theme["source_type"] == "user_template" and not theme.get("template_dir", "").strip():
         errors.append(Issue(path, "$.theme.template_dir", "TEMPLATE_REQUIRED", "Specify template_dir"))
-    elif check_templates and (theme.get("template_dir") or any(s.get("element_refs") for s in slides)):
+    elif check_templates and (theme.get("template_dir") or any(
+        s.get("template_layout_ref") or s.get("element_refs") for s in slides
+    )):
         errors.extend(check_template_refs(path, data, templates_root))
     if outline:
         related = []
@@ -313,7 +326,7 @@ def main(argv=None):
             command.add_argument("--outline", type=Path)
             command.add_argument("--templates-root", type=Path, default=ROOT / "templates")
             command.add_argument("--check-templates", action="store_true",
-                                 help="Check template_dir under templates-root and element_refs "
+                                 help="Check template_dir under templates-root, metadata, layout and element files "
                                       "relative to that directory.")
     try:
         args = vars(parser.parse_args(argv))
