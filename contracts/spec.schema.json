@@ -218,8 +218,7 @@
                     "table",
                     "svg_chart",
                     "svg_diagram",
-                    "quote",
-                    "image_slot"
+                    "quote"
                   ]
                 },
                 "content": {
@@ -229,6 +228,7 @@
             }
           },
           "image_slot": {
+            "description": "单页唯一的权威配图槽位声明（禁止在 blocks[].kind 中声明 image_slot）。",
             "type": "object",
             "required": [
               "prompt",

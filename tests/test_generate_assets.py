@@ -166,6 +166,7 @@ def make_spec(
             "fonts": dict(FONTS),
         },
         "pilot_slides": [1],
+        "pilot_approved_by_user": True,
         "slides": slides,
     }
 
@@ -808,3 +809,58 @@ def test_spec_json_input_path_uses_spec_dir_assets(tmp_path, monkeypatch, capsys
         spec_data["slides"][1]["image_slot"]["resolved_asset_path"] == relative
     )
     assert "resolved_asset_path" not in spec_data["slides"][0]
+
+
+def test_blocks_image_slot_kind_rejected_by_schema_and_generate_assets(
+    tmp_path, monkeypatch, capsys
+):
+    clear_image_env(monkeypatch)
+    deck, spec = make_deck(tmp_path, image_slides=(), name="blocks-image-slot")
+    spec["slides"][0]["blocks"].append(
+        {
+            "block_id": "legacy-slot",
+            "kind": "image_slot",
+            "content": {
+                "prompt": DEFAULT_PROMPT,
+                "aspect_ratio": "16:9",
+                "fallback_mode": "vector_only",
+            },
+        }
+    )
+    spec_path = deck / "03_spec.json"
+    spec_path.write_text(
+        json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    # Schema validation must reject blocks[].kind == "image_slot" explicitly.
+    issues = validate.validate_spec(spec_path)
+    assert any(
+        issue.code == "SCHEMA_enum" and "blocks[1].kind" in issue.path
+        for issue in issues
+    ), f"Expected SCHEMA_enum for blocks[].kind == 'image_slot', got {issues}"
+
+    # generate_assets must fail explicitly rather than silently returning no_image_slots.
+    with pytest.raises(generate_assets.GenerateAssetsError, match="image_slot"):
+        generate_assets.generate_assets(deck, env={})
+
+    code = generate_assets.main([str(deck), "--json"])
+    captured = capsys.readouterr()
+    assert code != 0
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False
+    assert "image_slot" in payload["error"]
+    assert "blocks" in captured.err
+
+
+def test_non_dict_top_level_image_slot_raises_error_instead_of_silent_ignore(
+    tmp_path, monkeypatch
+):
+    clear_image_env(monkeypatch)
+    deck, spec = make_deck(tmp_path, image_slides=(), name="bad-slot-type")
+    spec["slides"][1]["image_slot"] = "not-an-object"
+    (deck / "03_spec.json").write_text(
+        json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    with pytest.raises(generate_assets.GenerateAssetsError, match="slide 2"):
+        generate_assets.generate_assets(deck, env={})
