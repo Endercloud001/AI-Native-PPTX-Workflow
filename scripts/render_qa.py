@@ -6,6 +6,7 @@ import gc
 import json
 import math
 import multiprocessing
+import re
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,18 @@ from pptx import Presentation
 PROGIDS = {"powerpoint": "PowerPoint.Application", "wps": "Kwpp.Application"}
 ENGINES = {"powerpoint": "powerpoint_com", "wps": "wps_com",
            "libreoffice": "libreoffice_fallback"}
+FAILURE_MODE_SEVERITIES = {
+    "FM-01": "P0",
+    "FM-02": "P0",
+    "FM-03": "P0",
+    "FM-04": "P0",
+    "FM-05": "P1",
+    "FM-06": "P1",
+    "FM-07": "P1",
+    "FM-08": "P0",
+}
+VALID_SEVERITIES = {"P0", "P1"}
+VALID_STATUSES = ("pending_visual_review", "needs_fix", "passed")
 
 
 class RendererUnavailable(RuntimeError):
@@ -296,6 +309,204 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
         return report
 
 
+def _resolve_report_path(source, out_dir=None):
+    if out_dir is not None:
+        report_path = Path(out_dir).expanduser().resolve() / "qa_report.json"
+        if not report_path.is_file():
+            raise FileNotFoundError(f"qa_report.json not found at {report_path}")
+        return report_path
+    path = Path(source).expanduser().resolve()
+    if path.is_dir():
+        for candidate in (path / "qa_report.json", path / "05_qa" / "qa_report.json"):
+            if candidate.is_file():
+                return candidate
+        raise FileNotFoundError(f"qa_report.json not found under {path}")
+    if path.is_file():
+        if path.suffix.lower() == ".json":
+            return path
+        if path.suffix.lower() == ".pptx":
+            candidate = path.parent / "05_qa" / "qa_report.json"
+            if candidate.is_file():
+                return candidate
+            raise FileNotFoundError(f"qa_report.json not found at {candidate}")
+        raise ValueError(f"Expected a deck directory, 05_qa directory, or qa_report.json: {path}")
+    raise FileNotFoundError(f"QA report source not found: {path}")
+
+
+def _parse_issue_spec(spec):
+    parts = spec.split(":", 2)
+    if len(parts) != 3:
+        raise ValueError(f"Expected SLIDE:FM-XX[:SEVERITY]:DESCRIPTION, got {spec!r}")
+    slide_raw, code_raw, rest = parts
+    slide_token = slide_raw.strip()
+    if not re.fullmatch(r"-?\d+", slide_token):
+        raise ValueError(f"Invalid slide number in issue spec: {spec!r}")
+    slide_number = int(slide_token)
+    code = code_raw.strip()
+    severity = None
+    description = rest
+    if ":" in rest:
+        maybe_sev, after_sev = rest.split(":", 1)
+        sev_token = maybe_sev.strip()
+        if sev_token in VALID_SEVERITIES or re.fullmatch(r"P\d+", sev_token, re.IGNORECASE):
+            severity = sev_token
+            description = after_sev
+    record = {"slide_number": slide_number, "code": code, "description": description}
+    if severity is not None:
+        record["severity"] = severity
+    return record
+
+
+def _normalize_issue(item, slide_count):
+    if isinstance(item, str):
+        item = _parse_issue_spec(item)
+    if not isinstance(item, dict):
+        raise ValueError(f"Expected issue dict or spec string, got {type(item).__name__}")
+    extra = set(item.keys()) - {"slide_number", "code", "description", "severity"}
+    if extra:
+        raise ValueError(f"Unexpected issue fields: {sorted(extra)}")
+    slide_number = item.get("slide_number")
+    if isinstance(slide_number, bool) or not isinstance(slide_number, int):
+        raise ValueError(f"Invalid slide_number: {slide_number!r}")
+    if not 1 <= slide_number <= slide_count:
+        raise ValueError(f"slide_number {slide_number} out of range 1..{slide_count}")
+    code = item.get("code")
+    if not isinstance(code, str) or code not in FAILURE_MODE_SEVERITIES:
+        raise ValueError(f"Invalid failure mode code: {code!r}")
+    severity = item.get("severity")
+    if severity is None:
+        severity = FAILURE_MODE_SEVERITIES[code]
+    elif not isinstance(severity, str) or severity not in VALID_SEVERITIES:
+        raise ValueError(f"Invalid severity: {severity!r}")
+    description = item.get("description")
+    if not isinstance(description, str) or not description.strip():
+        raise ValueError("Issue description must be a non-empty string")
+    return slide_number, {"code": code, "severity": severity, "description": description.strip()}
+
+
+def _load_issues_json(raw):
+    text = raw.strip()
+    if text.startswith(("[", "{")):
+        data = json.loads(text)
+    else:
+        path = Path(raw).expanduser()
+        if not path.is_file():
+            raise ValueError(f"--issues-json is neither valid JSON nor an existing file: {raw}")
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, list):
+        raise ValueError("--issues-json must be a JSON array of issue records")
+    return data
+
+
+def _atomic_write_json(path, payload):
+    content = json.dumps(payload, indent=2, ensure_ascii=False)
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.stem}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(content)
+            handle.flush()
+        tmp_path.replace(path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+
+
+def record_visual_review(
+    source,
+    *,
+    issues=None,
+    clear_slides=None,
+    summary=None,
+    status=None,
+    out_dir=None,
+):
+    """Validate and atomically update visual review findings in qa_report.json."""
+    report_path = _resolve_report_path(source, out_dir=out_dir)
+    report = json.loads(report_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(report, dict):
+        raise ValueError("qa_report.json root must be a JSON object")
+    slide_count = report.get("slide_count")
+    pages = report.get("pages")
+    if isinstance(slide_count, bool) or not isinstance(slide_count, int) or slide_count < 1:
+        raise ValueError(f"Invalid slide_count in {report_path}: {slide_count!r}")
+    if not isinstance(pages, list) or len(pages) != slide_count:
+        raise ValueError(f"Expected {slide_count} pages in {report_path}")
+    pages_by_slide = {}
+    for page in pages:
+        if not isinstance(page, dict):
+            raise ValueError(f"Invalid page record in {report_path}")
+        num = page.get("slide_number")
+        if isinstance(num, bool) or not isinstance(num, int) or not 1 <= num <= slide_count:
+            raise ValueError(f"Invalid page slide_number in {report_path}: {num!r}")
+        if num in pages_by_slide or not isinstance(page.get("issues"), list):
+            raise ValueError(f"Duplicate slide_number or invalid issues list for slide {num}")
+        pages_by_slide[num] = page
+
+    slides_to_clear = []
+    if clear_slides is not None:
+        if isinstance(clear_slides, (str, bytes, int, dict)):
+            raise ValueError("clear_slides must be a sequence of slide numbers")
+        for num in clear_slides:
+            if isinstance(num, bool) or not isinstance(num, int) or not 1 <= num <= slide_count:
+                raise ValueError(f"clear_slides value {num!r} out of range 1..{slide_count}")
+            slides_to_clear.append(num)
+
+    normalized_issues = []
+    if issues is not None:
+        if isinstance(issues, (str, bytes, dict)):
+            raise ValueError("issues must be a sequence of issue records or specs")
+        for item in issues:
+            normalized_issues.append(_normalize_issue(item, slide_count))
+
+    if summary is not None and not isinstance(summary, str):
+        raise ValueError("summary must be a string")
+    if status is not None and status not in VALID_STATUSES:
+        raise ValueError(f"Invalid status: {status!r}")
+
+    for num in slides_to_clear:
+        pages_by_slide[num]["issues"] = []
+    for num, record in normalized_issues:
+        pages_by_slide[num]["issues"].append(record)
+
+    p0_count = 0
+    p1_count = 0
+    for page in pages:
+        for entry in page["issues"]:
+            if not isinstance(entry, dict) or entry.get("severity") not in VALID_SEVERITIES:
+                raise ValueError(f"Invalid issue entry on slide {page['slide_number']}: {entry!r}")
+            if entry["severity"] == "P0":
+                p0_count += 1
+            else:
+                p1_count += 1
+
+    has_blank = any(page.get("non_blank") is False for page in pages)
+    if status is None:
+        resolved_status = "needs_fix" if (p0_count > 0 or has_blank) else "passed"
+    else:
+        if status == "passed" and (p0_count > 0 or has_blank):
+            raise ValueError("Cannot set status to 'passed' when P0 issues or blank slides remain")
+        resolved_status = status
+
+    report["p0_count"] = p0_count
+    report["p1_count"] = p1_count
+    report["status"] = resolved_status
+    report["reviewed_at"] = datetime.now(timezone.utc).isoformat()
+    if summary is not None:
+        report["visual_review_summary"] = summary
+
+    _atomic_write_json(report_path, report)
+    return report
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
@@ -304,18 +515,52 @@ def main(argv=None):
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--record-review", action="store_true")
+    parser.add_argument("--issue", action="append", default=[],
+                        metavar="SLIDE:FM-XX[:SEVERITY]:DESCRIPTION")
+    parser.add_argument("--issues-json", default=None, metavar="JSON_OR_FILE")
+    parser.add_argument("--clear-slide", action="append", type=int, default=[], metavar="N")
+    parser.add_argument("--summary", default=None)
+    parser.add_argument("--status", choices=list(VALID_STATUSES), default=None)
     parser.add_argument("--json", action="store_true")
     args = vars(parser.parse_args(argv))
     as_json = args.pop("json")
+    record_review = args.pop("record_review")
+    cli_issues = args.pop("issue")
+    issues_json = args.pop("issues_json")
+    clear_slides = args.pop("clear_slide")
+    summary = args.pop("summary")
+    status = args.pop("status")
     try:
-        report = render_qa(**args)
+        if record_review:
+            combined_issues = list(cli_issues)
+            if issues_json is not None:
+                combined_issues.extend(_load_issues_json(issues_json))
+            report = record_visual_review(
+                args["source"],
+                issues=combined_issues,
+                clear_slides=clear_slides,
+                summary=summary,
+                status=status,
+                out_dir=args["out_dir"],
+            )
+        else:
+            if any((cli_issues, issues_json is not None, clear_slides,
+                    summary is not None, status is not None)):
+                raise ValueError("Review options require --record-review")
+            report = render_qa(**args)
     except Exception as exc:
         if as_json:
             print(json.dumps({"ok": False, "errors": [str(exc)]}))
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(report) if as_json else
-          f"{report['renderer']} | {report['slide_count']} slides | {report['contact_sheet_path']}")
+    if as_json:
+        print(json.dumps(report))
+    elif record_review:
+        print(f"{report['status']} | P0={report['p0_count']} P1={report['p1_count']} | "
+              f"{report['slide_count']} slides")
+    else:
+        print(f"{report['renderer']} | {report['slide_count']} slides | {report['contact_sheet_path']}")
     return 0
 
 

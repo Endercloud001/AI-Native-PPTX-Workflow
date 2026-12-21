@@ -210,3 +210,349 @@ def test_timeout_reaps_owned_server(monkeypatch, tmp_path):
     with pytest.raises(TimeoutError):
         qa.render_com("wps", tmp_path / "input.pptx", tmp_path, 320, 180, 2)
     assert int((tmp_path / "server.pid").read_text()) not in win32process.EnumProcesses()
+
+
+def _make_qa_report(base_dir: Path, slide_count: int = 2, *, nested: bool = True) -> Path:
+    qa_dir = base_dir / "05_qa" if nested else base_dir
+    pages_dir = qa_dir / "pages"
+    pages_dir.mkdir(parents=True, exist_ok=True)
+    pages = []
+    for n in range(1, slide_count + 1):
+        png = pages_dir / f"slide_{n:02d}.png"
+        Image.new("RGB", (320, 180), (n * 40, 80, 120)).save(png)
+        pages.append(dict(
+            slide_number=n,
+            png_path=str(png),
+            width=320,
+            height=180,
+            non_blank=True,
+            issues=[],
+        ))
+    sheet = qa_dir / "contact_sheet.png"
+    Image.new("RGB", (512, 366), "#dce3ec").save(sheet)
+    report = dict(
+        schema_version="1.0",
+        pptx_path=str(base_dir / "06_output" / "deck.pptx"),
+        renderer="wps_com",
+        fallback_warning="Rendered by wps_com. Recheck fonts and line breaks in PowerPoint.",
+        rendered_at="2026-12-21T00:00:00+00:00",
+        slide_count=slide_count,
+        pages=pages,
+        contact_sheet_path=str(sheet),
+        p0_count=0,
+        p1_count=0,
+        status="pending_visual_review",
+        checklist_ref="references/failure-modes-checklist.md",
+    )
+    report_path = qa_dir / "qa_report.json"
+    report_path.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    return report_path
+
+
+EXPECTED_REQUIRED_KEYS = {
+    "schema_version",
+    "pptx_path",
+    "renderer",
+    "fallback_warning",
+    "rendered_at",
+    "slide_count",
+    "pages",
+    "contact_sheet_path",
+    "p0_count",
+    "p1_count",
+    "status",
+    "checklist_ref",
+}
+
+
+def test_record_visual_review_source_resolution_and_schema(tmp_path):
+    deck_dir = tmp_path / "demo_deck"
+    report_path = _make_qa_report(deck_dir, slide_count=2)
+
+    # 1. Source as deck directory, no summary -> no visual_review_summary key added
+    r1 = qa.record_visual_review(deck_dir)
+    assert set(r1.keys()) == EXPECTED_REQUIRED_KEYS | {"reviewed_at"}
+    assert datetime.fromisoformat(r1["reviewed_at"]).tzinfo is not None
+    assert r1["status"] == "passed"
+    assert r1["p0_count"] == 0 and r1["p1_count"] == 0
+
+    # 2. Source as 05_qa directory, with summary
+    r2 = qa.record_visual_review(deck_dir / "05_qa", summary="All pages inspected")
+    assert set(r2.keys()) == EXPECTED_REQUIRED_KEYS | {"reviewed_at", "visual_review_summary"}
+    assert r2["visual_review_summary"] == "All pages inspected"
+
+    # 3. Source directly as qa_report.json file
+    r3 = qa.record_visual_review(
+        report_path,
+        issues=[{"slide_number": 2, "code": "FM-06", "description": "Icon used instead of chart"}],
+    )
+    assert r3["p0_count"] == 0 and r3["p1_count"] == 1
+    assert r3["status"] == "passed"
+    assert r3["pages"][1]["issues"] == [
+        {"code": "FM-06", "severity": "P1", "description": "Icon used instead of chart"}
+    ]
+    assert set(r3["pages"][1]["issues"][0].keys()) == {"code", "severity", "description"}
+    assert json.loads(report_path.read_text("utf-8")) == r3
+
+    # 4. Custom out_dir override
+    custom_out = tmp_path / "custom_qa"
+    custom_report_path = _make_qa_report(custom_out, slide_count=2, nested=False)
+    r4 = qa.record_visual_review(deck_dir, out_dir=custom_out, summary="Custom dir review")
+    assert r4["visual_review_summary"] == "Custom dir review"
+    assert json.loads(custom_report_path.read_text("utf-8")) == r4
+
+
+def test_record_visual_review_default_severities_and_overrides(tmp_path):
+    deck_dir = tmp_path / "sev_deck"
+    _make_qa_report(deck_dir, slide_count=8)
+
+    expected_map = {
+        "FM-01": "P0",
+        "FM-02": "P0",
+        "FM-03": "P0",
+        "FM-04": "P0",
+        "FM-05": "P1",
+        "FM-06": "P1",
+        "FM-07": "P1",
+        "FM-08": "P0",
+    }
+    all_issues = [
+        {"slide_number": idx, "code": code, "description": f"Issue for {code}"}
+        for idx, code in enumerate(expected_map, 1)
+    ]
+    report = qa.record_visual_review(deck_dir, issues=all_issues)
+    assert report["p0_count"] == 5
+    assert report["p1_count"] == 3
+    assert report["status"] == "needs_fix"
+    for idx, (code, sev) in enumerate(expected_map.items()):
+        assert report["pages"][idx]["issues"] == [
+            {"code": code, "severity": sev, "description": f"Issue for {code}"}
+        ]
+
+    # Override FM-05 (default P1) -> P0, and FM-01 (default P0) -> P1
+    deck_dir2 = tmp_path / "override_deck"
+    _make_qa_report(deck_dir2, slide_count=2)
+    r_p1 = qa.record_visual_review(
+        deck_dir2,
+        issues=[{"slide_number": 1, "code": "FM-01", "severity": "P1", "description": "Minor clip"}],
+    )
+    assert r_p1["p0_count"] == 0 and r_p1["p1_count"] == 1
+    assert r_p1["status"] == "passed"
+
+    r_p0 = qa.record_visual_review(
+        deck_dir2,
+        issues=[{"slide_number": 2, "code": "FM-05", "severity": "P0", "description": "Nearly blank"}],
+    )
+    assert r_p0["p0_count"] == 1 and r_p0["p1_count"] == 1
+    assert r_p0["status"] == "needs_fix"
+
+
+def test_record_visual_review_clear_slides_and_recount(tmp_path):
+    deck_dir = tmp_path / "clear_deck"
+    _make_qa_report(deck_dir, slide_count=3)
+
+    r1 = qa.record_visual_review(
+        deck_dir,
+        issues=[
+            {"slide_number": 1, "code": "FM-01", "description": "Title overflow"},
+            {"slide_number": 2, "code": "FM-07", "description": "Border radius drift"},
+        ],
+    )
+    assert r1["p0_count"] == 1 and r1["p1_count"] == 1
+    assert r1["status"] == "needs_fix"
+
+    # Clear slide 1 P0 and record a P1 on slide 1; slide 2 P1 stays intact
+    r2 = qa.record_visual_review(
+        deck_dir,
+        clear_slides=[1],
+        issues=[{"slide_number": 1, "code": "FM-05", "description": "Slightly underfilled"}],
+        summary="Fixed overflow on slide 1",
+    )
+    assert r2["p0_count"] == 0 and r2["p1_count"] == 2
+    assert r2["status"] == "passed"
+    assert r2["pages"][0]["issues"] == [
+        {"code": "FM-05", "severity": "P1", "description": "Slightly underfilled"}
+    ]
+    assert r2["pages"][1]["issues"] == [
+        {"code": "FM-07", "severity": "P1", "description": "Border radius drift"}
+    ]
+
+    # Clear both slides -> 0 issues
+    r3 = qa.record_visual_review(deck_dir, clear_slides=[1, 2])
+    assert r3["p0_count"] == 0 and r3["p1_count"] == 0
+    assert r3["status"] == "passed"
+    assert all(page["issues"] == [] for page in r3["pages"])
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"issues": [{"slide_number": 0, "code": "FM-01", "description": "bad slide"}]},
+    {"issues": [{"slide_number": 3, "code": "FM-01", "description": "out of range"}]},
+    {"issues": [{"slide_number": True, "code": "FM-01", "description": "bool slide"}]},
+    {"issues": [{"slide_number": 1, "code": "FM-09", "description": "unknown code"}]},
+    {"issues": [{"slide_number": 1, "code": "FM-01", "description": "   "}]},
+    {"issues": [{"slide_number": 1, "code": "FM-01", "severity": "P2", "description": "bad sev"}]},
+    {"issues": [{"slide_number": 1, "code": "FM-01", "description": "extra", "foo": "bar"}]},
+    {"clear_slides": [0]},
+    {"clear_slides": [3]},
+    {"issues": [{"slide_number": 1, "code": "FM-02", "description": "Overlap"}], "status": "passed"},
+    {"status": "approved"},
+])
+def test_record_visual_review_validation_errors_preserve_file(tmp_path, kwargs):
+    deck_dir = tmp_path / "invalid_deck"
+    report_path = _make_qa_report(deck_dir, slide_count=2)
+    original_bytes = report_path.read_bytes()
+
+    with pytest.raises(ValueError):
+        qa.record_visual_review(deck_dir, **kwargs)
+
+    assert report_path.read_bytes() == original_bytes
+
+
+def test_record_visual_review_rejects_passed_when_existing_p0_remains(tmp_path):
+    deck_dir = tmp_path / "existing_p0_deck"
+    report_path = _make_qa_report(deck_dir, slide_count=2)
+    qa.record_visual_review(
+        deck_dir,
+        issues=[{"slide_number": 2, "code": "FM-08", "description": "Rasterized title"}],
+    )
+    before_bytes = report_path.read_bytes()
+
+    with pytest.raises(ValueError, match="passed"):
+        qa.record_visual_review(deck_dir, clear_slides=[1], status="passed")
+
+    assert report_path.read_bytes() == before_bytes
+
+
+def test_record_visual_review_atomic_write_leaves_original_on_replace_error(monkeypatch, tmp_path):
+    deck_dir = tmp_path / "atomic_deck"
+    report_path = _make_qa_report(deck_dir, slide_count=2)
+    original_bytes = report_path.read_bytes()
+
+    def boom(self, target):
+        raise OSError("simulated disk failure")
+
+    monkeypatch.setattr(Path, "replace", boom)
+    with pytest.raises(OSError, match="simulated disk failure"):
+        qa.record_visual_review(deck_dir, summary="Should not corrupt")
+
+    assert report_path.read_bytes() == original_bytes
+    assert list(report_path.parent.glob("*.tmp")) == []
+
+
+def test_cli_record_review_flags_and_issues_json(tmp_path, capsys):
+    deck_dir = tmp_path / "cli_deck"
+    report_path = _make_qa_report(deck_dir, slide_count=3)
+
+    # Record via repeatable --issue (including colon in description and explicit severity override)
+    # plus inline --issues-json
+    inline_json = json.dumps([
+        {"slide_number": 3, "code": "FM-06", "description": "Replace icon row with chart"},
+    ])
+    rc = qa.main([
+        str(deck_dir),
+        "--record-review",
+        "--issue", "1:FM-01:KPI: 42% clips card border",
+        "--issue", "2:FM-05:P0:Severe empty canvas",
+        "--issues-json", inline_json,
+        "--summary", "Initial visual inspection",
+        "--json",
+    ])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out == json.loads(report_path.read_text("utf-8"))
+    assert out["p0_count"] == 2 and out["p1_count"] == 1
+    assert out["status"] == "needs_fix"
+    assert out["visual_review_summary"] == "Initial visual inspection"
+    assert out["pages"][0]["issues"] == [
+        {"code": "FM-01", "severity": "P0", "description": "KPI: 42% clips card border"}
+    ]
+    assert out["pages"][1]["issues"] == [
+        {"code": "FM-05", "severity": "P0", "description": "Severe empty canvas"}
+    ]
+    assert out["pages"][2]["issues"] == [
+        {"code": "FM-06", "severity": "P1", "description": "Replace icon row with chart"}
+    ]
+
+    # Clear slides 1 and 2 via --clear-slide and pass --issues-json as a file path
+    issues_file = tmp_path / "review_issues.json"
+    issues_file.write_text(
+        json.dumps([{"slide_number": 1, "code": "FM-07", "description": "Minor accent drift"}]),
+        encoding="utf-8",
+    )
+    rc2 = qa.main([
+        str(report_path),
+        "--record-review",
+        "--clear-slide", "1",
+        "--clear-slide", "2",
+        "--issues-json", str(issues_file),
+        "--summary", "All P0 resolved",
+    ])
+    assert rc2 == 0
+    stdout2 = capsys.readouterr().out
+    assert "passed" in stdout2
+    final_report = json.loads(report_path.read_text("utf-8"))
+    assert final_report["p0_count"] == 0 and final_report["p1_count"] == 2
+    assert final_report["status"] == "passed"
+    assert final_report["pages"][1]["issues"] == []
+
+
+def test_cli_record_review_errors_return_nonzero_and_keep_file(tmp_path, capsys):
+    deck_dir = tmp_path / "cli_err_deck"
+    report_path = _make_qa_report(deck_dir, slide_count=2)
+    original_bytes = report_path.read_bytes()
+
+    # Passing --status passed with a P0 issue must fail with non-zero and not touch file
+    rc = qa.main([
+        str(deck_dir),
+        "--record-review",
+        "--issue", "1:FM-01:Overflow",
+        "--status", "passed",
+        "--json",
+    ])
+    assert rc == 1
+    captured = capsys.readouterr()
+    payload = json.loads(captured.out)
+    assert payload["ok"] is False and payload["errors"]
+    assert "ERROR:" in captured.err
+    assert report_path.read_bytes() == original_bytes
+
+    # Invalid severity in --issue spec
+    rc_bad_sev = qa.main([
+        str(deck_dir),
+        "--record-review",
+        "--issue", "1:FM-01:P2:Bad severity",
+    ])
+    assert rc_bad_sev == 1
+    assert report_path.read_bytes() == original_bytes
+
+    # Review flags without --record-review must fail without touching report
+    rc_missing_flag = qa.main([
+        str(deck_dir),
+        "--issue", "1:FM-01:Overflow",
+    ])
+    assert rc_missing_flag == 1
+    assert report_path.read_bytes() == original_bytes
+
+    # Invalid --issues-json (non-array JSON or nonexistent file) must fail without touching report
+    for bad_json in ('{"slide_number": 1}', str(tmp_path / "missing_issues.json")):
+        rc_bad_json = qa.main([
+            str(deck_dir),
+            "--record-review",
+            "--issues-json", bad_json,
+        ])
+        assert rc_bad_json == 1
+        assert report_path.read_bytes() == original_bytes
+
+
+def test_record_visual_review_explicit_non_passed_statuses(tmp_path):
+    deck_dir = tmp_path / "status_deck"
+    _make_qa_report(deck_dir, slide_count=2)
+
+    r1 = qa.record_visual_review(deck_dir, status="needs_fix", summary="Needs polish")
+    assert r1["p0_count"] == 0 and r1["status"] == "needs_fix"
+    assert r1["visual_review_summary"] == "Needs polish"
+
+    r2 = qa.record_visual_review(deck_dir, status="pending_visual_review")
+    assert r2["status"] == "pending_visual_review"
+    # Existing summary preserved when summary=None
+    assert r2["visual_review_summary"] == "Needs polish"
