@@ -1,0 +1,12 @@
+# 复制为仓库根目录下的 orca.yaml，用于 Orca 多 git worktree 并行编排
+# 共享 .venv 与本地 templates/，避免每个并行工作区重复安装依赖或复制模板
+
+worktreeSharedPaths:
+  - .venv
+  - templates
+  - .cache
+
+# 推荐并行分工方式：
+# 1. 主 worktree：阶段 1 资料吸收、阶段 2 锁大纲、阶段 3 锁标杆样页、最终组装与视觉巡检
+# 2. 子 worktree（按章节拆分）：并行生成 decks/<slug>/04_slides/slide_NN.svg
+# 3. 合并回主 worktree 后单点执行 scripts/build_pptx.py 与 scripts/render_qa.py

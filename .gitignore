@@ -1,0 +1,33 @@
+# Python virtual environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Workflow runtime caches & temporary visual QA outputs
+.cache/
+decks/*/05_qa/
+decks/*/.tmp/
+decks/*/*.tmp
+*.log
+
+# Local environment secrets (never commit API keys)
+.env
+.env.local
+.env.*.local
+
+# OS / Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*.pptx
+~$*.docx
+.vscode/
+.idea/
