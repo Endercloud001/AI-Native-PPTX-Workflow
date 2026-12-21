@@ -31,7 +31,7 @@ description: >-
 Use `.\.venv\Scripts\python.exe` from the repository root. Execute all 5 stages strictly in order inside `decks/<slug>/`. Never skip a validation command, human approval gate, or multimodal PNG inspection.
 
 ### Stage 1 — Source Ingestion & Optional Research
-1. Ingest local files or URLs:
+1. Ingest local files (convention drop-in: `decks/<slug>/00_raw/`) or URLs:
    ```powershell
    .\.venv\Scripts\python.exe scripts\ingest.py <inputs...> --deck decks\<slug>
    .\.venv\Scripts\python.exe scripts\ingest.py --url <url> --deck decks\<slug>
@@ -49,7 +49,7 @@ Use `.\.venv\Scripts\python.exe` from the repository root. Execute all 5 stages 
 2. **GATE 1**: Present the slide-by-slide outline to the user and **WAIT for explicit user approval**. Once approved, set `"approved_by_user": true` in `02_outline.json`.
 
 ### Stage 3 — Template, Spec, Pilot Slides & GATE 2 (Mandatory Human Pause)
-1. If using a user `.pptx` template not yet in `templates/`, onboard it and extract reusable `<g>` fragments as needed:
+1. If using a user `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it and extract reusable `<g>` fragments as needed:
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py <reference.pptx> --name <template-name>
    .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\<file>.svg --prefix <prefix> [--output <path>] [--json]
@@ -81,14 +81,18 @@ Use `.\.venv\Scripts\python.exe` from the repository root. Execute all 5 stages 
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
    ```
 2. Read `references/failure-modes-checklist.md` and visually inspect `05_qa/contact_sheet.png` and dense/suspect `05_qa/pages/slide_NN.png`.
-3. Record findings atomically via `--record-review`:
+3. Record findings atomically via `--record-review` (idempotently deduplicates per-slide issues by `(code, severity, description)`):
    ```powershell
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review [--issue SLIDE:FM-XX:DESC ...] [--clear-slide N ...] [--summary "..."] [--status passed|needs_fix|pending_visual_review] --json
    ```
 4. Fix defects strictly in order (**1. Content density -> 2. Layout structure -> 3. Decorative polish**; never shrink text below 12px/12pt). Edit only defective `slide_NN.svg`, re-run `validate.py svg --spec` -> `build_pptx.py` -> `render_qa.py` -> `--record-review` (max **2 automated rounds**).
-5. Run the final QA gate (`contracts/qa_report.schema.json`, PNG existence, P0/P1 counts, blocks `passed` if `p0_count > 0`) before delivering `decks/<slug>/06_output/deck.pptx`:
+5. Run the final QA gate (`contracts/qa_report.schema.json`, PNG existence, `p0_count == 0`, and `status == "passed"` enforced by default; pass `--allow-pending` only for intermediate structural checks) before delivering `decks/<slug>/06_output/deck.pptx`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json
+   ```
+6. Optional post-delivery cleanup (default dry-run only lists whitelisted cache/temp artifacts; pass `--apply` to delete; never deletes `00_raw/`, `01_sources/`, `02_outline.json`, `03_spec.json`, `04_slides/`, or `06_output/deck.pptx`):
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\clean.py --deck <slug> [--include-backups] [--apply] [--json]
    ```
 
 ## On-Demand References
