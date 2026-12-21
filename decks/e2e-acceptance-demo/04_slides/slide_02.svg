@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <!-- Reused template background & accent bar -->
+  <rect x="0" y="0" width="1280" height="720" fill="#F8FAFC" />
+  <rect x="0" y="0" width="1280" height="16" fill="#1E3A8A" />
+
+  <!-- Header -->
+  <text x="72" y="84" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="32" font-weight="700" fill="#0F172A">五阶段确定性 CLI 与两道人工门禁消除返工风险</text>
+  <text x="72" y="120" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" fill="#475569">边界输入由本地 Python CLI 强校验，确保跨 Harness 交棒零漂移 [S01]</text>
+
+  <!-- 5-Stage Pipeline Cards -->
+  <!-- Stage 1 -->
+  <rect x="72" y="168" width="212" height="296" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <rect x="72" y="168" width="212" height="44" rx="10" fill="#1E3A8A" />
+  <text x="94" y="196" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#FFFFFF">01 资料吸收</text>
+  <text x="92" y="246" font-family="Consolas, Arial" font-size="15" font-weight="700" fill="#1E3A8A">ingest.py</text>
+  <text x="92" y="282" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">PDF/DOCX/MD</text>
+  <text x="92" y="308" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">幂等编号 S01+</text>
+  <text x="92" y="346" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">输出 manifest.json</text>
+  <text x="92" y="372" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">与纯文本素材</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="288" y1="316" x2="306" y2="316" stroke="#1E3A8A" stroke-width="3" />
+
+  <!-- Stage 2 -->
+  <rect x="308" y="168" width="212" height="296" rx="14" fill="#FFFFFF" stroke="#1E3A8A" stroke-width="2" />
+  <rect x="308" y="168" width="212" height="44" rx="10" fill="#1E3A8A" />
+  <text x="330" y="196" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#FFFFFF">02 大纲策划</text>
+  <text x="328" y="246" font-family="Consolas, Arial" font-size="15" font-weight="700" fill="#1E3A8A">validate.py</text>
+  <text x="328" y="282" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">Draft 2020-12</text>
+  <text x="328" y="308" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">出处与密度检查</text>
+  <rect x="326" y="392" width="176" height="48" rx="8" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5" />
+  <text x="342" y="422" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" font-weight="700" fill="#92400E">门禁 1：锁大纲</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="524" y1="316" x2="542" y2="316" stroke="#1E3A8A" stroke-width="3" />
+
+  <!-- Stage 3 -->
+  <rect x="544" y="168" width="212" height="296" rx="14" fill="#FFFFFF" stroke="#0F766E" stroke-width="2" />
+  <rect x="544" y="168" width="212" height="44" rx="10" fill="#0F766E" />
+  <text x="566" y="196" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#FFFFFF">03 模板与样页</text>
+  <text x="564" y="246" font-family="Consolas, Arial" font-size="14" font-weight="700" fill="#0F766E">template_onboard</text>
+  <text x="564" y="282" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">拆解色板与元素</text>
+  <text x="564" y="308" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">先出 1-2 页样页</text>
+  <rect x="562" y="392" width="176" height="48" rx="8" fill="#CCFBF1" stroke="#0F766E" stroke-width="1.5" />
+  <text x="578" y="422" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" font-weight="700" fill="#115E59">门禁 2：锁风格</text>
+
+  <!-- Arrow 3->4 -->
+  <line x1="760" y1="316" x2="778" y2="316" stroke="#0F766E" stroke-width="3" />
+
+  <!-- Stage 4 -->
+  <rect x="780" y="168" width="212" height="296" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <rect x="780" y="168" width="212" height="44" rx="10" fill="#1E3A8A" />
+  <text x="802" y="196" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#FFFFFF">04 组装交付物</text>
+  <text x="800" y="246" font-family="Consolas, Arial" font-size="15" font-weight="700" fill="#1E3A8A">build_pptx.py</text>
+  <text x="800" y="282" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">每页独立 SVG</text>
+  <text x="800" y="308" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">单点原子合并</text>
+  <text x="800" y="346" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">自动写演讲备注</text>
+  <text x="800" y="372" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">保留 SVG 备份</text>
+
+  <!-- Arrow 4->5 -->
+  <line x1="996" y1="316" x2="1014" y2="316" stroke="#1E3A8A" stroke-width="3" />
+
+  <!-- Stage 5 -->
+  <rect x="1016" y="168" width="192" height="296" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <rect x="1016" y="168" width="192" height="44" rx="10" fill="#0F766E" />
+  <text x="1036" y="196" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#FFFFFF">05 视觉验收</text>
+  <text x="1034" y="246" font-family="Consolas, Arial" font-size="15" font-weight="700" fill="#0F766E">render_qa.py</text>
+  <text x="1034" y="282" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">COM 真机出图</text>
+  <text x="1034" y="308" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="15" fill="#334155">拼图总览巡检</text>
+  <text x="1034" y="346" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">按 FM-01~08</text>
+  <text x="1034" y="372" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">定向修页 ≤2 轮</text>
+
+  <!-- Bottom Principle Strip -->
+  <rect x="72" y="502" width="1136" height="122" rx="14" fill="#1E293B" />
+  <text x="104" y="544" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="19" font-weight="700" fill="#FFFFFF">视觉修稿铁律（禁止缩字号掩盖溢出）</text>
+  <text x="104" y="584" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="16" fill="#CBD5E1">1. 先改内容密度（精简文案或拆页）   →   2. 再改版式结构（网格与边距）   →   3. 最后调装饰细节（对比度与留白）</text>
+
+  <!-- Footer -->
+  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · 核心架构与门禁机制 [S01]</text>
+  <text x="1156" y="676" font-family="Consolas, Arial" font-size="14" fill="#64748B">02 / 04</text>
+</svg>

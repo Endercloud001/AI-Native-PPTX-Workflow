@@ -1,0 +1,31 @@
+{
+  "schema_version": "1.0",
+  "stage": "01_sources",
+  "generator": "scripts/ingest.py",
+  "output_dir": "E:\\Learning Files\\Codex Project\\PPT-workflow\\decks\\e2e-acceptance-demo\\01_sources",
+  "deck_dir": "E:\\Learning Files\\Codex Project\\PPT-workflow\\decks\\e2e-acceptance-demo",
+  "created_at": "2026-12-21T11:25:33Z",
+  "updated_at": "2026-12-21T11:25:33Z",
+  "sources": [
+    {
+      "id": "S01",
+      "filename": "S01_architecture-notes.md",
+      "source_type": "markdown",
+      "original_ref": "C:\\Users\\Endercloud\\AppData\\Roaming\\orca\\agy-sessions\\e0b2a7bf03526056179be594f9c44ec8\\brain\\7bb7f300-b71e-4748-b1f1-fdef72458ad8\\scratch\\e2e_inputs\\architecture_notes.md",
+      "title": "architecture_notes",
+      "sha256": "36309a609c2402da0934313020cd0fb3865c1b8f86a3350618c3e1c7fe748835",
+      "ingested_at": "2026-12-21T11:25:33Z",
+      "char_count": 378
+    },
+    {
+      "id": "S02",
+      "filename": "S02_benchmark-metrics.md",
+      "source_type": "docx",
+      "original_ref": "C:\\Users\\Endercloud\\AppData\\Roaming\\orca\\agy-sessions\\e0b2a7bf03526056179be594f9c44ec8\\brain\\7bb7f300-b71e-4748-b1f1-fdef72458ad8\\scratch\\e2e_inputs\\benchmark_metrics.docx",
+      "title": "benchmark_metrics",
+      "sha256": "51b98093c22109e223eb14c7a670090e1f0ae1f52a890de00bcad30740fe1fbc",
+      "ingested_at": "2026-12-21T11:25:33Z",
+      "char_count": 245
+    }
+  ]
+}

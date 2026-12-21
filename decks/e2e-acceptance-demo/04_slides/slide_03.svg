@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <!-- Reused template background & accent bar -->
+  <rect x="0" y="0" width="1280" height="720" fill="#F8FAFC" />
+  <rect x="0" y="0" width="1280" height="16" fill="#1E3A8A" />
+
+  <!-- Header -->
+  <text x="72" y="84" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="32" font-weight="700" fill="#0F172A">全链路实测达成 90 项全绿与 100% 原生矢量可编辑</text>
+  <text x="72" y="120" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" fill="#475569">全量行为测试覆盖 7 个核心模块边界，零整页位图退化（FM-08 全部通过）[S02]</text>
+
+  <!-- Left KPI Column -->
+  <rect x="72" y="164" width="340" height="134" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <rect x="72" y="164" width="10" height="134" rx="4" fill="#1E3A8A" />
+  <text x="104" y="216" font-family="Consolas, Arial" font-size="44" font-weight="700" fill="#1E3A8A">90 项</text>
+  <text x="104" y="252" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#0F172A">全量自动化行为测试通过</text>
+  <text x="104" y="278" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">覆盖解析、校验、组装与真机出图</text>
+
+  <rect x="72" y="318" width="340" height="134" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <rect x="72" y="318" width="10" height="134" rx="4" fill="#0F766E" />
+  <text x="104" y="370" font-family="Consolas, Arial" font-size="44" font-weight="700" fill="#0F766E">100%</text>
+  <text x="104" y="406" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#0F172A">原生矢量对象保留率</text>
+  <text x="104" y="432" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">文本、卡片与柱状图均可直接编辑</text>
+
+  <rect x="72" y="472" width="340" height="134" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <rect x="72" y="472" width="10" height="134" rx="4" fill="#2563EB" />
+  <text x="104" y="524" font-family="Consolas, Arial" font-size="44" font-weight="700" fill="#2563EB">2.1x</text>
+  <text x="104" y="560" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="17" font-weight="700" fill="#0F172A">Orca 多 Agent 并行加速</text>
+  <text x="104" y="586" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">共享 .venv 与模板库，零文件冲突</text>
+
+  <!-- Right Native Vector Horizontal Bar Chart -->
+  <rect x="444" y="164" width="764" height="442" rx="14" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" />
+  <text x="480" y="212" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="21" font-weight="700" fill="#0F172A">各模块自动化行为测试用例分布（共 90 项）</text>
+  <text x="480" y="240" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="14" fill="#64748B">本图表由纯矢量矩形与文本框构建，导出后数值与标签完全可编辑</text>
+
+  <!-- Bar 1: validate (32) -->
+  <text x="480" y="298" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="16" font-weight="700" fill="#1E293B">边界校验 (validate)</text>
+  <rect x="688" y="276" width="420" height="32" rx="6" fill="#E2E8F0" />
+  <rect x="688" y="276" width="420" height="32" rx="6" fill="#1E3A8A" />
+  <text x="1124" y="298" font-family="Consolas, Arial" font-size="18" font-weight="700" fill="#1E3A8A">32</text>
+
+  <!-- Bar 2: ingest (17) -->
+  <text x="480" y="360" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="16" font-weight="700" fill="#1E293B">资料吸收 (ingest)</text>
+  <rect x="688" y="338" width="420" height="32" rx="6" fill="#E2E8F0" />
+  <rect x="688" y="338" width="223" height="32" rx="6" fill="#2563EB" />
+  <text x="1124" y="360" font-family="Consolas, Arial" font-size="18" font-weight="700" fill="#2563EB">17</text>
+
+  <!-- Bar 3: render_qa (16) -->
+  <text x="480" y="422" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="16" font-weight="700" fill="#1E293B">视觉验收 (render_qa)</text>
+  <rect x="688" y="400" width="420" height="32" rx="6" fill="#E2E8F0" />
+  <rect x="688" y="400" width="210" height="32" rx="6" fill="#0F766E" />
+  <text x="1124" y="422" font-family="Consolas, Arial" font-size="18" font-weight="700" fill="#0F766E">16</text>
+
+  <!-- Bar 4: generate_assets (11) -->
+  <text x="480" y="484" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="16" font-weight="700" fill="#1E293B">生图降级 (assets)</text>
+  <rect x="688" y="462" width="420" height="32" rx="6" fill="#E2E8F0" />
+  <rect x="688" y="462" width="144" height="32" rx="6" fill="#0284C7" />
+  <text x="1124" y="484" font-family="Consolas, Arial" font-size="18" font-weight="700" fill="#0284C7">11</text>
+
+  <!-- Bar 5: build + template + smoke (14) -->
+  <text x="480" y="546" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="16" font-weight="700" fill="#1E293B">组装/模板/烟雾</text>
+  <rect x="688" y="524" width="420" height="32" rx="6" fill="#E2E8F0" />
+  <rect x="688" y="524" width="184" height="32" rx="6" fill="#475569" />
+  <text x="1124" y="546" font-family="Consolas, Arial" font-size="18" font-weight="700" fill="#475569">14</text>
+
+  <!-- Footer -->
+  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · 实测验收指标 [S02]</text>
+  <text x="1156" y="676" font-family="Consolas, Arial" font-size="14" fill="#64748B">03 / 04</text>
+</svg>

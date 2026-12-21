@@ -1,0 +1,55 @@
+{
+  "schema_version": "1.0",
+  "template_name": "demo-corp",
+  "source_file": "corp_tech_template.pptx",
+  "canvas": {
+    "width_px": 1280,
+    "height_px": 720,
+    "aspect_ratio": "16:9"
+  },
+  "logos": [],
+  "media": [],
+  "palette": {
+    "bg_primary": "#F8FAFC",
+    "bg_surface": "#FFFFFF",
+    "text_primary": "#0F172A",
+    "text_secondary": "#475569",
+    "accent_primary": "#1E3A8A",
+    "accent_secondary": "#0F766E"
+  },
+  "fonts": {
+    "heading": "Microsoft YaHei",
+    "body": "Microsoft YaHei",
+    "mono": "Consolas"
+  },
+  "detected_fonts": [
+    "Microsoft YaHei"
+  ],
+  "missing_font_warnings": [],
+  "extracted_colors": [
+    {
+      "color": "#0F172A",
+      "count": 2
+    },
+    {
+      "color": "#F8FAFC",
+      "count": 1
+    },
+    {
+      "color": "#1E3A8A",
+      "count": 1
+    },
+    {
+      "color": "#0F766E",
+      "count": 1
+    },
+    {
+      "color": "#FFFFFF",
+      "count": 1
+    },
+    {
+      "color": "#CBD5E1",
+      "count": 1
+    }
+  ]
+}

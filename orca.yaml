@@ -1,0 +1,7 @@
+# Orca multi-worktree configuration for AI Native PPTX Workflow
+# Shares Python .venv, onboarded template library, and caches across parallel worktrees.
+
+worktreeSharedPaths:
+  - .venv
+  - templates
+  - .cache
