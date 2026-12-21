@@ -182,3 +182,75 @@ def test_painted_background(tmp_path):
     brand = json.loads((library / "brand.json").read_text(encoding="utf8"))
     assert brand["palette"]["bg_primary"] == "#162B48"
     assert "#162B48" in extract_svg_inner_group(library / "elements/background_01_01.svg")
+
+
+def test_extract_element_cli_outputs_prefixed_group_and_supports_output_and_json(
+    template, tmp_path
+):
+    # Test against a real onboarded template element SVG.
+    decor_svg = template / "elements" / "decor_01_02.svg"
+    res = cli("template_onboard.py", "extract-element", decor_svg, "--prefix", "s02")
+    parsed_decor = ET.fromstring(res.stdout)
+    assert parsed_decor.tag.endswith("}g") or parsed_decor.tag == "g"
+    assert "#00CEAA" in res.stdout
+
+    # Test an element SVG containing <defs>, linearGradient, url(#...), and href="#..." references.
+    rich_svg = tmp_path / "rich_element.svg"
+    rich_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+        'width="1280" height="720" viewBox="0 0 1280 720">'
+        '<defs><linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="0">'
+        '<stop offset="0%" stop-color="#1D4ED8"/><stop offset="100%" stop-color="#0F766E"/>'
+        '</linearGradient><rect id="pill" x="40" y="40" width="120" height="32" rx="8"/></defs>'
+        '<g id="chrome"><rect x="0" y="0" width="1280" height="16" fill="url(#bgGrad)"/>'
+        '<use xlink:href="#pill" fill="#00CEAA"/></g>'
+        '</svg>',
+        encoding="utf-8",
+    )
+
+    stdout_res = cli("template_onboard.py", "extract-element", rich_svg, "--prefix", "slide03")
+    fragment = stdout_res.stdout.strip()
+    root = ET.fromstring(fragment)
+    assert root.tag.endswith("}g") or root.tag == "g"
+    assert 'id="slide03-bgGrad"' in fragment
+    assert 'url(#slide03-bgGrad)' in fragment
+    assert 'id="slide03-pill"' in fragment
+    assert 'href="#slide03-pill"' in fragment
+    assert 'id="slide03-chrome"' in fragment
+    assert 'id="bgGrad"' not in fragment
+    assert 'url(#bgGrad)' not in fragment
+
+    # Embedding the extracted <g> into a target 1280x720 SVG passes validate.py svg and native build.
+    slide_svg = tmp_path / "slide_01.svg"
+    slide_svg.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">'
+        f'{fragment}<text x="80" y="140" font-family="Segoe UI" font-size="28" fill="#0F172A">Embedded OK</text>'
+        "</svg>",
+        encoding="utf-8",
+    )
+    cli("validate.py", "svg", slide_svg)
+    built = convert_svgs_to_native_pptx([slide_svg], tmp_path / "embedded.pptx")
+    assert inspect_native_pptx(built)["slide_count"] == 1
+
+    # --output + --json mode writes exact fragment to disk and returns structured JSON.
+    out_file = tmp_path / "snippets" / "slide03_chrome.svg"
+    json_res = cli(
+        "template_onboard.py",
+        "extract-element",
+        rich_svg,
+        "--prefix",
+        "slide03",
+        "--output",
+        out_file,
+        "--json",
+    )
+    payload = json.loads(json_res.stdout)
+    assert payload["ok"] is True
+    assert payload["prefix"] == "slide03"
+    assert payload["output_path"] == str(out_file.resolve())
+    assert payload["markup"].strip() == fragment
+    assert out_file.read_text(encoding="utf-8").strip() == fragment
+
+    # Invalid input / empty prefix fails cleanly with non-zero exit code.
+    cli("template_onboard.py", "extract-element", tmp_path / "missing.svg", "--prefix", "p1", status=1)
+    cli("template_onboard.py", "extract-element", rich_svg, "--prefix", "   ", status=1)

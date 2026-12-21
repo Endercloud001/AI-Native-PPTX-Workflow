@@ -10,6 +10,7 @@ CLI:
     python scripts/build_pptx.py <deck_dir>
     python scripts/build_pptx.py <deck_dir> --slides 1,2
     python scripts/build_pptx.py <deck_dir> --pilot
+    python scripts/build_pptx.py <deck_dir> --allow-unapproved
     python scripts/build_pptx.py <deck_dir> --output path/to/deck.pptx
     python scripts/build_pptx.py <deck_dir> --no-backup --json
 """
@@ -33,6 +34,7 @@ ARTIFACT_ROOT = Path(__file__).resolve().parent.parent
 if str(ARTIFACT_ROOT) not in sys.path:
     sys.path.insert(0, str(ARTIFACT_ROOT))
 
+from lxml import etree
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -221,7 +223,45 @@ def _select_slide_entries(
     return [(number, by_number[number]) for number in selection], True
 
 
-def _validate_selected_svgs(plans: Sequence[SlidePlan]) -> None:
+def _check_svg_canvas_viewbox(
+    plan: SlidePlan, canvas: dict[str, Any]
+) -> validate.Issue | None:
+    expected_width = int(canvas["width_px"])
+    expected_height = int(canvas["height_px"])
+    expected_tokens = ["0", "0", str(expected_width), str(expected_height)]
+    expected_label = f"0 0 {expected_width} {expected_height}"
+    try:
+        parser = etree.XMLParser(
+            resolve_entities=False, no_network=True, recover=False
+        )
+        with plan.svg_path.open("rb") as stream:
+            root = etree.parse(stream, parser).getroot()
+    except (OSError, etree.XMLSyntaxError) as exc:
+        return validate.Issue(
+            plan.svg_path,
+            "/svg/@viewBox",
+            "VIEWBOX_MISMATCH",
+            f"Cannot verify SVG viewBox against canvas '{expected_label}': {exc}",
+            plan.slide_number,
+        )
+    raw_viewbox = (root.get("viewBox") or "").strip()
+    tokens = re.split(r"\s*,\s*|\s+", raw_viewbox) if raw_viewbox else []
+    if tokens != expected_tokens:
+        return validate.Issue(
+            plan.svg_path,
+            "/svg/@viewBox",
+            "VIEWBOX_MISMATCH",
+            f"SVG viewBox {raw_viewbox!r} does not match 03_spec.json canvas '{expected_label}'",
+            plan.slide_number,
+        )
+    return None
+
+
+def _validate_selected_svgs(
+    plans: Sequence[SlidePlan],
+    *,
+    canvas: dict[str, Any] | None = None,
+) -> None:
     issues: list[validate.Issue] = []
     for plan in plans:
         if not plan.svg_path.is_file():
@@ -236,7 +276,8 @@ def _validate_selected_svgs(plans: Sequence[SlidePlan]) -> None:
             )
             continue
         try:
-            issues.extend(validate.validate_svg(plan.svg_path))
+            svg_issues = validate.validate_svg(plan.svg_path)
+            issues.extend(svg_issues)
         except OSError as exc:
             issues.append(
                 validate.Issue(
@@ -247,6 +288,14 @@ def _validate_selected_svgs(plans: Sequence[SlidePlan]) -> None:
                     plan.slide_number,
                 )
             )
+            continue
+        if canvas is not None and not any(
+            issue.code in {"XML_PARSE", "SVG_ROOT", "VIEWBOX"}
+            for issue in svg_issues
+        ):
+            mismatch = _check_svg_canvas_viewbox(plan, canvas)
+            if mismatch is not None:
+                issues.append(mismatch)
     if issues:
         raise BuildError(
             ["Selected slide SVG validation failed:"] + _issue_messages(issues)
@@ -523,6 +572,7 @@ def build_deck(
     *,
     slides: str | Sequence[int] | None = None,
     pilot: bool = False,
+    allow_unapproved: bool = False,
     output: str | Path | None = None,
     backup: bool = True,
     check_templates: bool = False,
@@ -550,6 +600,16 @@ def build_deck(
         templates_root=templates_path,
     )
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
+    if (
+        not partial
+        and not allow_unapproved
+        and spec.get("pilot_approved_by_user") is not True
+    ):
+        raise BuildError(
+            "Gate 2 approval required for full deck assembly: 03_spec.json must set "
+            "pilot_approved_by_user=true (use --pilot or --slides before approval, "
+            "or pass --allow-unapproved for testing)."
+        )
     slides_dir = deck_path / "04_slides"
     plans = [
         SlidePlan(
@@ -562,7 +622,7 @@ def build_deck(
     ]
     if not plans:
         raise BuildError("No slides selected for assembly")
-    _validate_selected_svgs(plans)
+    _validate_selected_svgs(plans, canvas=spec["canvas"])
 
     output_root = deck_path / "06_output"
     if output is not None:
@@ -679,6 +739,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Build only pilot_slides declared in 03_spec.json",
     )
     parser.add_argument(
+        "--allow-unapproved",
+        action="store_true",
+        help="Allow full deck assembly when 03_spec.json pilot_approved_by_user is not true (for testing)",
+    )
+    parser.add_argument(
         "--output",
         type=Path,
         help="Explicit primary .pptx output path (backup uses <stem>_svg_backup.pptx)",
@@ -716,6 +781,7 @@ def main(argv: list[str] | None = None) -> int:
             args.deck_dir,
             slides=args.slides,
             pilot=args.pilot,
+            allow_unapproved=bool(args.allow_unapproved),
             output=args.output,
             backup=not args.no_backup,
             check_templates=args.check_templates,

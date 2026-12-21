@@ -56,6 +56,8 @@ def make_spec(
     slide_count: int = 3,
     *,
     pilot_slides: list[int] | None = None,
+    pilot_approved_by_user: bool | None = True,
+    canvas: dict | None = None,
     theme_source: str = "builtin_style",
     template_dir: str | None = None,
     notes=default_notes,
@@ -86,17 +88,28 @@ def make_spec(
     }
     if template_dir is not None:
         theme["template_dir"] = template_dir
-    return {
+    spec = {
         "schema_version": "1.0",
         "project_slug": "issue05-demo",
-        "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
+        "canvas": canvas
+        if canvas is not None
+        else {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
         "theme": theme,
         "pilot_slides": pilot_slides if pilot_slides is not None else [1, 2],
         "slides": slides,
     }
+    if pilot_approved_by_user is not None:
+        spec["pilot_approved_by_user"] = pilot_approved_by_user
+    return spec
 
 
-def make_svg(number: int, *, table_chart: bool = False) -> str:
+def make_svg(
+    number: int,
+    *,
+    table_chart: bool = False,
+    width: int = 1280,
+    height: int = 720,
+) -> str:
     marker = f"SLIDE-MARKER-{number:02d}"
     if table_chart:
         extra = """
@@ -131,9 +144,9 @@ def make_svg(number: int, *, table_chart: bool = False) -> str:
   <text x="104" y="312" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="18" fill="#334155">原生可编辑文本框与矢量形状</text>
   <text x="700" y="312" font-family="Segoe UI, Arial" font-size="18" fill="#334155">Native editable textbox and shapes</text>
 """
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
-  <rect x="0" y="0" width="1280" height="720" fill="#F8FAFC" />
-  <rect x="0" y="0" width="1280" height="12" fill="#1D4ED8" />
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">
+  <rect x="0" y="0" width="{width}" height="{height}" fill="#F8FAFC" />
+  <rect x="0" y="0" width="{width}" height="12" fill="#1D4ED8" />
   <text x="72" y="96" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="38" font-weight="700" fill="#0F172A">第 {number} 页 · {marker}</text>
   <text x="72" y="138" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="20" fill="#475569">中文副标题与 English subtitle · Issue 05 fixture</text>
 {extra}
@@ -285,7 +298,12 @@ def test_parse_slide_selection_supports_numbers_ranges_and_order() -> None:
 
 
 def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -> None:
-    deck, spec = make_deck(tmp_path, slide_count=3, create_slides=[1, 2])
+    deck, spec = make_deck(
+        tmp_path,
+        slide_count=3,
+        create_slides=[1, 2],
+        pilot_approved_by_user=False,
+    )
     assert not (deck / "04_slides" / "slide_03.svg").exists()
 
     result = build_cli(deck, "--slides", "1,2", "--json")
@@ -552,3 +570,100 @@ def test_user_template_spec_auto_validates_templates_with_configurable_root(tmp_
     )
     assert custom.is_file()
     assert_notes_and_order(custom, spec, [1, 2])
+
+
+def test_full_build_requires_pilot_approval_while_pilot_slides_and_override_succeed(
+    tmp_path: Path,
+) -> None:
+    # Unapproved (explicit false) blocks full build, but --pilot, --slides, and --allow-unapproved work.
+    deck, spec = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=False)
+
+    blocked = build_cli(deck, "--json", check=False)
+    assert blocked.returncode != 0
+    assert "pilot_approved_by_user" in blocked.stderr
+    blocked_payload = json.loads(blocked.stdout)
+    assert blocked_payload["ok"] is False
+    assert any("pilot_approved_by_user" in err for err in blocked_payload["errors"])
+    assert not (deck / "06_output" / "deck.pptx").exists()
+
+    with pytest.raises(build_pptx.BuildError, match="pilot_approved_by_user"):
+        build_pptx.build_deck(deck)
+
+    pilot_res = build_cli(deck, "--pilot", "--no-backup", "--json")
+    pilot_payload = json.loads(pilot_res.stdout)
+    assert pilot_payload["slides_built"] == [1, 2]
+
+    slides_res = build_cli(deck, "--slides", "1,3", "--no-backup", "--json")
+    slides_payload = json.loads(slides_res.stdout)
+    assert slides_payload["slides_built"] == [1, 3]
+
+    override_res = build_cli(deck, "--allow-unapproved", "--no-backup", "--json")
+    override_payload = json.loads(override_res.stdout)
+    assert override_payload["slides_built"] == [1, 2, 3]
+    assert (deck / "06_output" / "deck.pptx").is_file()
+
+    # Omitted pilot_approved_by_user also blocks full build until allow_unapproved=True.
+    deck_omitted = tmp_path / "omitted-approval"
+    (deck_omitted / "04_slides").mkdir(parents=True)
+    spec_omitted = make_spec(3, pilot_approved_by_user=None)
+    assert "pilot_approved_by_user" not in spec_omitted
+    write_spec(deck_omitted, spec_omitted)
+    for number in range(1, 4):
+        write_svg(deck_omitted, number)
+
+    blocked_omitted = build_cli(deck_omitted, "--json", check=False)
+    assert blocked_omitted.returncode != 0
+    assert "pilot_approved_by_user" in blocked_omitted.stderr
+
+    allowed = build_pptx.build_deck(deck_omitted, backup=False, allow_unapproved=True)
+    assert allowed["slides_built"] == [1, 2, 3]
+
+
+def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=True)
+    # Build once cleanly so we can also verify atomic preservation on mismatch.
+    build_cli(deck, "--no-backup", "--json")
+    deck_path = deck / "06_output" / "deck.pptx"
+    original_bytes = deck_path.read_bytes()
+
+    # Replace ALL slides with 1920x1080 SVGs while 03_spec.json canvas is 1280x720
+    # (even uniform SVGs must be rejected against 03_spec.json before conversion).
+    for number in range(1, 4):
+        write_svg(deck, number, make_svg(number, width=1920, height=1080))
+
+    full_res = build_cli(deck, "--no-backup", "--json", check=False)
+    assert full_res.returncode != 0
+    assert "VIEWBOX_MISMATCH" in full_res.stderr
+    assert "0 0 1280 720" in full_res.stderr
+    assert "0 0 1920 1080" in full_res.stderr
+    err_payload = json.loads(full_res.stdout)
+    assert err_payload["ok"] is False
+    assert deck_path.read_bytes() == original_bytes
+
+    # Single mismatched slide in pilot selection is also caught at SVG validation boundary.
+    write_svg(deck, 1, make_svg(1, width=1280, height=720))
+    pilot_res = build_cli(deck, "--pilot", "--no-backup", "--json", check=False)
+    assert pilot_res.returncode != 0
+    assert "VIEWBOX_MISMATCH" in pilot_res.stderr
+    assert "0 0 1280 720" in pilot_res.stderr
+
+    # Reverse direction: 1920x1080 spec rejects 1280x720 SVG, then succeeds when aligned.
+    hd_deck = tmp_path / "hd-deck"
+    (hd_deck / "04_slides").mkdir(parents=True)
+    hd_spec = make_spec(
+        3,
+        canvas={"width_px": 1920, "height_px": 1080, "aspect_ratio": "16:9"},
+        pilot_approved_by_user=True,
+    )
+    write_spec(hd_deck, hd_spec)
+    write_svg(hd_deck, 1, make_svg(1, width=1280, height=720))
+    write_svg(hd_deck, 2, make_svg(2, width=1920, height=1080))
+    write_svg(hd_deck, 3, make_svg(3, width=1920, height=1080))
+
+    hd_fail = build_cli(hd_deck, "--no-backup", "--json", check=False)
+    assert hd_fail.returncode != 0
+    assert "0 0 1920 1080" in hd_fail.stderr
+
+    write_svg(hd_deck, 1, make_svg(1, width=1920, height=1080))
+    hd_ok = build_cli(hd_deck, "--no-backup", "--json")
+    assert json.loads(hd_ok.stdout)["slide_count"] == 3

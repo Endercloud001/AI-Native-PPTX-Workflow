@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 from tempfile import TemporaryDirectory
 from zipfile import BadZipFile, ZipFile
 
@@ -76,20 +77,44 @@ def _write(path, source, nodes):
 
 
 def extract_svg_inner_group(path: Path, prefix: str | None = None) -> str:
-    """Return markup for insertion into a new 1280x720 SVG. Use unique prefixes for repeats."""
+    """Return a pure <g> markup fragment for insertion into a target SVG.
+
+    All internal ``id`` attributes and ``href`` / ``url(#...)`` references are
+    prefixed so repeated insertions never collide.
+    """
     path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"SVG file not found: {path}")
     root = ET.parse(str(path), ET.XMLParser(resolve_entities=False, no_network=True)).getroot()
-    prefix = prefix or path.stem
-    ids = {n.get("id"): f"{prefix}-{n.get('id')}" for n in root.iter() if n.get("id")}
+    if _tag(root).lower() != "svg":
+        raise ValueError(f"Expected an <svg> root element: {path}")
+    resolved_prefix = (prefix if prefix is not None else path.stem).strip()
+    if not resolved_prefix:
+        raise ValueError("Element ID prefix must not be empty")
+    ids = {n.get("id"): f"{resolved_prefix}-{n.get('id')}" for n in root.iter() if n.get("id")}
     for node in root.iter(ET.Element):
         if node.get("id"):
             node.set("id", ids[node.get("id")])
         for key, value in node.attrib.items():
             if ET.QName(key).localname == "href" and value.startswith("#") and value[1:] in ids:
                 node.set(key, "#" + ids[value[1:]])
-            elif "url(#" in value:
-                node.set(key, re.sub(r"url\(#([^)]+)\)", lambda m: f"url(#{ids.get(m[1], m[1])})", value))
-    return "".join(ET.tostring(child, encoding="unicode") for child in root)
+            elif "url(" in value and "#" in value:
+                node.set(
+                    key,
+                    re.sub(
+                        r"""url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)""",
+                        lambda m: f"url({m[1]}#{ids.get(m[2], m[2])}{m[1]})",
+                        value,
+                    ),
+                )
+    children = list(root.iterchildren(ET.Element))
+    if len(children) == 1 and _tag(children[0]).lower() == "g":
+        return ET.tostring(children[0], encoding="unicode")
+    nsmap = dict(root.nsmap)
+    nsmap.setdefault(None, "http://www.w3.org/2000/svg")
+    wrapper = ET.Element(SVG + "g", nsmap=nsmap)
+    wrapper.extend(children)
+    return ET.tostring(wrapper, encoding="unicode")
 
 
 def _font_warnings(names):
@@ -317,8 +342,97 @@ def onboard_template(source, name, templates_root=REPO_ROOT / "templates", *, fo
     return target
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _main_extract_element(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="template_onboard.py extract-element",
+        description="Extract a prefixed, directly embeddable <g> fragment from a template element SVG.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("element_svg", type=Path, help="Path to template element SVG file")
+    parser.add_argument(
+        "--prefix",
+        default=None,
+        help="Prefix for SVG element IDs and internal references (default: file stem)",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional output path to write the extracted <g> fragment",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print structured JSON output",
+    )
+    args = parser.parse_args(argv)
+    try:
+        source_path = args.element_svg.expanduser().resolve()
+        effective_prefix = (
+            args.prefix if args.prefix is not None else args.element_svg.stem
+        ).strip()
+        markup = extract_svg_inner_group(source_path, prefix=args.prefix)
+        output_path: Path | None = None
+        if args.output is not None:
+            output_path = args.output.expanduser().resolve()
+            _atomic_write_text(output_path, markup + "\n")
+    except (OSError, ValueError, ET.XMLSyntaxError) as exc:
+        if args.json:
+            print(
+                json.dumps(
+                    {"ok": False, "error": str(exc)},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        print(f"Element extraction failed: {exc}", file=sys.stderr)
+        return 1
+
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "source_svg": str(source_path),
+                    "prefix": effective_prefix,
+                    "output_path": str(output_path) if output_path is not None else None,
+                    "markup": markup,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+    elif output_path is not None:
+        print(output_path)
+    else:
+        print(markup)
+    return 0
+
+
+def _main_onboard(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        epilog="Subcommand: template_onboard.py extract-element <element_svg> --prefix <prefix> [--output <path>] [--json]",
+    )
     parser.add_argument("input", type=Path)
     parser.add_argument("--name", required=True)
     parser.add_argument("--templates-root", type=Path, default=REPO_ROOT / "templates")
@@ -328,7 +442,15 @@ def main(argv=None):
         print(onboard_template(args.input, args.name, args.templates_root, force=args.force))
     except (OSError, ValueError, BadZipFile, ET.XMLSyntaxError, KeyError) as exc:
         parser.exit(1, f"Template import failed: {exc}\n")
+    return 0
+
+
+def main(argv=None):
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "extract-element":
+        return _main_extract_element(args_list[1:])
+    return _main_onboard(args_list)
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

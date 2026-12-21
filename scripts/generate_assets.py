@@ -739,12 +739,26 @@ def _extract_slots(spec: dict[str, Any]) -> list[tuple[int, int, dict[str, Any]]
     for index, slide in enumerate(slides):
         if not isinstance(slide, dict):
             continue
-        slot = slide.get("image_slot")
-        if not isinstance(slot, dict):
-            continue
         number = slide.get("slide_number")
         if not isinstance(number, int) or isinstance(number, bool):
             number = index + 1
+        blocks = slide.get("blocks")
+        if isinstance(blocks, list):
+            for block_idx, block in enumerate(blocks):
+                if isinstance(block, dict) and block.get("kind") == "image_slot":
+                    raise GenerateAssetsError(
+                        f"Unsupported blocks[{block_idx}].kind == 'image_slot' on slide {number} "
+                        f"($.slides[{index}].blocks[{block_idx}].kind): declare image slots "
+                        f"exclusively on slide-level $.slides[{index}].image_slot"
+                    )
+        if "image_slot" not in slide or slide["image_slot"] is None:
+            continue
+        slot = slide["image_slot"]
+        if not isinstance(slot, dict):
+            raise GenerateAssetsError(
+                f"Invalid image_slot on slide {number} ($.slides[{index}].image_slot): "
+                "expected a JSON object"
+            )
         slots.append((index, number, slot))
     return slots
 
