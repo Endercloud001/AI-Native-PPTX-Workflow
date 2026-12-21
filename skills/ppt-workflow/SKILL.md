@@ -15,6 +15,7 @@ All CLI commands below use the repository's shared Python environment:
 - Windows PowerShell: `.\.venv\Scripts\python.exe`
 
 Every deck lives in its own isolated directory `decks/<project-slug>/`:
+- `00_raw/` (optional user drop-in directory for local source files; gitignored except `.gitkeep`)
 - `01_sources/` (`manifest.json`, `S01_*.md`, ...)
 - `02_outline.json` (Gate 1 artifact)
 - `03_spec.json` (Gate 2 artifact)
@@ -26,7 +27,7 @@ Every deck lives in its own isolated directory `decks/<project-slug>/`:
 
 ## Stage 1 — Source Ingestion & Optional Research
 
-1. Convert any user-supplied local files (`.pdf`, `.docx`, `.md`, `.txt`, `.html`) or URLs into numbered UTF-8 sources:
+1. Convert any user-supplied local files (convention drop-in: `decks/<slug>/00_raw/`, supporting `.pdf`, `.docx`, `.md`, `.txt`, `.html`) or URLs into numbered UTF-8 sources:
    ```powershell
    .\.venv\Scripts\python.exe scripts\ingest.py <inputs...> --deck decks\<slug>
    # Optional web URL:
@@ -55,7 +56,7 @@ Every deck lives in its own isolated directory `decks/<project-slug>/`:
 
 ## Stage 3 — Style/Template Selection, Spec & Gate 2 (Mandatory Human Pause)
 
-1. If the user supplied a reference `.pptx` template not yet in `templates/`, onboard it first, then inspect `brand.json`/`catalog.md` and extract reusable `<g>` fragments as needed:
+1. If the user supplied a reference `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it first, then inspect `brand.json`/`catalog.md` and extract reusable `<g>` fragments as needed:
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py <reference.pptx> --name <template-name>
    .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\<file>.svg --prefix <prefix> [--output <path>] [--json]
@@ -98,14 +99,18 @@ Every deck lives in its own isolated directory `decks/<project-slug>/`:
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
    ```
 2. Read `references/failure-modes-checklist.md` and inspect `05_qa/contact_sheet.png` (and individual `05_qa/pages/slide_NN.png` for dense or suspect slides) with multimodal vision.
-3. Record structured visual review findings atomically into `05_qa/qa_report.json`:
+3. Record structured visual review findings atomically into `05_qa/qa_report.json` (deduplicates per-slide issues idempotently by `(code, severity, description)`):
    ```powershell
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review [--issue SLIDE:FM-XX:DESC ...] [--clear-slide N ...] [--summary "..."] [--status passed|needs_fix|pending_visual_review] --json
    ```
 4. For any detected defect, follow the mandatory fix order (**1. Content density -> 2. Layout structure -> 3. Decorative polish** — never shrink text below 12px/12pt to hide overflow). Edit ONLY the defective `04_slides/slide_NN.svg` file(s), re-run `validate.py svg --spec` -> `build_pptx.py` -> `render_qa.py` -> `--record-review`, and re-inspect (maximum **2 automated revision rounds**; if P0 defects remain, report the exact blocked slide numbers to the user).
-5. Validate `05_qa/qa_report.json` against `contracts/qa_report.schema.json` (PNG existence, P0/P1 counts, blocks `status == "passed"` when `p0_count > 0`) before delivering `decks/<slug>/06_output/deck.pptx`:
+5. Run the final QA gate before delivering `decks/<slug>/06_output/deck.pptx` (enforces `contracts/qa_report.schema.json`, PNG existence, `p0_count == 0`, and `status == "passed"` by default; pass `--allow-pending` only for intermediate structural checks):
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json
+   ```
+6. Optional post-delivery cleanup (default dry-run only lists whitelisted cache/temp artifacts; pass `--apply` to delete; never deletes `00_raw/`, `01_sources/`, `02_outline.json`, `03_spec.json`, `04_slides/`, or `06_output/deck.pptx`):
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\clean.py --deck <slug> [--include-backups] [--apply] [--json]
    ```
 
 ---

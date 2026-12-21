@@ -1,0 +1,206 @@
+# 新手端到端实操指南与 Windows 排障 FAQ
+
+本指南面向第一次使用 **AI Native PPTX Workflow** 的用户，按真实制稿顺序串讲从投递原始资料、通过两道人工门禁、`/swarm` 并行加速、真机视觉验收到清理临时产物的完整流程，并集中解答 Windows 常见环境问题。
+
+---
+
+## 1. 环境准备与约定目录
+
+### 1.1 初始化虚拟环境（Windows PowerShell）
+
+在仓库根目录执行一次即可，所有 CLI 均通过 `.\.venv\Scripts\python.exe` 运行：
+
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+.\.venv\Scripts\python.exe -m pytest -v
+```
+
+### 1.2 两个用户投递目录约定
+
+本仓库为本地文件与参考模板预留了固定投递区，均已配置 `.gitignore`（保留 `.gitkeep`，不误提交私有文档或大体积模板）：
+
+| 目录路径 | 用途 | Git 跟踪规则 |
+| :--- | :--- | :--- |
+| `decks/<slug>/00_raw/` | 放入本次制稿的本地源文档（`.pdf`、`.docx`、`.md`、`.txt`、`.html`） | 忽略目录内容，保留 `.gitkeep` |
+| `templates/_inbox/` | 放入希望复用视觉风格或装饰元素的参考 `.pptx` 模板 | 忽略 `*.pptx`，保留 `.gitkeep` |
+
+> `<slug>` 是本次演示文稿的英文/数字短名（例如 `q3-review`、`ai-roadmap`）。每次任务严格隔离在 `decks/<slug>/` 目录内，互不干扰。
+
+---
+
+## 2. 端到端 5 阶段实操步骤
+
+完整任务遵循 **Stage 1 → Gate 1 → Stage 3 → Gate 2 → Stage 4 → Stage 5**，中间产物全部落盘为可读文件，随时可中断续做或跨 Harness 接力。
+
+### Stage 1：准备与吸收资料
+
+- **有本地文件**：先创建 `decks/<slug>/00_raw/` 并放入资料，Agent 会调用 `ingest.py` 将其幂等转换为编号 UTF-8 Markdown：
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\ingest.py decks\<slug>\00_raw --deck decks\<slug>
+  ```
+- **有网页链接**：
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\ingest.py --url https://example.com/article --deck decks\<slug>
+  ```
+- **纯主题调研**：Agent 按 `references/source-research-contract.md` 整理带出处的调研笔记后，再登记进来源清单：
+  ```powershell
+  .\.venv\Scripts\python.exe scripts\ingest.py --research-note note.md --source-url https://example.com/source --deck decks\<slug>
+  ```
+- **产物检查**：`decks/<slug>/01_sources/` 下会生成 `S01_*.md`、`S02_*.md` 与 `manifest.json`。
+
+### Stage 2：生成大纲并过 Gate 1（人工锁结构）
+
+1. Agent 基于 `01_sources/` 编写 `decks/<slug>/02_outline.json`，并通过边界校验：
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
+   ```
+   - 脚本会自动拦截编号不连续、非结构页缺少真实 `source_refs`，以及连续 `>= 4` 页 `high` 密度排布。
+2. **Gate 1 人工确认清单**：此时 Agent 会暂停并向你展示逐页大纲，请重点确认：
+   - **总页数与叙事主线**是否符合汇报时长与听众预期；
+   - **每页 `action_title`** 是否为直接表达结论的完整句，而非“背景介绍”“方案概述”这类空泛名词；
+   - **来源覆盖与密度节奏**是否合理（高密度数据页与低密度缓冲页交替）。
+3. 你明确回复同意（或修改满意）后，Agent 将 `02_outline.json` 中的 `"approved_by_user"` 设为 `true`（未审批时，后续 `validate.py spec --outline` 会硬拦截）。
+
+### Stage 3：模板拆解、规格锁定与过 Gate 2（人工锁视觉）
+
+1. **可选：拆解用户 `.pptx` 模板**  
+   若已将参考模板放到 `templates/_inbox/<file>.pptx`，先拆解到 `templates/<template-name>/`，按需提取带前缀的纯净 `<g>` 矢量片段：
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\template_onboard.py templates\_inbox\company.pptx --name corp-main
+   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\corp-main\elements\<file>.svg --prefix s01 --json
+   ```
+2. **锁定 `03_spec.json` 并解析可选生图槽位**：
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
+   .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
+   ```
+   - 若未配置 AI 生图环境变量，`generate_assets.py` 会以退出码 `0` 优雅降级为 `vector_only`，不会中断流程。
+3. **只做标杆样页并真机出图**：  
+   Agent 只编写 `pilot_slides`（通常为第 1、2 页）对应的 SVG，先校验再组装并真机渲染 PNG：
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
+   .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot --json
+   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
+   ```
+4. **Gate 2 人工确认清单**：查看渲染出的 `decks/<slug>/05_qa/pages/slide_01.png`、`slide_02.png` 与 `contact_sheet.png`，重点确认：
+   - 主色/辅色、字体阶梯与留白比例是否符合预期；
+   - 标题、正文、卡片与页脚的对齐与对比度是否清晰；
+   - 若复用企业模板，页眉/装饰元素与品牌色调是否还原准确。
+5. 你明确批准后，Agent 将 `03_spec.json` 中的 `"pilot_approved_by_user"` 设为 `true`（未批准时，全量 `build_pptx.py` 会硬拦截）。
+
+### Stage 4：全量出页、Antigravity `/swarm` 并行加速与单写者组装
+
+- **中小型文稿（`< 8` 页）**：直接由当前 Agent 按 `03_spec.json` 依次编写剩余 `decks/<slug>/04_slides/slide_NN.svg`。
+- **中大型文稿（`>= 8` 页）用 `/swarm` 并行加速**：  
+  在 Antigravity 中，**务必等 Gate 2 锁定并提交 `02_outline.json`、`03_spec.json` 与样页 SVG 后**再启动 `/swarm`：
+  1. **Coordinator** 将剩余页码划分为互不重叠的章节区间（如 `chapter-1` 负责 `slide_03`–`slide_06`，`chapter-2` 负责 `slide_07`–`slide_10`），各 Worker 在独立 worktree/`share` 中并行编写并自检 `validate.py svg <slide> --spec decks\<slug>\03_spec.json`。
+  2. **独立 Verifier** 逐分支检查文件边界与 SVG 校验结果，零冲突合并回主工作区。
+  3. **单写者组装**：由 Coordinator 统一执行全量校验与 `.pptx` 组装（完整协议见 `references/orca-parallel-guide.md`）：
+     ```powershell
+     .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
+     .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --json
+     ```
+  - 最终原生可编辑成品原子写入 `decks/<slug>/06_output/deck.pptx`（所有文字与图形均可在 PowerPoint / WPS 中直接选中编辑）。
+
+### Stage 5：真机视觉 QA 闭环与临时产物清理
+
+1. **全量真机渲染**：
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
+   ```
+   输出逐页 16:9 PNG（`05_qa/pages/slide_NN.png`）、总览拼图（`05_qa/contact_sheet.png`）与初始报告（`05_qa/qa_report.json`，初始状态为 `pending_visual_review`）。
+2. **多模态看图巡检与定点返工**：
+   - 先看 `05_qa/contact_sheet.png` 抓跨页风格与版面失衡，再逐页检查高密度或可疑 `05_qa/pages/slide_NN.png`。
+   - 对照 `references/failure-modes-checklist.md` 的 8 类失败模式（`FM-01`–`FM-08`），发现问题时必须遵守修复铁律：**先删减内容密度 → 再调版式结构 → 最后微调装饰**，严禁把字号缩到 `12px`/`12pt` 以下掩盖溢出；仅修改缺陷页 SVG 后重跑校验、组装与渲染（最多 2 轮自动返工）。
+3. **原子记录巡检结果（支持幂等去重）**：
+   ```powershell
+   # 记录缺陷（同一页重复提交相同 (code, severity, description) 会自动去重，不虚增 p0_count）
+   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --issue 4:FM-01:"副标题超出右侧边框" --summary "第 4 页需精简文案" --json
+
+   # 修复并重渲染核验无误后清零该页缺陷并置为 passed
+   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --clear-slide 4 --summary "全部页面通过视觉验收，零 P0 缺陷" --status passed --json
+   ```
+4. **终审 QA 门禁校验**：
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json
+   ```
+   - `validate.py qa` **默认强制要求 `status == "passed"` 且 `p0_count == 0`**；若仍停留在 `pending_visual_review` 或 `needs_fix`，命令会返回非 0 退出码。
+   - 仅当你在巡检过程中想校验中间态 `qa_report.json` 的 Schema、PNG 存在性与计数一致性时，才显式传入 `--allow-pending`：
+     ```powershell
+     .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --allow-pending --json
+     ```
+5. **清理临时与缓存产物（默认只预览不删除）**：  
+   确认 `decks/<slug>/06_output/deck.pptx` 交付无误后，可用 `scripts/clean.py` 安全清理渲染图、样页与缓存：
+   ```powershell
+   # 1. 默认 dry-run：仅列出将清理的白名单路径与预计释放字节数，绝不删除任何文件
+   .\.venv\Scripts\python.exe scripts\clean.py --deck <slug> --json
+
+   # 2. 确认清单无误后，显式加 --apply 执行删除（可选加 --include-backups 一并清理 *_svg_backup.pptx）
+   .\.venv\Scripts\python.exe scripts\clean.py --deck <slug> --apply
+   .\.venv\Scripts\python.exe scripts\clean.py --deck <slug> --include-backups --apply
+   ```
+   - **硬保护承诺**：无论传入何种参数，`scripts/clean.py` **绝不删除** `00_raw/`、`01_sources/`、`02_outline.json`、`03_spec.json`、`04_slides/` 与 `06_output/deck.pptx`（以及 `.venv/`、`.git/`、`templates/`、`scripts/`、`contracts/`、`third_party/`）。
+
+---
+
+## 3. Windows 常见排障 FAQ
+
+### Q1：本机没有安装 Microsoft PowerPoint，只有 WPS 或 LibreOffice 怎么办？
+
+`scripts/render_qa.py --renderer auto` 内置了 3 级自动回退链，无需改代码：
+
+1. **PowerPoint COM**（`PowerPoint.Application`，报告中记为 `powerpoint_com`）：优先使用，字体与排版最贴近原生呈现；
+2. **WPS COM**（`Kwpp.Application`，报告中记为 `wps_com`）：未装 PowerPoint 时自动无缝切换至本地 WPS 演示；
+3. **LibreOffice + Poppler**（报告中记为 `libreoffice_fallback`）：前两者均不可用时回退，需要本机 `PATH` 中同时存在 `soffice` 与 `pdftoppm`。
+
+- 需要手动指定渲染后端时，可传入 `--renderer powerpoint`、`--renderer wps` 或 `--renderer libreoffice`。
+- 使用非 PowerPoint 后端时，`05_qa/qa_report.json` 会写入提示性字段 `fallback_warning`（例如 `"Rendered by wps_com. Recheck fonts and line breaks in PowerPoint."`）。这不是报错，而是提醒你留意中文字体行宽差异。
+- 若 3 级后端全部不可用，会提示 `RendererUnavailable`：请安装 Microsoft Office / WPS Office（`requirements.txt` 已含 `pywin32`），或将 LibreOffice (`soffice`) 与 Poppler (`pdftoppm`) 加入系统 `PATH`。
+
+### Q2：中文字体缺失、换行错位或触发 `FM-01` / `FM-03` 告警怎么处理？
+
+- **字体缺失与回退（FM-03）**：Windows 下统一使用系统预装字体栈并在 `03_spec.json` 的 `theme.fonts` 中锁死：
+  - 标题与正文：`Microsoft YaHei, Segoe UI, Arial`
+  - 代码与等宽数字：`Consolas, Cascadia Mono, monospace`
+  - 不要在 SVG 中引用未安装的第三方字体或远程 `@font-face` / `<link>`（既易导致跨机回退折行，也会被 `validate.py svg` 拦截）。
+- **极小字号拦截（FM-01）**：`validate.py svg` 会静态检查 `<text>`、`<tspan>`、`<style>` 规则以及 `<g>`/`<svg>` 继承的 `font-size`，任何低于 `12px`/`12pt` 的字号都会直接报错。遇到文字溢出时，应删减文案或调大卡片高度，而不是缩小字号。
+- **滤镜与位图退化拦截（FM-08）**：不要在 SVG 中使用 `<filter>`（阴影/模糊）、`<foreignObject>`、`<mask>`、CSS `filter:`/`backdrop-filter:` 或渐变文字 `<text fill="url(#...)">`，保持纯 DrawingML 原生矢量写法。
+
+### Q3：没有 AI 生图 API Key 会阻塞流程吗？如何配置生图环境变量？
+
+**不会阻塞**。`scripts/generate_assets.py` 默认面向零配置离线可用：未设置 Key、网络超时或接口返回非 2xx 时，命令依然退出 `0`，在报告中返回 `status: "degraded_to_vector_only"` 与 `fallback_mode: "vector_only"`，所有 `image_slot` 页面自动以纯矢量图形呈现。
+
+如需启用 AI 配图，请**仅在当前 PowerShell 会话环境变量中配置**（严禁写入 `03_spec.json`、代码或提交到 Git）：
+
+| 场景 | 真实环境变量名（与 `scripts/generate_assets.py` 严格一致） | 说明 |
+| :--- | :--- | :--- |
+| 通用控制（最高优先级） | `PPT_IMAGE_PROVIDER`、`PPT_IMAGE_API_KEY`、`PPT_IMAGE_BASE_URL`、`PPT_IMAGE_MODEL` | `PPT_IMAGE_PROVIDER` 支持 `auto` / `openai` / `gemini` / `custom` |
+| OpenAI 兼容 | `OPENAI_API_KEY`（可选 `OPENAI_BASE_URL`、`OPENAI_IMAGE_MODEL`） | 默认 Base URL `https://api.openai.com/v1`，默认模型 `gpt-image-1` |
+| Gemini | `GEMINI_API_KEY`（或 `GOOGLE_API_KEY`，可选 `GEMINI_BASE_URL`、`GEMINI_IMAGE_MODEL`） | 默认模型 `gemini-2.5-flash-image-preview` |
+| 自定义 OpenAI 兼容端点 | `PPT_IMAGE_PROVIDER=custom` + `CUSTOM_IMAGE_API_KEY` + `CUSTOM_IMAGE_BASE_URL`（可选 `CUSTOM_IMAGE_MODEL`） | `custom` 模式必须同时提供 Key 与 Base URL（也可用 `PPT_IMAGE_API_KEY` / `PPT_IMAGE_BASE_URL` 覆盖） |
+
+PowerShell 临时配置示例（仅当前终端窗口生效）：
+
+```powershell
+# 示例 A：使用 OpenAI 生图
+$env:PPT_IMAGE_PROVIDER = "openai"
+$env:OPENAI_API_KEY = "<your-key>"
+.\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
+
+# 示例 B：使用 Gemini 生图
+$env:PPT_IMAGE_PROVIDER = "gemini"
+$env:GEMINI_API_KEY = "<your-key>"
+.\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
+```
+
+生成的图片会按内容哈希缓存到 `decks/<slug>/04_slides/assets/img_<hash12>.png`，`assets_manifest.json` 仅记录脱敏元数据，不包含任何密钥。
+
+### Q4：常见边界校验报错速查
+
+| 报错现象 | 原因 | 解决方法 |
+| :--- | :--- | :--- |
+| `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 完成 Gate 1 审阅并确认后再设为 `true`（生产流程禁止使用 `--allow-unapproved`） |
+| `build_pptx.py` 全量组装被拒 | `03_spec.json` 中 `"pilot_approved_by_user"` 不为 `true` | 先运行 `--pilot` 渲染样页完成 Gate 2 确认后再设为 `true` |
+| `validate.py qa` 退出非 0 | `qa_report.json` 仍为 `pending_visual_review` 或 `needs_fix`，或仍有 `p0_count > 0` | 看图验收并通过 `render_qa.py --record-review --status passed` 闭环；中间态校验请显式加 `--allow-pending` |
+| `validate.py svg --spec` 拦截 | SVG `viewBox` 与 `03_spec.json` `canvas` 不一致、`<image>` 路径越界、字号 `< 12px` 或含禁用滤镜 | 按报错路径与错误码修正对应 `04_slides/slide_NN.svg` 后重检 |

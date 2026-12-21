@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -58,6 +59,69 @@ def test_skill_md_progressive_disclosure_and_harness_agnostic() -> None:
     # Must not hardcode single-Harness internal tool names
     for forbidden in ("invoke_subagent", "mcp__", "antigravity_", "codex_tool", "dsh_tool"):
         assert forbidden not in text, f"SKILL.md must stay Harness-agnostic; found {forbidden!r}"
+
+
+def test_skill_md_dual_copy_sync_contract() -> None:
+    """Keep canonical skills/ and workspace .agents/skills/ SKILL.md synchronized."""
+    canonical_path = REPO_ROOT / "skills" / "ppt-workflow" / "SKILL.md"
+    workspace_path = REPO_ROOT / ".agents" / "skills" / "ppt-workflow" / "SKILL.md"
+    assert canonical_path.is_file(), "Missing canonical skills/ppt-workflow/SKILL.md"
+    assert workspace_path.is_file(), "Missing workspace .agents/skills/ppt-workflow/SKILL.md"
+
+    canonical_text = canonical_path.read_text(encoding="utf-8")
+    workspace_text = workspace_path.read_text(encoding="utf-8")
+
+    # Core CLI commands that must stay documented identically in both copies
+    required_cli_tokens = (
+        "ingest.py",
+        "validate.py outline",
+        "template_onboard.py",
+        "validate.py spec",
+        "generate_assets.py",
+        "validate.py svg",
+        "build_pptx.py",
+        "render_qa.py",
+        "validate.py qa",
+        "clean.py",
+    )
+    # 5 stage section headings in strict ascending order
+    stage_numbers = (1, 2, 3, 4, 5)
+    # Mandatory Gate 1 / Gate 2 / Stage 5 & directory conventions
+    required_gate_tokens = (
+        "GATE 1",
+        "02_outline.json",
+        "approved_by_user",
+        "GATE 2",
+        "03_spec.json",
+        "pilot_approved_by_user",
+        "WAIT for explicit user approval",
+        "--record-review",
+        "qa_report.json",
+        "--allow-pending",
+        "p0_count",
+        "passed",
+        "00_raw/",
+        "templates/_inbox/",
+        "--apply",
+        "references/source-research-contract.md",
+        "references/svg-authoring-guide.md",
+        "references/orca-parallel-guide.md",
+        "references/failure-modes-checklist.md",
+    )
+
+    for label, content in (("canonical", canonical_text), ("workspace", workspace_text)):
+        for token in required_cli_tokens:
+            assert token in content, f"{label} SKILL.md missing core CLI command: {token}"
+        positions: list[int] = []
+        for num in stage_numbers:
+            match = re.search(rf"^#{{2,3}}\s+Stage\s+{num}\b", content, re.MULTILINE)
+            assert match is not None, f"{label} SKILL.md missing heading for Stage {num}"
+            positions.append(match.start())
+        assert positions == sorted(positions), f"{label} SKILL.md stage headings out of order: {positions}"
+        for token in required_gate_tokens:
+            assert token in content, f"{label} SKILL.md missing gate/contract token: {token}"
+        for forbidden in ("invoke_subagent", "mcp__", "antigravity_", "codex_tool", "dsh_tool"):
+            assert forbidden not in content, f"{label} SKILL.md must not reference {forbidden!r}"
 
 
 def test_orca_yaml_shares_venv_and_templates() -> None:
