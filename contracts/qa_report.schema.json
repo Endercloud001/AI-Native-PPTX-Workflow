@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://local.ai-ppt-workflow/contracts/qa_report.schema.json",
+  "title": "DeckQaReport",
+  "description": "阶段 5 视觉巡检报告（05_qa/qa_report.json）：记录真实渲染引擎、逐页截图、接触表与视觉缺陷计数。",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "pptx_path",
+    "renderer",
+    "fallback_warning",
+    "rendered_at",
+    "slide_count",
+    "pages",
+    "contact_sheet_path",
+    "p0_count",
+    "p1_count",
+    "status",
+    "checklist_ref"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "pptx_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "renderer": {
+      "type": "string",
+      "enum": [
+        "powerpoint_com",
+        "wps_com",
+        "libreoffice_fallback"
+      ]
+    },
+    "fallback_warning": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "rendered_at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "slide_count": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "slide_number",
+          "png_path",
+          "width",
+          "height",
+          "non_blank",
+          "issues"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "slide_number": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "png_path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "non_blank": {
+            "type": "boolean"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "code",
+                "severity",
+                "description"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "FM-01",
+                    "FM-02",
+                    "FM-03",
+                    "FM-04",
+                    "FM-05",
+                    "FM-06",
+                    "FM-07",
+                    "FM-08"
+                  ]
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "P0",
+                    "P1"
+                  ]
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "contact_sheet_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "p0_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "p1_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "pending_visual_review",
+        "needs_fix",
+        "passed"
+      ]
+    },
+    "checklist_ref": {
+      "type": "string",
+      "minLength": 1
+    },
+    "visual_review_summary": {
+      "type": "string"
+    },
+    "reviewed_at": {
+      "type": "string"
+    }
+  }
+}

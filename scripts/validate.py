@@ -16,6 +16,9 @@ from lxml import etree
 
 ROOT = Path(__file__).resolve().parents[1]
 STRUCTURAL = {"cover", "toc", "section_divider", "ending"}
+ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+MIN_FONT_SIZE = 12.0
+_FONT_SIZE_RE = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(px|pt)?\s*$", re.I)
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,7 @@ def _load(path, errors, kind=None):
             if error.validator == "required":
                 field += "." + error.message.split("'")[1]
             parts = list(error.absolute_path)
-            page = parts[1] + 1 if len(parts) >= 2 and parts[0] == "slides" else None
+            page = parts[1] + 1 if len(parts) >= 2 and parts[0] in {"slides", "pages"} else None
             errors.append(Issue(path, field, "SCHEMA_" + error.validator, error.message, page))
     return data
 
@@ -104,9 +107,9 @@ def validate_outline(path, *, sources_dir=None, allow_no_sources=False):
                 errors.append(Issue(path, f"{field}.source_refs[{j}]", "UNKNOWN_SOURCE",
                                     f"{ref} absent from {manifest}", i + 1))
         streak = streak + 1 if slide["density"] == "high" else 0
-        if streak == 4:
+        if streak >= 4:
             errors.append(Issue(path, field + ".density", "DENSITY",
-                                "Fourth consecutive high-density slide", i + 1))
+                                f"Consecutive high-density slide #{streak} (maximum 3 allowed)", i + 1))
     return errors
 
 
@@ -149,7 +152,8 @@ def check_template_refs(path, spec, templates_root):
     return errors
 
 
-def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", check_templates=False):
+def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", check_templates=False,
+                  allow_unapproved=False):
     path = Path(path)
     errors = []
     data = _load(path, errors, "spec")
@@ -182,10 +186,14 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
     )):
         errors.extend(check_template_refs(path, data, templates_root))
     if outline:
+        outline_path = Path(outline)
         related = []
-        other = _load(Path(outline), related, "outline")
+        other = _load(outline_path, related, "outline")
         errors.extend(related)
         if not related:
+            if not allow_unapproved and other.get("approved_by_user") is not True:
+                errors.append(Issue(outline_path, "$.approved_by_user", "OUTLINE_UNAPPROVED",
+                                    "Outline must have approved_by_user: true before spec validation"))
             if data["project_slug"] != other["project_slug"]:
                 errors.append(Issue(path, "$.project_slug", "SLUG", f"Does not match {outline}"))
             if len(slides) != len(other["slides"]) or len(slides) != other["target_slide_count"]:
@@ -196,10 +204,36 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
 def _local_image(path, href):
     if href.lower().startswith("data:image/"):
         return True
-    filename = unquote(href.split("#")[0].split("?")[0])
-    if not filename or re.match(r"^[\w+.-]+:|^[/\\]{2}", filename):
+    filename = unquote(href.split("#")[0].split("?")[0]).strip()
+    if not filename or re.match(r"^[\w+.-]+:|^[/\\]", filename) or Path(filename).is_absolute():
         return False
-    return (path.parent / filename).is_file()
+    if Path(filename).suffix.lower() not in ALLOWED_IMAGE_SUFFIXES:
+        return False
+    root = path.parent.resolve()
+    candidate = _inside(root, filename)
+    return bool(candidate and candidate.is_file() and candidate.suffix.lower() in ALLOWED_IMAGE_SUFFIXES)
+
+
+def _small_font_size(value):
+    cleaned = re.sub(r"\s*!important\s*$", "", value.strip(), flags=re.I)
+    match = _FONT_SIZE_RE.fullmatch(cleaned)
+    if not match:
+        return None
+    size = float(match.group(1))
+    unit = (match.group(2) or "px").lower()
+    if size < MIN_FONT_SIZE:
+        return size, unit
+    return None
+
+
+def _style_font_sizes(css):
+    cleaned = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    for decl in cleaned.split(";"):
+        if ":" not in decl:
+            continue
+        prop, val = decl.split(":", 1)
+        if prop.strip().lower() == "font-size":
+            yield val.strip()
 
 
 def _css_checks(css, field, report, text=False, selectors=()):
@@ -221,7 +255,7 @@ def _css_checks(css, field, report, text=False, selectors=()):
             break
 
 
-def _svg_file(path):
+def _svg_file(path, *, expected_canvas=None):
     match = re.fullmatch(r"slide_(\d+)", path.stem, re.I)
     page = int(match[1]) if match else None
     errors = []
@@ -245,7 +279,11 @@ def _svg_file(path):
     if tree.xpath('//processing-instruction("xml-stylesheet")'):
         report("/", "STYLESHEET", "External XML stylesheets are forbidden")
     box = re.split(r"\s*,\s*|\s+", root.get("viewBox", "").strip())
-    if box not in (["0", "0", "1280", "720"], ["0", "0", "1920", "1080"]):
+    if expected_canvas is not None:
+        w, h = expected_canvas
+        if box != ["0", "0", str(w), str(h)]:
+            report("/svg/@viewBox", "VIEWBOX", f"Expected 0 0 {w} {h} to match spec canvas")
+    elif box not in (["0", "0", "1280", "720"], ["0", "0", "1920", "1080"]):
         report("/svg/@viewBox", "VIEWBOX", "Expected 0 0 1280 720 or 0 0 1920 1080")
     ids = {node.get("id") for node in root.iter(etree.Element) if node.get("id")}
     text_tags = {"text", "tspan", "textpath"}
@@ -275,6 +313,15 @@ def _svg_file(path):
             value = value.strip()
             if attr == "style":
                 _css_checks(value, location, report, is_text)
+                if tag in {"text", "tspan"}:
+                    for declared in _style_font_sizes(value):
+                        if _small_font_size(declared) is not None:
+                            report(location, "FM-01",
+                                   f"Font size {declared!r} is below minimum 12px/12pt")
+                            break
+            elif tag in {"text", "tspan"} and attr == "font-size":
+                if _small_font_size(value) is not None:
+                    report(location, "FM-01", f"Font size {value!r} is below minimum 12px/12pt")
             elif "javascript:" in re.sub(r"\s+", "", value.lower()):
                 report(location, "JAVASCRIPT", "JavaScript URL")
             elif tag == "image" and attr == "href":
@@ -288,7 +335,43 @@ def _svg_file(path):
     return errors
 
 
-def validate_svg(path):
+def _normalize_canvas(canvas):
+    if isinstance(canvas, dict):
+        w, h = canvas.get("width_px"), canvas.get("height_px")
+    elif isinstance(canvas, (tuple, list)) and len(canvas) == 2:
+        w, h = canvas
+    else:
+        raise ValueError(f"Invalid canvas: {canvas!r}")
+    if (not isinstance(w, int) or isinstance(w, bool)
+            or not isinstance(h, int) or isinstance(h, bool) or w <= 0 or h <= 0):
+        raise ValueError(f"Invalid canvas dimensions: {canvas!r}")
+    return (w, h)
+
+
+def _resolve_expected_canvas(spec, canvas, errors):
+    expected = _normalize_canvas(canvas) if canvas is not None else None
+    if spec is not None:
+        if isinstance(spec, dict):
+            spec_canvas = _normalize_canvas(spec["canvas"])
+        else:
+            spec_path = Path(spec)
+            spec_errors = []
+            spec_data = _load(spec_path, spec_errors, "spec")
+            errors.extend(spec_errors)
+            if spec_errors:
+                return None
+            raw = spec_data["canvas"]
+            spec_canvas = (raw["width_px"], raw["height_px"])
+            if spec_canvas not in {(1280, 720), (1920, 1080)}:
+                errors.append(Issue(spec_path, "$.canvas", "CANVAS", "Expected 1280x720 or 1920x1080"))
+                return None
+        if expected is not None and expected != spec_canvas:
+            raise ValueError(f"Conflicting canvas {expected} and spec canvas {spec_canvas}")
+        expected = spec_canvas
+    return expected
+
+
+def validate_svg(path, *, spec=None, canvas=None):
     path = Path(path)
     if path.is_dir():
         files = sorted(p for p in path.iterdir() if p.suffix.lower() == ".svg" and p.is_file())
@@ -298,7 +381,78 @@ def validate_svg(path):
         files = [path]
     else:
         raise FileNotFoundError(f"Expected an SVG file or directory at {path}")
-    return [issue for file in files for issue in _svg_file(file)]
+    errors = []
+    expected_canvas = _resolve_expected_canvas(spec, canvas, errors)
+    if errors:
+        return errors
+    for file in files:
+        errors.extend(_svg_file(file, expected_canvas=expected_canvas))
+    return errors
+
+
+def _qa_asset_exists(report_path, raw_path):
+    candidate = Path(raw_path)
+    if candidate.is_absolute():
+        return candidate.is_file()
+    return (report_path.parent / candidate).is_file() or candidate.is_file()
+
+
+def validate_qa(path):
+    path = Path(path)
+    if path.is_dir():
+        direct = path / "qa_report.json"
+        nested = path / "05_qa" / "qa_report.json"
+        if direct.is_file():
+            report_path = direct
+        elif nested.is_file():
+            report_path = nested
+        else:
+            raise FileNotFoundError(f"Expected qa_report.json or 05_qa/qa_report.json under {path}")
+    elif path.is_file():
+        report_path = path
+    else:
+        raise FileNotFoundError(f"Expected qa_report.json file or deck/05_qa directory at {path}")
+    errors = []
+    data = _load(report_path, errors, "qa_report")
+    if errors:
+        return errors
+    pages = data["pages"]
+    if len(pages) != data["slide_count"]:
+        errors.append(Issue(report_path, "$.slide_count", "COUNT",
+                            f"Found {len(pages)} pages, expected {data['slide_count']}"))
+    for i, page in enumerate(pages):
+        if page["slide_number"] != i + 1:
+            errors.append(Issue(report_path, f"$.pages[{i}].slide_number", "SEQUENCE",
+                                f"Expected {i + 1}, got {page['slide_number']}", i + 1))
+    if not _qa_asset_exists(report_path, data["contact_sheet_path"]):
+        errors.append(Issue(report_path, "$.contact_sheet_path", "MISSING_FILE",
+                            f"Contact sheet not found: {data['contact_sheet_path']}"))
+    actual_p0 = 0
+    actual_p1 = 0
+    has_blank = False
+    for i, page in enumerate(pages):
+        if not _qa_asset_exists(report_path, page["png_path"]):
+            errors.append(Issue(report_path, f"$.pages[{i}].png_path", "MISSING_FILE",
+                                f"Page PNG not found: {page['png_path']}", i + 1))
+        if page["non_blank"] is not True:
+            has_blank = True
+            errors.append(Issue(report_path, f"$.pages[{i}].non_blank", "BLANK_PAGE",
+                                f"Slide {page['slide_number']} is blank", i + 1))
+        for item in page["issues"]:
+            if item["severity"] == "P0":
+                actual_p0 += 1
+            elif item["severity"] == "P1":
+                actual_p1 += 1
+    if data["p0_count"] != actual_p0:
+        errors.append(Issue(report_path, "$.p0_count", "P0_COUNT",
+                            f"Declared p0_count {data['p0_count']} does not match actual {actual_p0}"))
+    if data["p1_count"] != actual_p1:
+        errors.append(Issue(report_path, "$.p1_count", "P1_COUNT",
+                            f"Declared p1_count {data['p1_count']} does not match actual {actual_p1}"))
+    if data["status"] == "passed" and (data["p0_count"] > 0 or actual_p0 > 0 or has_blank):
+        errors.append(Issue(report_path, "$.status", "QA_STATUS",
+                            "status cannot be 'passed' while P0 issues or blank pages exist"))
+    return errors
 
 
 class Parser(argparse.ArgumentParser):
@@ -312,7 +466,8 @@ def main(argv=None):
     parser = Parser(description="Check a deck boundary.", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="Print structured diagnostics")
     commands = parser.add_subparsers(required=True)
-    for name, handler in [("outline", validate_outline), ("spec", validate_spec), ("svg", validate_svg)]:
+    for name, handler in [("outline", validate_outline), ("spec", validate_spec),
+                          ("svg", validate_svg), ("qa", validate_qa)]:
         command = commands.add_parser(name, allow_abbrev=False)
         command.set_defaults(handler=handler)
         command.add_argument("path", type=Path)
@@ -328,6 +483,11 @@ def main(argv=None):
             command.add_argument("--check-templates", action="store_true",
                                  help="Check template_dir under templates-root, metadata, layout and element files "
                                       "relative to that directory.")
+            command.add_argument("--allow-unapproved", action="store_true",
+                                 help="Allow validating spec against an outline whose approved_by_user is not true.")
+        elif name == "svg":
+            command.add_argument("--spec", type=Path,
+                                 help="Check that every SVG viewBox strictly matches the spec canvas.")
     try:
         args = vars(parser.parse_args(argv))
         args.pop("json")
