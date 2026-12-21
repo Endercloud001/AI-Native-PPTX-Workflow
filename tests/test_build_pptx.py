@@ -1,0 +1,554 @@
+"""Behavior tests for Issue 05: per-slide SVG assembly into native editable PPTX."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+BUILD_SCRIPT = REPO_ROOT / "scripts" / "build_pptx.py"
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts import build_pptx
+
+
+PALETTE = {
+    "bg_primary": "#F8FAFC",
+    "bg_surface": "#FFFFFF",
+    "text_primary": "#0F172A",
+    "text_secondary": "#475569",
+    "accent_primary": "#1D4ED8",
+    "accent_secondary": "#0F766E",
+}
+FONTS = {
+    "heading": "Microsoft YaHei",
+    "body": "Segoe UI",
+    "mono": "Consolas",
+}
+
+
+def default_notes(n: int) -> str:
+    if n == 2:
+        return (
+            "**重点**：第二页包含表格与图表矢量元素。\n"
+            "- 指标 A：72%\n"
+            "- 指标 B：54%\n\n"
+            "Conclusion: 中文与 English mixed & editable."
+        )
+    return (
+        f"第 {n} 页演讲者备注：开场引入并强调核心观点。\n"
+        f"Speaker notes {n}: exact text with 中文/English & punctuation."
+    )
+
+
+def make_spec(
+    slide_count: int = 3,
+    *,
+    pilot_slides: list[int] | None = None,
+    theme_source: str = "builtin_style",
+    template_dir: str | None = None,
+    notes=default_notes,
+) -> dict:
+    slides = []
+    for number in range(1, slide_count + 1):
+        slides.append(
+            {
+                "slide_number": number,
+                "output_svg": f"slide_{number:02d}.svg",
+                "layout_pattern": "hero_cover" if number == 1 else "grid_cards",
+                "action_title": f"第 {number} 页行动式标题 Action {number}",
+                "blocks": [
+                    {
+                        "block_id": "main-card",
+                        "kind": "text_card",
+                        "content": {"heading": f"Block {number}"},
+                    }
+                ],
+                "speaker_notes": notes(number) if callable(notes) else notes,
+            }
+        )
+    theme = {
+        "source_type": theme_source,
+        "name": "Issue05 Test Theme",
+        "palette": dict(PALETTE),
+        "fonts": dict(FONTS),
+    }
+    if template_dir is not None:
+        theme["template_dir"] = template_dir
+    return {
+        "schema_version": "1.0",
+        "project_slug": "issue05-demo",
+        "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
+        "theme": theme,
+        "pilot_slides": pilot_slides if pilot_slides is not None else [1, 2],
+        "slides": slides,
+    }
+
+
+def make_svg(number: int, *, table_chart: bool = False) -> str:
+    marker = f"SLIDE-MARKER-{number:02d}"
+    if table_chart:
+        extra = """
+  <rect x="72" y="190" width="560" height="320" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
+  <rect x="100" y="222" width="150" height="52" rx="6" fill="#1D4ED8" />
+  <text x="120" y="256" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="20" font-weight="700" fill="#FFFFFF">季度 Quarter</text>
+  <text x="270" y="256" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="20" font-weight="700" fill="#FFFFFF">营收 Revenue</text>
+  <rect x="100" y="290" width="504" height="1" fill="#CBD5E1" />
+  <text x="120" y="330" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="18" fill="#0F172A">Q1</text>
+  <text x="270" y="330" font-family="Segoe UI, Arial" font-size="18" fill="#0F172A">¥1.2M</text>
+  <text x="120" y="378" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="18" fill="#0F172A">Q2</text>
+  <text x="270" y="378" font-family="Segoe UI, Arial" font-size="18" fill="#0F172A">¥1.8M</text>
+  <text x="120" y="426" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="18" fill="#0F172A">Q3</text>
+  <text x="270" y="426" font-family="Segoe UI, Arial" font-size="18" fill="#0F172A">¥2.4M</text>
+
+  <rect x="680" y="190" width="528" height="320" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
+  <text x="710" y="238" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="24" font-weight="700" fill="#0F172A">增长趋势 Growth</text>
+  <rect x="720" y="330" width="96" height="140" rx="6" fill="#1D4ED8" />
+  <rect x="860" y="370" width="96" height="100" rx="6" fill="#0F766E" />
+  <rect x="1000" y="292" width="96" height="178" rx="6" fill="#0284C7" />
+  <text x="736" y="500" font-family="Segoe UI, Arial" font-size="18" fill="#334155">72%</text>
+  <text x="880" y="500" font-family="Segoe UI, Arial" font-size="18" fill="#334155">54%</text>
+  <text x="1022" y="500" font-family="Segoe UI, Arial" font-size="18" fill="#334155">91%</text>
+  <text x="720" y="548" font-family="Segoe UI, Arial" font-size="16" fill="#475569">Q1 · Q2 · Q3 vector chart</text>
+"""
+    else:
+        extra = f"""
+  <rect x="72" y="190" width="540" height="390" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
+  <rect x="668" y="190" width="540" height="390" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
+  <text x="104" y="252" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="26" font-weight="700" fill="#1E293B">Card {number:02d} 卡片</text>
+  <text x="700" y="252" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="26" font-weight="700" fill="#1E293B">English &amp; 中文</text>
+  <text x="104" y="312" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="18" fill="#334155">原生可编辑文本框与矢量形状</text>
+  <text x="700" y="312" font-family="Segoe UI, Arial" font-size="18" fill="#334155">Native editable textbox and shapes</text>
+"""
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">
+  <rect x="0" y="0" width="1280" height="720" fill="#F8FAFC" />
+  <rect x="0" y="0" width="1280" height="12" fill="#1D4ED8" />
+  <text x="72" y="96" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="38" font-weight="700" fill="#0F172A">第 {number} 页 · {marker}</text>
+  <text x="72" y="138" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="20" fill="#475569">中文副标题与 English subtitle · Issue 05 fixture</text>
+{extra}
+  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · {marker}</text>
+</svg>
+"""
+
+
+def write_spec(deck: Path, spec: dict) -> None:
+    (deck / "03_spec.json").write_text(
+        json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def write_svg(deck: Path, number: int, markup: str | None = None) -> Path:
+    path = deck / "04_slides" / f"slide_{number:02d}.svg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        markup if markup is not None else make_svg(number, table_chart=(number == 2)),
+        encoding="utf-8",
+    )
+    return path
+
+
+def make_deck(
+    tmp_path: Path,
+    *,
+    slide_count: int = 3,
+    create_slides: list[int] | None = None,
+    **spec_kwargs,
+) -> tuple[Path, dict]:
+    deck = tmp_path / "demo-deck"
+    (deck / "04_slides").mkdir(parents=True)
+    spec = make_spec(slide_count, **spec_kwargs)
+    write_spec(deck, spec)
+    numbers = create_slides if create_slides is not None else list(range(1, slide_count + 1))
+    for number in numbers:
+        write_svg(deck, number)
+    return deck, spec
+
+
+def build_cli(*args, check: bool = True):
+    command = [
+        sys.executable,
+        "-X",
+        "utf8",
+        str(BUILD_SCRIPT),
+        *[str(arg) for arg in args],
+    ]
+    result = subprocess.run(
+        command, capture_output=True, encoding="utf-8", cwd=REPO_ROOT, check=False
+    )
+    if check and result.returncode != 0:
+        raise AssertionError(
+            f"build_pptx.py failed with {result.returncode}\n"
+            f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+        )
+    return result
+
+
+def slide_text(slide) -> str:
+    parts: list[str] = []
+
+    def walk(shapes) -> None:
+        for shape in shapes:
+            if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                walk(shape.shapes)
+                continue
+            if getattr(shape, "has_text_frame", False):
+                text = shape.text_frame.text.strip()
+                if text:
+                    parts.append(text)
+
+    walk(slide.shapes)
+    return "\n".join(parts)
+
+
+def assert_notes_and_order(
+    pptx_path: Path,
+    spec: dict,
+    selected_numbers: list[int],
+) -> list[str]:
+    prs = Presentation(str(pptx_path))
+    assert len(prs.slides) == len(selected_numbers)
+    by_number = {entry["slide_number"]: entry for entry in spec["slides"]}
+    texts: list[str] = []
+    for slide, number in zip(prs.slides, selected_numbers):
+        text = slide_text(slide)
+        texts.append(text)
+        assert f"SLIDE-MARKER-{number:02d}" in text, (
+            f"slide {number} marker missing from position; got text: {text!r}"
+        )
+        expected_notes = by_number[number]["speaker_notes"]
+        assert slide.has_notes_slide
+        assert slide.notes_slide.notes_text_frame.text == expected_notes
+    return texts
+
+
+def assert_svg_backup(
+    backup_path: Path,
+    deck: Path,
+    spec: dict,
+    selected_numbers: list[int],
+) -> None:
+    prs = Presentation(str(backup_path))
+    assert len(prs.slides) == len(selected_numbers)
+    for slide, number in zip(prs.slides, selected_numbers):
+        assert any(
+            shape.shape_type == MSO_SHAPE_TYPE.PICTURE for shape in slide.shapes
+        )
+        expected_notes = next(
+            entry["speaker_notes"]
+            for entry in spec["slides"]
+            if entry["slide_number"] == number
+        )
+        assert slide.notes_slide.notes_text_frame.text == expected_notes
+    with zipfile.ZipFile(backup_path) as archive:
+        svg_parts = [name for name in archive.namelist() if name.lower().endswith(".svg")]
+        assert len(svg_parts) == len(selected_numbers)
+        expected_hashes = {
+            hashlib.sha256(
+                (deck / "04_slides" / f"slide_{number:02d}.svg").read_bytes()
+            ).hexdigest()
+            for number in selected_numbers
+        }
+        actual_hashes = {hashlib.sha256(archive.read(name)).hexdigest() for name in svg_parts}
+        assert actual_hashes == expected_hashes
+
+
+def assert_native_editable(pptx_path: Path) -> dict:
+    info = build_pptx.inspect_pptx(pptx_path)
+    assert info["is_native_editable"] is True
+    assert info["total_text_shapes"] > 0
+    assert info["total_non_picture_shapes"] > 0
+    assert info["total_picture_shapes"] == 0
+    assert info["full_page_raster_images"] == 0
+    return info
+
+
+def test_parse_slide_selection_supports_numbers_ranges_and_order() -> None:
+    assert build_pptx.parse_slide_selection("1,2") == [1, 2]
+    assert build_pptx.parse_slide_selection("1-3") == [1, 2, 3]
+    assert build_pptx.parse_slide_selection(" 3, 1-2 ") == [1, 2, 3]
+    assert build_pptx.parse_slide_selection("2,2,4-5") == [2, 4, 5]
+    assert build_pptx.parse_slide_selection([3, 1]) == [1, 3]
+    for bad in ("", " ", "0", "3-1", "1,,2", "abc", "1-", "-2"):
+        with pytest.raises(ValueError):
+            build_pptx.parse_slide_selection(bad)
+
+
+def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3, create_slides=[1, 2])
+    assert not (deck / "04_slides" / "slide_03.svg").exists()
+
+    result = build_cli(deck, "--slides", "1,2", "--json")
+    payload = json.loads(result.stdout)
+    assert set(payload) == {
+        "pptx_path",
+        "backup_path",
+        "slide_count",
+        "slides_built",
+        "notes_written",
+        "is_native_editable",
+    }
+    pilot = deck / "06_output" / "pilot.pptx"
+    pilot_backup = deck / "06_output" / "pilot_svg_backup.pptx"
+    assert payload["pptx_path"] == str(pilot.resolve())
+    assert payload["backup_path"] == str(pilot_backup.resolve())
+    assert payload["slide_count"] == 2
+    assert payload["slides_built"] == [1, 2]
+    assert payload["notes_written"] == 2
+    assert payload["is_native_editable"] is True
+    assert pilot.is_file() and pilot_backup.is_file()
+    assert not (deck / "06_output" / "deck.pptx").exists()
+    assert_notes_and_order(pilot, spec, [1, 2])
+    assert_native_editable(pilot)
+    assert_svg_backup(pilot_backup, deck, spec, [1, 2])
+
+    custom = tmp_path / "gate2" / "nested" / "quality.pptx"
+    result = build_cli(deck, "--pilot", "--output", custom, "--json")
+    payload = json.loads(result.stdout)
+    assert payload["pptx_path"] == str(custom.resolve())
+    assert payload["backup_path"] == str(
+        custom.with_name("quality_svg_backup.pptx").resolve()
+    )
+    assert payload["slides_built"] == [1, 2]
+    assert payload["slide_count"] == 2
+    assert custom.is_file()
+    assert custom.with_name("quality_svg_backup.pptx").is_file()
+    assert_notes_and_order(custom, spec, [1, 2])
+    assert_native_editable(custom)
+
+
+def test_full_build_outputs_native_deck_notes_and_svg_backup(tmp_path: Path) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3)
+    result = build_cli(deck, "--json")
+    payload = json.loads(result.stdout)
+    deck_path = deck / "06_output" / "deck.pptx"
+    backup_path = deck / "06_output" / "deck_svg_backup.pptx"
+    assert payload["pptx_path"] == str(deck_path.resolve())
+    assert payload["backup_path"] == str(backup_path.resolve())
+    assert payload["slide_count"] == 3
+    assert payload["slides_built"] == [1, 2, 3]
+    assert payload["notes_written"] == 3
+    assert payload["is_native_editable"] is True
+    assert deck_path.is_file() and backup_path.is_file()
+
+    texts = assert_notes_and_order(deck_path, spec, [1, 2, 3])
+    assert "季度 Quarter" in texts[1]
+    assert "营收 Revenue" in texts[1]
+    assert "72%" in texts[1]
+    assert "增长趋势 Growth" in texts[1]
+    assert "中文副标题与 English subtitle" in texts[0]
+    assert_native_editable(deck_path)
+    assert_svg_backup(backup_path, deck, spec, [1, 2, 3])
+
+    alt = tmp_path / "alternate" / "custom.pptx"
+    result = build_cli(deck, "--no-backup", "--output", alt, "--json")
+    payload = json.loads(result.stdout)
+    assert payload["pptx_path"] == str(alt.resolve())
+    assert payload["backup_path"] is None
+    assert payload["slide_count"] == 3
+    assert alt.is_file()
+    assert not alt.with_name("custom_svg_backup.pptx").exists()
+
+
+def test_natural_numeric_slide_order_for_ten_slides(tmp_path: Path) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=10, pilot_slides=[1, 2, 3])
+    result = build_cli(deck, "--json")
+    payload = json.loads(result.stdout)
+    assert payload["slides_built"] == list(range(1, 11))
+    assert payload["slide_count"] == 10
+    assert payload["notes_written"] == 10
+    deck_path = deck / "06_output" / "deck.pptx"
+    texts = assert_notes_and_order(deck_path, spec, list(range(1, 11)))
+    markers = [
+        re.search(r"SLIDE-MARKER-(\d+)", text).group(1)
+        for text in texts
+    ]
+    assert markers == [f"{number:02d}" for number in range(1, 11)]
+    assert_native_editable(deck_path)
+
+    # Partial selection supplied out of order still builds in natural numeric order.
+    partial = tmp_path / "partial" / "two.pptx"
+    result = build_cli(deck, "--slides", "10,2", "--output", partial, "--json")
+    payload = json.loads(result.stdout)
+    assert payload["slides_built"] == [2, 10]
+    assert payload["slide_count"] == 2
+    partial_texts = assert_notes_and_order(partial, spec, [2, 10])
+    assert "SLIDE-MARKER-02" in partial_texts[0]
+    assert "SLIDE-MARKER-10" in partial_texts[1]
+
+
+def test_repeated_builds_are_idempotent_without_temp_files(tmp_path: Path) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3)
+    build_cli(deck, "--json")
+    output_dir = deck / "06_output"
+    expected_files = {"deck.pptx", "deck_svg_backup.pptx"}
+    assert {path.name for path in output_dir.iterdir()} == expected_files
+
+    deck_path = output_dir / "deck.pptx"
+    backup_path = output_dir / "deck_svg_backup.pptx"
+    first_notes = [
+        slide.notes_slide.notes_text_frame.text
+        for slide in Presentation(str(deck_path)).slides
+    ]
+    first_order = [
+        re.search(r"SLIDE-MARKER-(\d+)", slide_text(slide)).group(1)
+        for slide in Presentation(str(deck_path)).slides
+    ]
+
+    build_cli(deck, "--json")
+    assert {path.name for path in output_dir.iterdir()} == expected_files
+    assert not list(output_dir.rglob("*tmp*"))
+
+    prs = Presentation(str(deck_path))
+    assert len(prs.slides) == 3
+    second_notes = [
+        slide.notes_slide.notes_text_frame.text for slide in prs.slides
+    ]
+    second_order = [
+        re.search(r"SLIDE-MARKER-(\d+)", slide_text(slide)).group(1)
+        for slide in prs.slides
+    ]
+    assert second_notes == first_notes == [
+        entry["speaker_notes"] for entry in spec["slides"]
+    ]
+    assert second_order == first_order == ["01", "02", "03"]
+    assert len(Presentation(str(backup_path)).slides) == 3
+    assert_native_editable(deck_path)
+
+
+def test_atomic_failure_protection_preserves_previous_output(tmp_path: Path, monkeypatch) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3)
+    build_cli(deck, "--json")
+    output_dir = deck / "06_output"
+    deck_path = output_dir / "deck.pptx"
+    backup_path = output_dir / "deck_svg_backup.pptx"
+    expected_files = {"deck.pptx", "deck_svg_backup.pptx"}
+    original_deck = deck_path.read_bytes()
+    original_backup = backup_path.read_bytes()
+
+    # Corrupted SVG fails validate.py svg before any build output is touched.
+    slide_two = deck / "04_slides" / "slide_02.svg"
+    good_two = slide_two.read_text(encoding="utf-8")
+    slide_two.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" '
+        'width="1280" height="720"><script>alert(1)</script></svg>',
+        encoding="utf-8",
+    )
+    result = build_cli(deck, "--json", check=False)
+    assert result.returncode != 0
+    assert "SCRIPT" in result.stderr
+    error_payload = json.loads(result.stdout)
+    assert error_payload["ok"] is False
+    assert deck_path.read_bytes() == original_deck
+    assert backup_path.read_bytes() == original_backup
+    assert {path.name for path in output_dir.iterdir()} == expected_files
+
+    # Missing selected SVG also fails before touching the existing output.
+    slide_two.write_text(good_two, encoding="utf-8")
+    slide_three = deck / "04_slides" / "slide_03.svg"
+    good_three = slide_three.read_text(encoding="utf-8")
+    slide_three.unlink()
+    result = build_cli(deck, "--json", check=False)
+    assert result.returncode != 0
+    assert "MISSING_SVG" in result.stderr
+    assert deck_path.read_bytes() == original_deck
+    assert backup_path.read_bytes() == original_backup
+    assert {path.name for path in output_dir.iterdir()} == expected_files
+    slide_three.write_text(good_three, encoding="utf-8")
+
+    # A crash mid-conversion leaves no half-written deck or temporary files.
+    def crashing_converter(svg_files, output_path, **kwargs):
+        Path(output_path).write_bytes(b"half-written corrupt pptx")
+        raise RuntimeError("simulated converter crash")
+
+    monkeypatch.setattr(build_pptx, "convert_svgs_to_native_pptx", crashing_converter)
+    with pytest.raises(build_pptx.BuildError) as excinfo:
+        build_pptx.build_deck(deck)
+    assert "simulated converter crash" in str(excinfo.value)
+    assert deck_path.read_bytes() == original_deck
+    assert backup_path.read_bytes() == original_backup
+    assert {path.name for path in output_dir.iterdir()} == expected_files
+    assert not list(output_dir.rglob("*tmp*"))
+
+
+def test_validation_errors_are_clear_for_bad_spec_and_selection(tmp_path: Path) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3, create_slides=[1, 2])
+    result = build_cli(deck, "--slides", "9", check=False)
+    assert result.returncode != 0
+    assert "not present in 03_spec.json" in result.stderr
+    assert not (deck / "06_output" / "pilot.pptx").exists()
+
+    result = build_cli(deck, "--slides", "1,2", "--pilot", check=False)
+    assert result.returncode != 0
+    assert not (deck / "06_output").exists()
+
+    result = build_cli(deck, "--slides", "3-1", check=False)
+    assert result.returncode != 0
+    assert "Invalid slide range" in result.stderr
+
+    write_spec(deck, {"schema_version": "1.0", "project_slug": "broken"})
+    result = build_cli(deck, check=False)
+    assert result.returncode != 0
+    assert "Deck spec validation failed" in result.stderr
+    assert "SCHEMA_required" in result.stderr
+    assert not (deck / "06_output").exists()
+
+    (deck / "03_spec.json").write_text("{ not valid json", encoding="utf-8")
+    result = build_cli(deck, check=False)
+    assert result.returncode != 0
+    assert "JSON_PARSE" in result.stderr
+
+
+def test_user_template_spec_auto_validates_templates_with_configurable_root(tmp_path: Path) -> None:
+    deck, spec = make_deck(
+        tmp_path,
+        slide_count=3,
+        create_slides=[1, 2],
+        theme_source="user_template",
+        template_dir="brand-x",
+    )
+    templates_root = tmp_path / "templates"
+    result = build_cli(
+        deck,
+        "--slides",
+        "1,2",
+        "--templates-root",
+        templates_root,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert "TEMPLATE_DIR" in result.stderr
+
+    template_dir = templates_root / "brand-x"
+    template_dir.mkdir(parents=True)
+    (template_dir / "brand.json").write_text("{}", encoding="utf-8")
+    (template_dir / "catalog.md").write_text("# brand-x\n", encoding="utf-8")
+    custom = tmp_path / "template-output" / "pilot.pptx"
+    result = build_cli(
+        deck,
+        "--slides",
+        "1,2",
+        "--templates-root",
+        templates_root,
+        "--output",
+        custom,
+        "--json",
+    )
+    payload = json.loads(result.stdout)
+    assert payload["slide_count"] == 2
+    assert payload["slides_built"] == [1, 2]
+    assert payload["backup_path"] == str(
+        custom.with_name("pilot_svg_backup.pptx").resolve()
+    )
+    assert custom.is_file()
+    assert_notes_and_order(custom, spec, [1, 2])

@@ -1,0 +1,762 @@
+#!/usr/bin/env python3
+"""Deterministic single-writer PPTX assembly for the AI Native PPTX workflow.
+
+Public entry points:
+    build_deck(deck_dir, ...) -> dict report
+    parse_slide_selection("1,2" | "1-3") -> list[int]
+    inspect_pptx(path) -> structural metrics for native editability
+
+CLI:
+    python scripts/build_pptx.py <deck_dir>
+    python scripts/build_pptx.py <deck_dir> --slides 1,2
+    python scripts/build_pptx.py <deck_dir> --pilot
+    python scripts/build_pptx.py <deck_dir> --output path/to/deck.pptx
+    python scripts/build_pptx.py <deck_dir> --no-backup --json
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import re
+import sys
+import uuid
+import zipfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Sequence
+
+ARTIFACT_ROOT = Path(__file__).resolve().parent.parent
+if str(ARTIFACT_ROOT) not in sys.path:
+    sys.path.insert(0, str(ARTIFACT_ROOT))
+
+from pptx import Presentation
+from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+from pptx.opc.package import Part
+from pptx.opc.packuri import PackURI
+from pptx.oxml import parse_xml
+from pptx.oxml.ns import qn
+from pptx.util import Emu
+
+from scripts import validate
+from scripts.ppt_master_runtime import REPO_ROOT, convert_svgs_to_native_pptx
+
+EMU_PER_PX = 9525
+SVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+SVG_BLIP_EXT_URI = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}"
+DEFAULT_TEMPLATES_ROOT = REPO_ROOT / "templates"
+
+
+class BuildError(Exception):
+    """A boundary validation or assembly failure with human-readable messages."""
+
+    def __init__(self, messages: str | Sequence[str]) -> None:
+        if isinstance(messages, str):
+            self.messages = [messages]
+        else:
+            self.messages = list(messages)
+        super().__init__("\n".join(self.messages))
+
+
+@dataclass(frozen=True)
+class SlidePlan:
+    slide_number: int
+    output_svg: str
+    svg_path: Path
+    speaker_notes: str | None
+
+
+def _format_issue(issue: validate.Issue) -> str:
+    page = f" slide {issue.slide_number}" if issue.slide_number is not None else ""
+    return f"{issue.file}{page} {issue.path} [{issue.code}] {issue.message}"
+
+
+def _issue_messages(issues: Sequence[validate.Issue]) -> list[str]:
+    return [_format_issue(issue) for issue in issues]
+
+
+def _natural_slide_number(name: str) -> int:
+    match = re.search(r"(\d+)", Path(name).stem)
+    return int(match.group(1)) if match else 0
+
+
+def parse_slide_selection(value: str | Sequence[int]) -> list[int]:
+    """Parse ``1,2`` / ``1-3`` / ``3, 1-2`` into sorted unique positive slide numbers."""
+    numbers: set[int] = set()
+    if not isinstance(value, str):
+        for raw in value:
+            try:
+                number = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid slide number: {raw!r}") from exc
+            if number < 1:
+                raise ValueError("Slide numbers must be positive integers")
+            numbers.add(number)
+        if not numbers:
+            raise ValueError("Slide selection must not be empty")
+        return sorted(numbers)
+
+    text = value.strip()
+    if not text:
+        raise ValueError("Slide selection must not be empty")
+    for token in text.split(","):
+        token = token.strip()
+        if not token:
+            raise ValueError(f"Invalid slide selection: {value!r}")
+        if "-" in token:
+            if token.count("-") != 1:
+                raise ValueError(f"Invalid slide range: {token!r}")
+            start_text, end_text = (part.strip() for part in token.split("-", 1))
+            if not start_text.isdigit() or not end_text.isdigit():
+                raise ValueError(f"Invalid slide range: {token!r}")
+            start, end = int(start_text), int(end_text)
+            if start < 1 or end < 1:
+                raise ValueError("Slide numbers must be positive integers")
+            if start > end:
+                raise ValueError(f"Invalid slide range: {token!r}")
+            numbers.update(range(start, end + 1))
+        else:
+            if not token.isdigit():
+                raise ValueError(f"Invalid slide selection: {value!r}")
+            number = int(token)
+            if number < 1:
+                raise ValueError("Slide numbers must be positive integers")
+            numbers.add(number)
+    if not numbers:
+        raise ValueError("Slide selection must not be empty")
+    return sorted(numbers)
+
+
+def _normalize_notes(text: str | None) -> str | None:
+    if not isinstance(text, str):
+        return None
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _validate_spec_boundary(
+    spec_path: Path,
+    *,
+    check_templates: bool,
+    templates_root: Path,
+) -> dict[str, Any]:
+    try:
+        issues = validate.validate_spec(
+            spec_path,
+            templates_root=templates_root,
+            check_templates=False,
+        )
+    except OSError as exc:
+        raise BuildError(f"Cannot read deck spec {spec_path}: {exc}") from exc
+    if issues:
+        raise BuildError(
+            ["Deck spec validation failed:"] + _issue_messages(issues)
+        )
+    try:
+        spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:
+        raise BuildError(f"Cannot read deck spec {spec_path}: {exc}") from exc
+    theme = spec["theme"]
+    must_check_templates = (
+        check_templates or theme["source_type"] == "user_template"
+    )
+    if must_check_templates:
+        try:
+            issues = validate.validate_spec(
+                spec_path,
+                templates_root=templates_root,
+                check_templates=True,
+            )
+        except OSError as exc:
+            raise BuildError(f"Cannot read deck spec {spec_path}: {exc}") from exc
+        if issues:
+            raise BuildError(
+                ["Deck spec template validation failed:"]
+                + _issue_messages(issues)
+            )
+    return spec
+
+
+def _select_slide_entries(
+    spec: dict[str, Any],
+    *,
+    slides: str | Sequence[int] | None,
+    pilot: bool,
+) -> tuple[list[tuple[int, dict[str, Any]]], bool]:
+    if pilot and slides is not None:
+        raise BuildError("Use either --slides or --pilot, not both")
+    ordered: list[tuple[int, int, dict[str, Any]]] = []
+    for entry in spec["slides"]:
+        number = int(entry["slide_number"])
+        ordered.append(
+            (number, _natural_slide_number(entry["output_svg"]), entry)
+        )
+    ordered.sort(key=lambda item: (item[0], item[1]))
+
+    if pilot:
+        try:
+            selection = sorted({int(number) for number in spec["pilot_slides"]})
+        except (TypeError, ValueError) as exc:
+            raise BuildError(f"Invalid pilot_slides in deck spec: {exc}") from exc
+        if not selection:
+            raise BuildError("pilot_slides must contain at least one slide number")
+    elif slides is not None:
+        try:
+            selection = parse_slide_selection(slides)
+        except ValueError as exc:
+            raise BuildError(str(exc)) from exc
+    else:
+        return [(number, entry) for number, _, entry in ordered], False
+
+    by_number = {number: entry for number, _, entry in ordered}
+    missing = [number for number in selection if number not in by_number]
+    if missing:
+        raise BuildError(
+            "Selected slide(s) not present in 03_spec.json: "
+            + ", ".join(str(number) for number in missing)
+        )
+    return [(number, by_number[number]) for number in selection], True
+
+
+def _validate_selected_svgs(plans: Sequence[SlidePlan]) -> None:
+    issues: list[validate.Issue] = []
+    for plan in plans:
+        if not plan.svg_path.is_file():
+            issues.append(
+                validate.Issue(
+                    plan.svg_path,
+                    "/",
+                    "MISSING_SVG",
+                    "Selected slide SVG does not exist",
+                    plan.slide_number,
+                )
+            )
+            continue
+        try:
+            issues.extend(validate.validate_svg(plan.svg_path))
+        except OSError as exc:
+            issues.append(
+                validate.Issue(
+                    plan.svg_path,
+                    "/",
+                    "IO",
+                    str(exc),
+                    plan.slide_number,
+                )
+            )
+    if issues:
+        raise BuildError(
+            ["Selected slide SVG validation failed:"] + _issue_messages(issues)
+        )
+
+
+def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan]) -> int:
+    """Ensure every requested speaker note is stored verbatim in its notes slide."""
+    prs = Presentation(str(pptx_path))
+    if len(prs.slides) != len(plans):
+        raise BuildError(
+            f"Assembled deck has {len(prs.slides)} slide(s), expected {len(plans)}"
+        )
+    changed = False
+    for plan, slide in zip(plans, prs.slides):
+        expected = _normalize_notes(plan.speaker_notes)
+        if not expected:
+            continue
+        frame = slide.notes_slide.notes_text_frame
+        if frame.text != expected:
+            frame.text = expected
+            changed = True
+    if changed:
+        prs.save(str(pptx_path))
+
+    verified = Presentation(str(pptx_path))
+    if len(verified.slides) != len(plans):
+        raise BuildError(
+            "Assembled deck slide count changed after writing speaker notes"
+        )
+    written = 0
+    for plan, slide in zip(plans, verified.slides):
+        expected = _normalize_notes(plan.speaker_notes)
+        if not expected:
+            continue
+        if not slide.has_notes_slide:
+            raise BuildError(
+                f"Speaker notes missing after assembly for slide {plan.slide_number}"
+            )
+        actual = slide.notes_slide.notes_text_frame.text
+        if actual != expected:
+            raise BuildError(
+                f"Speaker notes mismatch on slide {plan.slide_number}: "
+                f"expected {expected!r}, got {actual!r}"
+            )
+        written += 1
+    return written
+
+
+def _is_full_page_picture(shape: Any, slide_width: int, slide_height: int) -> bool:
+    if slide_width <= 0 or slide_height <= 0:
+        return False
+    try:
+        width = int(shape.width)
+        height = int(shape.height)
+        left = int(shape.left)
+        top = int(shape.top)
+    except Exception:  # pragma: no cover - malformed shape geometry
+        return False
+    if width <= 0 or height <= 0:
+        return False
+    return (
+        width >= 0.9 * slide_width
+        and height >= 0.9 * slide_height
+        and left <= 0.05 * slide_width
+        and top <= 0.05 * slide_height
+    )
+
+
+def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
+    """Return structural metrics proving native editable text and vector shapes."""
+    prs = Presentation(str(pptx_path))
+    slide_width = int(prs.slide_width or 0)
+    slide_height = int(prs.slide_height or 0)
+    slide_reports: list[dict[str, Any]] = []
+    total_text_shapes = 0
+    total_non_picture_shapes = 0
+    total_picture_shapes = 0
+    total_full_page_rasters = 0
+
+    for index, slide in enumerate(prs.slides, start=1):
+        texts: list[str] = []
+        non_picture = 0
+        pictures = 0
+        full_page = 0
+
+        def walk(shapes) -> None:
+            nonlocal non_picture, pictures, full_page
+            for shape in shapes:
+                if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+                    non_picture += 1
+                    walk(shape.shapes)
+                    continue
+                if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
+                    pictures += 1
+                    if _is_full_page_picture(shape, slide_width, slide_height):
+                        full_page += 1
+                else:
+                    non_picture += 1
+                if getattr(shape, "has_text_frame", False):
+                    text = shape.text_frame.text.strip()
+                    if text:
+                        texts.append(text)
+
+        walk(slide.shapes)
+        total_text_shapes += len(texts)
+        total_non_picture_shapes += non_picture
+        total_picture_shapes += pictures
+        total_full_page_rasters += full_page
+        slide_reports.append(
+            {
+                "slide_number": index,
+                "text_count": len(texts),
+                "sample_texts": texts[:5],
+                "non_picture_shapes": non_picture,
+                "picture_shapes": pictures,
+                "full_page_raster_images": full_page,
+            }
+        )
+
+    return {
+        "pptx_path": str(pptx_path),
+        "slide_count": len(prs.slides),
+        "total_text_shapes": total_text_shapes,
+        "total_non_picture_shapes": total_non_picture_shapes,
+        "total_picture_shapes": total_picture_shapes,
+        "full_page_raster_images": total_full_page_rasters,
+        "is_native_editable": (
+            total_text_shapes > 0
+            and total_non_picture_shapes > 0
+            and total_full_page_rasters == 0
+        ),
+        "slides": slide_reports,
+    }
+
+
+def _hex_rgb(value: Any, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
+    if isinstance(value, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+        return tuple(int(value[i : i + 2], 16) for i in (1, 3, 5))  # type: ignore[return-value]
+    return fallback
+
+
+def _fallback_reference_png(
+    slide_name: str, theme: dict[str, Any], width_px: int, height_px: int
+) -> bytes:
+    """Create a small raster fallback for viewers that cannot render embedded SVG."""
+    from PIL import Image, ImageDraw
+
+    palette = theme.get("palette", {}) if isinstance(theme, dict) else {}
+    bg = _hex_rgb(palette.get("bg_primary"), (248, 250, 252))
+    fg = _hex_rgb(palette.get("text_primary"), (15, 23, 42))
+    accent = _hex_rgb(palette.get("accent_primary"), (29, 78, 216))
+    width = 640
+    height = max(1, round(width * height_px / max(1, width_px)))
+    image = Image.new("RGB", (width, height), bg)
+    draw = ImageDraw.Draw(image)
+    draw.rectangle([2, 2, width - 3, height - 3], outline=accent, width=4)
+    draw.text((24, 24), f"SVG reference: {slide_name}", fill=fg)
+    draw.text(
+        (24, 48),
+        "Embedded vector SVG (view in PowerPoint 2016+)",
+        fill=fg,
+    )
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _build_svg_reference_backup(
+    plans: Sequence[SlidePlan],
+    output_path: Path,
+    *,
+    width_px: int,
+    height_px: int,
+    theme: dict[str, Any],
+) -> None:
+    """Write a clean PPTX that embeds each source SVG as a full-slide reference.
+
+    The vendored native converter no longer supports ``use_native_shapes=False``
+    and no SVG rasterizer is installed, so the backup embeds the raw SVG bytes
+    as a proper OOXML SVG picture with a small PNG fallback plus exact notes.
+    """
+    prs = Presentation()
+    prs.slide_width = Emu(int(width_px * EMU_PER_PX))
+    prs.slide_height = Emu(int(height_px * EMU_PER_PX))
+    blank_layout = prs.slide_layouts[6]
+    package = prs.part.package
+
+    for plan in plans:
+        slide = prs.slides.add_slide(blank_layout)
+        svg_bytes = plan.svg_path.read_bytes()
+        fallback = _fallback_reference_png(
+            plan.output_svg, theme, width_px, height_px
+        )
+        picture = slide.shapes.add_picture(
+            io.BytesIO(fallback),
+            0,
+            0,
+            width=prs.slide_width,
+            height=prs.slide_height,
+        )
+        picture.name = f"SVG Reference {plan.slide_number:02d}"
+
+        partname = package.next_partname("/ppt/media/svg%d.svg")
+        svg_part = Part(partname, "image/svg+xml", package, svg_bytes)
+        svg_rid = slide.part.relate_to(svg_part, RT.IMAGE)
+        blip = picture._element.find(".//" + qn("a:blip"))
+        if blip is None:
+            raise BuildError(
+                f"Cannot attach embedded SVG reference to slide {plan.slide_number}"
+            )
+        ext_xml = (
+            f'<a:extLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+            f'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+            f'xmlns:asvg="{SVG_NS}">'
+            f'<a:ext uri="{SVG_BLIP_EXT_URI}">'
+            f'<asvg:svgBlip r:embed="{svg_rid}"/>'
+            f"</a:ext></a:extLst>"
+        )
+        blip.append(parse_xml(ext_xml))
+
+        expected = _normalize_notes(plan.speaker_notes)
+        if expected:
+            slide.notes_slide.notes_text_frame.text = expected
+
+    prs.save(str(output_path))
+
+
+def _verify_backup(backup_path: Path, plans: Sequence[SlidePlan]) -> None:
+    prs = Presentation(str(backup_path))
+    if len(prs.slides) != len(plans):
+        raise BuildError(
+            f"SVG reference backup has {len(prs.slides)} slide(s), expected {len(plans)}"
+        )
+    for plan, slide in zip(plans, prs.slides):
+        expected = _normalize_notes(plan.speaker_notes)
+        if expected:
+            actual = slide.notes_slide.notes_text_frame.text
+            if actual != expected:
+                raise BuildError(
+                    f"SVG reference backup notes mismatch on slide {plan.slide_number}"
+                )
+    try:
+        with zipfile.ZipFile(backup_path) as archive:
+            svg_parts = [
+                name for name in archive.namelist() if name.lower().endswith(".svg")
+            ]
+            if len(svg_parts) != len(plans):
+                raise BuildError(
+                    "SVG reference backup is missing embedded SVG payloads: "
+                    f"found {len(svg_parts)}, expected {len(plans)}"
+                )
+            expected_hashes = {
+                hashlib.sha256(plan.svg_path.read_bytes()).hexdigest()
+                for plan in plans
+            }
+            actual_hashes = {
+                hashlib.sha256(archive.read(name)).hexdigest() for name in svg_parts
+            }
+        if expected_hashes != actual_hashes:
+            raise BuildError(
+                "SVG reference backup payload differs from source slide SVG files"
+            )
+    except zipfile.BadZipFile as exc:
+        raise BuildError(f"SVG reference backup is not a valid PPTX: {exc}") from exc
+
+
+def _temporary_pptx_path(final_path: Path, token: str) -> Path:
+    return final_path.with_name(f".{final_path.stem}.{token}.tmp.pptx")
+
+
+def build_deck(
+    deck_dir: str | Path,
+    *,
+    slides: str | Sequence[int] | None = None,
+    pilot: bool = False,
+    output: str | Path | None = None,
+    backup: bool = True,
+    check_templates: bool = False,
+    templates_root: str | Path | None = None,
+    verbose: bool = False,
+) -> dict[str, Any]:
+    """Validate boundaries and assemble an editable native PPTX for a deck."""
+    deck_path = Path(deck_dir).expanduser().resolve()
+    if pilot and slides is not None:
+        raise BuildError("Use either --slides or --pilot, not both")
+    if not deck_path.is_dir():
+        raise BuildError(f"Deck directory not found: {deck_path}")
+    spec_path = deck_path / "03_spec.json"
+    if not spec_path.is_file():
+        raise BuildError(f"Deck spec not found: {spec_path}")
+
+    templates_path = (
+        Path(templates_root).expanduser().resolve()
+        if templates_root is not None
+        else DEFAULT_TEMPLATES_ROOT
+    )
+    spec = _validate_spec_boundary(
+        spec_path,
+        check_templates=bool(check_templates),
+        templates_root=templates_path,
+    )
+    selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
+    slides_dir = deck_path / "04_slides"
+    plans = [
+        SlidePlan(
+            slide_number=number,
+            output_svg=entry["output_svg"],
+            svg_path=slides_dir / entry["output_svg"],
+            speaker_notes=entry.get("speaker_notes"),
+        )
+        for number, entry in selected
+    ]
+    if not plans:
+        raise BuildError("No slides selected for assembly")
+    _validate_selected_svgs(plans)
+
+    output_root = deck_path / "06_output"
+    if output is not None:
+        primary_path = Path(output).expanduser()
+        if not primary_path.is_absolute():
+            primary_path = (Path.cwd() / primary_path)
+        primary_path = primary_path.resolve()
+    else:
+        primary_path = (
+            output_root / ("pilot.pptx" if partial else "deck.pptx")
+        ).resolve()
+    backup_path = (
+        primary_path.with_name(f"{primary_path.stem}_svg_backup.pptx")
+        if backup
+        else None
+    )
+    output_directory = primary_path.parent
+    try:
+        output_directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise BuildError(
+            f"Cannot create output directory {output_directory}: {exc}"
+        ) from exc
+
+    token = uuid.uuid4().hex
+    temp_deck = _temporary_pptx_path(primary_path, token)
+    temp_backup = (
+        _temporary_pptx_path(backup_path, token) if backup_path is not None else None
+    )
+    try:
+        notes_map = {
+            plan.svg_path.stem: _normalize_notes(plan.speaker_notes)
+            for plan in plans
+            if _normalize_notes(plan.speaker_notes)
+        }
+        try:
+            convert_svgs_to_native_pptx(
+                [plan.svg_path for plan in plans],
+                temp_deck,
+                resource_root=slides_dir,
+                notes=notes_map or None,
+                verbose=verbose,
+            )
+        except BuildError:
+            raise
+        except Exception as exc:
+            raise BuildError(f"PPTX assembly failed: {exc}") from exc
+        if not temp_deck.is_file() or temp_deck.stat().st_size == 0:
+            raise BuildError(
+                f"PPTX assembly did not produce a readable file for {primary_path.name}"
+            )
+
+        notes_written = _finalize_deck_notes(temp_deck, plans)
+        deck_info = inspect_pptx(temp_deck)
+        if deck_info["slide_count"] != len(plans):
+            raise BuildError(
+                f"Assembled deck has {deck_info['slide_count']} slide(s), "
+                f"expected {len(plans)}"
+            )
+
+        if backup_path is not None and temp_backup is not None:
+            canvas = spec["canvas"]
+            _build_svg_reference_backup(
+                plans,
+                temp_backup,
+                width_px=int(canvas["width_px"]),
+                height_px=int(canvas["height_px"]),
+                theme=spec["theme"],
+            )
+            _verify_backup(temp_backup, plans)
+
+        os.replace(temp_deck, primary_path)
+        if backup_path is not None and temp_backup is not None:
+            os.replace(temp_backup, backup_path)
+    except OSError as exc:
+        raise BuildError(f"Cannot publish PPTX output: {exc}") from exc
+    finally:
+        for temporary in (temp_deck, temp_backup):
+            if temporary is None:
+                continue
+            try:
+                if temporary.exists():
+                    temporary.unlink()
+            except OSError:
+                pass
+
+    return {
+        "pptx_path": str(primary_path),
+        "backup_path": str(backup_path) if backup_path is not None else None,
+        "slide_count": len(plans),
+        "slides_built": [plan.slide_number for plan in plans],
+        "notes_written": notes_written,
+        "is_native_editable": bool(deck_info["is_native_editable"]),
+    }
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Assemble per-slide SVG files into a native editable PPTX with "
+            "speaker notes, atomic output, and an SVG reference backup."
+        ),
+        allow_abbrev=False,
+    )
+    parser.add_argument("deck_dir", type=Path, help="Deck directory containing 03_spec.json and 04_slides/")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "--slides",
+        help="Comma-separated slide numbers/ranges to build, e.g. 1,2 or 1-3",
+    )
+    group.add_argument(
+        "--pilot",
+        action="store_true",
+        help="Build only pilot_slides declared in 03_spec.json",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        help="Explicit primary .pptx output path (backup uses <stem>_svg_backup.pptx)",
+    )
+    parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="Skip the SVG reference backup .pptx",
+    )
+    parser.add_argument(
+        "--check-templates",
+        action="store_true",
+        help="Validate template references under --templates-root (auto for user_template)",
+    )
+    parser.add_argument(
+        "--templates-root",
+        type=Path,
+        default=DEFAULT_TEMPLATES_ROOT,
+        help="Template library root used when validating user templates",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the machine-readable assembly report",
+    )
+    parser.add_argument("--verbose", action="store_true", help="Enable converter diagnostics")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        report = build_deck(
+            args.deck_dir,
+            slides=args.slides,
+            pilot=args.pilot,
+            output=args.output,
+            backup=not args.no_backup,
+            check_templates=args.check_templates,
+            templates_root=args.templates_root,
+            verbose=bool(args.verbose and not args.json),
+        )
+    except BuildError as exc:
+        if args.json:
+            print(
+                json.dumps(
+                    {"ok": False, "errors": exc.messages},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        for message in exc.messages:
+            print(f"ERROR: {message}", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        print(f"Built {report['slide_count']} slide(s): {report['pptx_path']}")
+        print(
+            "Slides: " + ", ".join(str(number) for number in report["slides_built"])
+        )
+        print(f"Speaker notes written: {report['notes_written']}")
+        print(
+            f"SVG reference backup: {report['backup_path']}"
+            if report["backup_path"]
+            else "SVG reference backup: skipped"
+        )
+        print(
+            "Native editable: "
+            + ("yes" if report["is_native_editable"] else "no")
+        )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
