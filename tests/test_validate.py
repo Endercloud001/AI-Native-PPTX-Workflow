@@ -13,7 +13,7 @@ from scripts import validate
 def outline():
     return dict(schema_version="1.0", project_slug="demo", topic="Topic", audience="Team",
                 scenario="training", language="en-US", target_slide_count=4,
-                narrative_arc="Test arc", slides=[
+                narrative_arc="Test arc", approved_by_user=True, slides=[
                     dict(slide_number=i, page_type=kind, section="A", action_title="Make a change",
                          density="low", key_points=["Point"], source_refs=["S01"] if i == 2 else [])
                     for i, kind in enumerate(["cover", "content", "section_divider", "ending"], 1)
@@ -210,3 +210,287 @@ def test_input_errors(tmp_path, capsys):
     check(capsys, 2, "outline", tmp_path / "absent.json")
     assert check(capsys, 1, "outline", write(tmp_path / "bad.json", "{")) == [
         ("JSON_PARSE", "$", None)]
+
+
+def test_spec_gate1_requires_approved_outline(tmp_path, capsys, outline, spec):
+    spec_path = write(tmp_path / "03_spec.json", spec)
+    del outline["approved_by_user"]
+    outline_path = write(tmp_path / "02_outline.json", outline)
+    assert check(capsys, 1, "spec", spec_path, "--outline", outline_path) == [
+        ("OUTLINE_UNAPPROVED", "$.approved_by_user", None)]
+    check(capsys, 0, "spec", spec_path, "--outline", outline_path, "--allow-unapproved")
+
+    outline["approved_by_user"] = False
+    write(outline_path, outline)
+    assert check(capsys, 1, "spec", spec_path, "--outline", outline_path) == [
+        ("OUTLINE_UNAPPROVED", "$.approved_by_user", None)]
+    assert validate.validate_spec(spec_path, outline=outline_path, allow_unapproved=True) == []
+
+    outline["approved_by_user"] = True
+    write(outline_path, outline)
+    check(capsys, 0, "spec", spec_path, "--outline", outline_path)
+
+
+def test_outline_consecutive_high_density_beyond_fourth(tmp_path, capsys, outline):
+    outline["target_slide_count"] = 6
+    outline["slides"] = [
+        dict(slide_number=i, page_type="content", section="A", action_title=f"Slide {i} title",
+             density="high", key_points=["Point"], source_refs=["S01"])
+        for i in range(1, 7)
+    ]
+    path = write(tmp_path / "02_outline.json", outline)
+    issues = validate.validate_outline(path)
+    assert [(e.code, e.path, e.slide_number) for e in issues] == [
+        ("DENSITY", "$.slides[3].density", 4),
+        ("DENSITY", "$.slides[4].density", 5),
+        ("DENSITY", "$.slides[5].density", 6),
+    ]
+    assert "4" in issues[0].message
+    assert "5" in issues[1].message
+    assert "6" in issues[2].message
+
+    # Streak resets after a non-high slide
+    outline["target_slide_count"] = 9
+    outline["slides"] = [
+        dict(slide_number=i, page_type="content", section="A", action_title=f"Slide {i} title",
+             density="low" if i == 5 else "high", key_points=["Point"], source_refs=["S01"])
+        for i in range(1, 10)
+    ]
+    assert check(capsys, 1, "outline", write(path, outline)) == [
+        ("DENSITY", "$.slides[3].density", 4),
+        ("DENSITY", "$.slides[8].density", 9),
+    ]
+
+
+def test_svg_image_confinement_and_extensions(tmp_path, capsys):
+    outside = write(tmp_path / "outside.png", "outside png")
+    svg_dir = tmp_path / "04_slides"
+    assets_dir = svg_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    for name in ("pic.PNG", "photo.jpg", "alt.JPEG", "anim.gif", "hero.webp", "icon.svg"):
+        write(assets_dir / name, "asset")
+    in_tree_txt = write(svg_dir / "secret.txt", "not an image")
+
+    # Valid local assets (href and xlink:href) and data:image URIs pass
+    valid_body = (
+        '<image href="assets/pic.PNG"/>'
+        '<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="assets/photo.jpg"/>'
+        '<image href="assets/alt.JPEG"/>'
+        '<image href="assets/anim.gif"/>'
+        '<image href="assets/hero.webp"/>'
+        '<image href="assets/icon.svg"/>'
+        '<image href="data:image/png;base64,iVBORw0KGgo="/>'
+        '<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:image/svg+xml;utf8,%3Csvg/%3E"/>'
+    )
+    slide = write(svg_dir / "slide_01.svg", svg(valid_body))
+    check(capsys, 0, "svg", slide)
+
+    # Disallowed paths and extensions must be rejected
+    escape_link = svg_dir / "escape.png"
+    escape_link.symlink_to(outside)
+    bad_target_link = svg_dir / "masked.png"
+    bad_target_link.symlink_to(in_tree_txt)
+
+    bad_hrefs = [
+        '<image href="../outside.png"/>',
+        '<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="../outside.png"/>',
+        f'<image href="{outside}"/>',
+        f'<image href="{outside.as_posix()}"/>',
+        '<image href="/etc/passwd.png"/>',
+        '<image href="escape.png"/>',
+        '<image href="secret.txt"/>',
+        '<image href="masked.png"/>',
+        '<image href="data:text/html,hi"/>',
+    ]
+    for idx, fragment in enumerate(bad_hrefs, start=1):
+        bad_slide = write(svg_dir / f"slide_{idx:02d}.svg", svg(fragment))
+        assert check(capsys, 1, "svg", bad_slide) == [("IMAGE", "/svg/image/@href", idx)], fragment
+
+
+def test_svg_spec_canvas_consistency(tmp_path, capsys, spec):
+    spec["canvas"] = dict(width_px=1280, height_px=720, aspect_ratio="16:9")
+    spec_path = write(tmp_path / "03_spec.json", spec)
+    slides_dir = tmp_path / "04_slides"
+    slides_dir.mkdir()
+    svg_720 = write(
+        slides_dir / "slide_01.svg",
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><text font-size="16">ok</text></svg>',
+    )
+    svg_1080 = write(
+        slides_dir / "slide_02.svg",
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080"><text font-size="16">ok</text></svg>',
+    )
+
+    # Without --spec, both 1280x720 and 1920x1080 are still accepted
+    check(capsys, 0, "svg", slides_dir)
+
+    # With --spec (1280x720), slide_01 passes and slide_02 fails VIEWBOX
+    check(capsys, 0, "svg", svg_720, "--spec", spec_path)
+    assert check(capsys, 1, "svg", slides_dir, "--spec", spec_path) == [
+        ("VIEWBOX", "/svg/@viewBox", 2)]
+
+    # Direct Python API canvas parameter supports tuple and dict
+    assert validate.validate_svg(svg_720, canvas=(1280, 720)) == []
+    assert [(e.code, e.path, e.slide_number) for e in validate.validate_svg(
+        svg_1080, canvas={"width_px": 1280, "height_px": 720})] == [
+        ("VIEWBOX", "/svg/@viewBox", 2)]
+
+
+@pytest.mark.parametrize("body,expected_path", [
+    ('<text font-size="6">tiny</text>', "/svg/text/@font-size"),
+    ('<text font-size="6px">tiny</text>', "/svg/text/@font-size"),
+    ('<text font-size="10pt">tiny</text>', "/svg/text/@font-size"),
+    ('<text font-size="11.5px">tiny</text>', "/svg/text/@font-size"),
+    ('<text style="fill:#000; font-size: 6px">tiny</text>', "/svg/text/@style"),
+    ('<text style="font-size: 10pt !important">tiny</text>', "/svg/text/@style"),
+    ('<text font-size="16"><tspan font-size="11">tiny</tspan></text>', "/svg/text/tspan/@font-size"),
+    ('<text font-size="16"><tspan style="font-size: 11.5px">tiny</tspan></text>', "/svg/text/tspan/@style"),
+])
+def test_svg_min_font_size_fm01_blocked(tmp_path, capsys, body, expected_path):
+    path = write(tmp_path / "slide_05.svg", svg(body))
+    assert check(capsys, 1, "svg", path) == [("FM-01", expected_path, 5)]
+
+
+def test_svg_min_font_size_fm01_allowed(tmp_path, capsys):
+    body = (
+        '<text font-size="12">ok</text>'
+        '<text font-size="12px">ok</text>'
+        '<text font-size="12pt">ok</text>'
+        '<text font-size="16" style="font-size: 14px"><tspan font-size="12px">ok</tspan></text>'
+    )
+    path = write(tmp_path / "slide_01.svg", svg(body))
+    check(capsys, 0, "svg", path)
+
+
+@pytest.fixture
+def qa_deck(tmp_path):
+    deck_dir = tmp_path / "demo-deck"
+    qa_dir = deck_dir / "05_qa"
+    pages_dir = qa_dir / "pages"
+    pages_dir.mkdir(parents=True)
+    png1 = write(pages_dir / "slide_01.png", "png1")
+    png2 = write(pages_dir / "slide_02.png", "png2")
+    sheet = write(qa_dir / "contact_sheet.png", "sheet")
+    report = dict(
+        schema_version="1.0",
+        pptx_path=str(deck_dir / "06_output" / "deck.pptx"),
+        renderer="powerpoint_com",
+        fallback_warning=None,
+        rendered_at="2026-12-21T12:00:00+00:00",
+        slide_count=2,
+        pages=[
+            dict(slide_number=1, png_path=str(png1), width=1920, height=1080, non_blank=True, issues=[]),
+            dict(slide_number=2, png_path=str(png2), width=1920, height=1080, non_blank=True, issues=[]),
+        ],
+        contact_sheet_path=str(sheet),
+        p0_count=0,
+        p1_count=0,
+        status="pending_visual_review",
+        checklist_ref="references/failure-modes-checklist.md",
+    )
+    report_path = write(qa_dir / "qa_report.json", report)
+    return deck_dir, qa_dir, report_path, report
+
+
+def test_qa_valid_paths_and_statuses(capsys, qa_deck):
+    deck_dir, qa_dir, report_path, report = qa_deck
+    # Accepts qa_report.json file, 05_qa dir, or deck root dir
+    check(capsys, 0, "qa", report_path)
+    check(capsys, 0, "qa", qa_dir)
+    check(capsys, 0, "qa", deck_dir)
+
+    # Passed with P1 advisory issue and optional review fields
+    report["pages"][1]["issues"] = [
+        dict(code="FM-05", severity="P1", description="Lower right quadrant feels slightly empty")]
+    report["p1_count"] = 1
+    report["status"] = "passed"
+    report["visual_review_summary"] = "No P0 defects; minor P1 polish noted."
+    report["reviewed_at"] = "2026-12-21T12:10:00+00:00"
+    write(report_path, report)
+    check(capsys, 0, "qa", deck_dir)
+
+    # needs_fix with matching P0 issue is a valid report
+    report["pages"][0]["issues"] = [
+        dict(code="FM-01", severity="P0", description="Title overflows right border")]
+    report["p0_count"] = 1
+    report["status"] = "needs_fix"
+    write(report_path, report)
+    check(capsys, 0, "qa", report_path)
+
+
+def test_qa_schema_strictness(capsys, qa_deck):
+    _, _, report_path, report = qa_deck
+    report["unexpected_extra"] = True
+    report["pages"][0]["extra_page_field"] = 1
+    report["pages"][1]["issues"] = [
+        dict(code="FM-99", severity="P0", description="", extra_issue_field=1)]
+    write(report_path, report)
+    codes = {code for code, _, _ in check(capsys, 1, "qa", report_path)}
+    assert "SCHEMA_additionalProperties" in codes
+    assert "SCHEMA_enum" in codes
+    assert "SCHEMA_minLength" in codes
+
+
+def test_qa_semantic_rules(tmp_path, capsys, qa_deck):
+    _, _, report_path, report = qa_deck
+
+    # Slide count & numbering mismatch
+    report["slide_count"] = 3
+    report["pages"][1]["slide_number"] = 3
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [
+        ("COUNT", "$.slide_count", None),
+        ("SEQUENCE", "$.pages[1].slide_number", 2),
+    ]
+
+    # Missing PNG and contact sheet on disk
+    report["slide_count"] = 2
+    report["pages"][1]["slide_number"] = 2
+    report["pages"][0]["png_path"] = str(tmp_path / "missing_01.png")
+    report["contact_sheet_path"] = str(tmp_path / "missing_sheet.png")
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [
+        ("MISSING_FILE", "$.contact_sheet_path", None),
+        ("MISSING_FILE", "$.pages[0].png_path", 1),
+    ]
+
+    # Restore valid paths, test P0/P1 mismatch and forbidden passed status
+    report["pages"][0]["png_path"] = str(report_path.parent / "pages" / "slide_01.png")
+    report["contact_sheet_path"] = str(report_path.parent / "contact_sheet.png")
+    report["pages"][0]["issues"] = [
+        dict(code="FM-02", severity="P0", description="Chart label overlaps bar")]
+    report["pages"][1]["issues"] = [
+        dict(code="FM-07", severity="P1", description="Border radius drift")]
+    report["p0_count"] = 0
+    report["p1_count"] = 0
+    report["status"] = "passed"
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [
+        ("P0_COUNT", "$.p0_count", None),
+        ("P1_COUNT", "$.p1_count", None),
+        ("QA_STATUS", "$.status", None),
+    ]
+
+    # Matching p0_count > 0 still forbidden when status == passed
+    report["p0_count"] = 1
+    report["p1_count"] = 1
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [("QA_STATUS", "$.status", None)]
+
+    # Blank page forbidden, especially with status == passed
+    report["pages"][0]["issues"] = []
+    report["pages"][1]["issues"] = []
+    report["p0_count"] = 0
+    report["p1_count"] = 0
+    report["pages"][1]["non_blank"] = False
+    report["status"] = "passed"
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [
+        ("BLANK_PAGE", "$.pages[1].non_blank", 2),
+        ("QA_STATUS", "$.status", None),
+    ]
+
+    # Missing report in empty dir returns IO error (exit 2)
+    empty_dir = tmp_path / "empty_deck"
+    empty_dir.mkdir()
+    check(capsys, 2, "qa", empty_dir)
