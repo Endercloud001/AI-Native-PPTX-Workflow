@@ -56,11 +56,13 @@ Every deck lives in its own isolated directory `decks/<project-slug>/`:
 
 ## Stage 3 — Style/Template Selection, Spec & Gate 2 (Mandatory Human Pause)
 
-1. If the user supplied a reference `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it first, then inspect `brand.json`/`catalog.md` and extract reusable `<g>` fragments as needed:
+1. If the user supplied a reference `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it first (produces deduplicated `elements/el_<hash12>.svg`, `elements_index.json`, and externalized `assets/img_<hash12>.<ext>`; external `< 12px` template text is logged in `brand.json` `small_font_warnings` without blocking import, while new slides still strictly fail `FM-01`). Search deduplicated assets via `search` and extract offline-portable `<g>` fragments with `--copy-assets-to` (or `--embed-images`) so the deck stays buildable after removing the source template:
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py <reference.pptx> --name <template-name>
-   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\<file>.svg --prefix <prefix> [--output <path>] [--json]
+   .\.venv\Scripts\python.exe scripts\template_onboard.py search [--template <template-name>] [--kind background|decor] [--color <#RRGGBB>] [--image-hash <hash>] [--limit <N>] [--json]
+   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\el_<hash12>.svg --prefix <prefix> [--copy-assets-to decks\<slug>\04_slides\assets [--asset-href-prefix assets] | --embed-images] [--output <path>] [--json]
    ```
+   When validating template SVGs that reference `../assets/` directly, pass `--asset-root templates\<template-name>` to `validate.py svg`.
 2. Read `contracts/spec.schema.json` and `references/svg-authoring-guide.md`, then author `decks/<slug>/03_spec.json` (locking global `canvas`, `theme.palette`, `theme.fonts`, `pilot_slides` such as `[1, 2]`, and per-slide `blocks`, `template_layout_ref`, `element_refs`, optional `image_slot`, and `speaker_notes`).
 3. Validate `03_spec.json` against schema, Gate 1 (`approved_by_user == true` in `02_outline.json`), and template references (`--allow-unapproved` is test-only):
    ```powershell

@@ -37,9 +37,17 @@ Use standard vector primitives that map 1:1 to editable PowerPoint shapes:
 ## 4. Reusing User Template Elements & Vector Icons
 
 - When `03_spec.json` specifies `theme.source_type == "user_template"`:
-  - Read `templates/<name>/brand.json` and `templates/<name>/catalog.md`.
-  - Reuse colors and font stacks verbatim from `brand.json`.
-  - Inline reusable vector geometry from `templates/<name>/elements/*.svg` (for example via `scripts.template_onboard.extract_svg_inner_group` or copying the inner `<g>` chrome shapes) so every slide preserves the template's visual identity.
+  - `scripts/template_onboard.py` writes deduplicated `templates/<name>/elements/el_<hash12>.svg`, `templates/<name>/elements_index.json`, and externalized `templates/<name>/assets/img_<hash12>.<ext>` (referenced via `../assets/...`). Any `< 12px` text found in the source template is recorded in `brand.json`'s `small_font_warnings` without blocking import, while newly authored `04_slides/slide_NN.svg` files still strictly fail `FM-01`.
+  - Read `templates/<name>/brand.json`, `templates/<name>/elements_index.json`, and `templates/<name>/catalog.md`; reuse colors and font stacks verbatim from `brand.json`.
+  - Search deduplicated unique assets across templates before embedding:
+    ```powershell
+    .\.venv\Scripts\python.exe scripts\template_onboard.py search [--template <name>] [--kind background|decor] [--color <#RRGGBB>] [--image-hash <hash>] [--limit <N>] [--json]
+    ```
+  - Extract a prefixed `<g>` fragment and copy its referenced images into the deck's `04_slides/assets/` (so the deck stays offline-editable and buildable even after removing the source template):
+    ```powershell
+    .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<name>\elements\el_<hash12>.svg --prefix <prefix> [--copy-assets-to decks\<slug>\04_slides\assets [--asset-href-prefix assets] | --embed-images] [--output <path>] [--json]
+    ```
+  - When validating template SVGs directly (which reference sibling `../assets/`), pass `--asset-root templates\<name>` to `scripts\validate.py svg`.
 - Vector icons are available under `templates/icons/chunk-filled/*.svg` (compact, single-color vector paths that scale cleanly at any size).
 
 ## 5. Data Charts, Diagrams & Image Slot Fallback

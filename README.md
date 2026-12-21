@@ -14,9 +14,13 @@
 ## 快速开始（Windows PowerShell）
 
 ```powershell
-# 1. 创建 Python 3.10+ 虚拟环境并安装依赖
+# 1. 创建 Python 3.10+ 虚拟环境并安装依赖（推荐 uv；未安装 uv 时可用下方标准 venv 备选）
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+
+# 备选：使用 Python 标准 venv + pip（无需安装 uv）
+# python -m venv .venv
+# .\.venv\Scripts\pip.exe install -r requirements.txt
 
 # 2. 运行全量行为与真机验收测试
 .\.venv\Scripts\python.exe -m pytest -v
@@ -39,6 +43,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ```text
 我已把原始资料放进 decks/q3-review/00_raw/，请使用 ppt-workflow 吸收这些文档，面向技术管理层制作一份 12 页 16:9 季度复盘 PPT（项目名 q3-review）。严格按 5 阶段执行，大纲和样页分别停在 Gate 1 / Gate 2 等我确认。
 ```
+
+> 懒得手动创建 `decks/<slug>/00_raw/` 时，也可直接向 Agent 发送本机文件绝对路径（如 `D:\docs\q3-review.pdf`），由 Agent 直接调用 `scripts/ingest.py` 吸收。
 
 ### 场景 3：放入 `templates/_inbox/` 参考 `.pptx` 模板复用生成
 
@@ -66,7 +72,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ## Coding Agent 入口发现
 
 - **Antigravity**：打开仓库即自动加载根目录 `AGENTS.md`（硬约束与 CLI 契约）及 `.agents/skills/ppt-workflow/SKILL.md`（工作区 Skill 入口）；大规模多章节制稿支持过 Gate 2 后使用 `/swarm` 并行加速。
-- **Codex / DeepSeek Harness / 其他 Harness**：加载跨 Harness 单一真相源入口 `skills/ppt-workflow/SKILL.md`，按阶段渐进式读取 `references/`。
+- **Codex / 其他多模态 Harness**：加载跨 Harness 单一真相源入口 `skills/ppt-workflow/SKILL.md`，按阶段渐进式读取 `references/`。
+- **DeepSeek Harness**：同样以 `skills/ppt-workflow/SKILL.md` 为入口，适合 **Stage 1–2** 资料吸收与磨大纲；进入 **Stage 3–5** 样页确认与真机视觉验收时，需交棒多模态 Harness 或人工直接查看渲染图。
 
 ## 5 阶段 CLI 工具链与清理命令
 
@@ -75,8 +82,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 | 阶段 | CLI 脚本 | 核心命令与门禁行为 |
 | :--- | :--- | :--- |
 | 1. 资料吸收 | `scripts/ingest.py` | 吸收 `decks/<slug>/00_raw/` 本地文件、URL 或调研笔记，幂等生成 `01_sources/SNN_*.md` + `manifest.json` |
-| 2–5. 边界校验 | `scripts/validate.py` | `outline`（来源与连续高密度拦截）；`spec --outline [--check-templates]`（强制 Gate 1 `approved_by_user == true`）；`svg [--spec]`（画布 `viewBox`、防路径逃逸、`< 12px` 字号 FM-01、防位图退化 FM-08）；`qa [--allow-pending] [--json]`（默认强制 `status == "passed"` 且 `p0_count == 0`，中间态结构核查需显式传 `--allow-pending`） |
-| 3. 模板拆解 | `scripts/template_onboard.py` | 将 `templates/_inbox/*.pptx` 等参考模板拆解到 `templates/<name>/`；`extract-element` 输出前缀化可嵌入 `<g>` 片段 |
+| 2–5. 边界校验 | `scripts/validate.py` | `outline`（来源与连续高密度拦截）；`spec --outline [--check-templates]`（强制 Gate 1 `approved_by_user == true`）；`svg [--spec] [--asset-root <dir>]`（画布 `viewBox`、防路径逃逸、`--asset-root` 校验模板 `../assets/` 外链、新稿严格拦截 `< 12px` 字号 FM-01 与位图退化 FM-08）；`qa [--allow-pending] [--json]`（默认强制 `status == "passed"` 且 `p0_count == 0`，中间态结构核查需显式传 `--allow-pending`） |
+| 3. 模板拆解 | `scripts/template_onboard.py` | 拆解 `templates/_inbox/*.pptx` 到 `templates/<name>/`，产出去重后的 `elements/el_<hash12>.svg`、`elements_index.json` 与外链 `assets/img_<hash12>.<ext>`（外部模板 `< 12px` 小字号记入 `brand.json` 的 `small_font_warnings` 不阻断导入）；`search` 支持跨模板唯一素材检索（`--template`/`--kind`/`--color`/`--image-hash`/`--limit`/`--json`）；`extract-element --prefix <prefix> --copy-assets-to decks\<slug>\04_slides\assets`（可选 `--asset-href-prefix`/`--embed-images`）输出前缀化 `<g>` 并迁移图片，移走源模板后仍可离线构建 |
 | 3. 可选生图 | `scripts/generate_assets.py` | 仅从环境变量读取 Key 并按内容哈希缓存；无 Key 或请求失败时退出码 `0` 优雅降级为 `vector_only` |
 | 3–4. 原生组装 | `scripts/build_pptx.py` | `--pilot` / `--slides` 样页试跑；全量组装强制 Gate 2（`pilot_approved_by_user == true`）与逐页 SVG 校验，原子输出原生可编辑 `06_output/deck.pptx` |
 | 5. 视觉验收 | `scripts/render_qa.py` | `--renderer auto --json`（PowerPoint COM → WPS COM → LibreOffice 自动回退，导出逐页 PNG 与 `contact_sheet.png`）；`--record-review` 按 `(code, severity, description)` 幂等去重写回 `05_qa/qa_report.json` |

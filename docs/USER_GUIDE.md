@@ -13,6 +13,9 @@
 ```powershell
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+# 未安装 uv 时可用标准 venv 备选：
+# python -m venv .venv
+# .\.venv\Scripts\pip.exe install -r requirements.txt
 .\.venv\Scripts\python.exe -m pytest -v
 ```
 
@@ -64,12 +67,18 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ### Stage 3：模板拆解、规格锁定与过 Gate 2（人工锁视觉）
 
-1. **可选：拆解用户 `.pptx` 模板**  
-   若已将参考模板放到 `templates/_inbox/<file>.pptx`，先拆解到 `templates/<template-name>/`，按需提取带前缀的纯净 `<g>` 矢量片段：
+1. **可选：拆解用户 `.pptx` 模板、跨模板检索与离线提取**  
+   若已将参考模板放到 `templates/_inbox/<file>.pptx`，先拆解到 `templates/<template-name>/`（自动产出去重后的 `elements/el_<hash12>.svg`、`elements_index.json` 与外链 `assets/img_<hash12>.<ext>`；外部模板 `< 12px` 小字号记入 `brand.json` 的 `small_font_warnings` 不再阻断导入，新制稿件仍严格拦截 `FM-01`）。推荐先用 `search` 检索去重后的唯一素材，再用 `extract-element --copy-assets-to` 迁移依赖图片（或 `--embed-images` 内嵌），确保移走源模板后仍可离线编辑和构建：
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py templates\_inbox\company.pptx --name corp-main
-   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\corp-main\elements\<file>.svg --prefix s01 --json
+   .\.venv\Scripts\python.exe scripts\template_onboard.py search --template corp-main --kind decor --limit 10 --json
+   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\corp-main\elements\el_<hash12>.svg --prefix s01 --copy-assets-to decks\<slug>\04_slides\assets --json
    ```
+   - `search` 还支持 `--color <#RRGGBB>` 与 `--image-hash <hash>`；`extract-element` 默认将重写前缀设为 `assets`（可通过 `--asset-href-prefix` 覆盖，或改用 `--embed-images`）。
+   - 若需手动校验引用 `../assets/` 的模板 SVG，为 `validate.py svg` 传入 `--asset-root templates\<template-name>`：
+     ```powershell
+     .\.venv\Scripts\python.exe scripts\validate.py svg templates\corp-main\elements --asset-root templates\corp-main
+     ```
 2. **锁定 `03_spec.json` 并解析可选生图槽位**：
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
@@ -164,7 +173,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
   - 标题与正文：`Microsoft YaHei, Segoe UI, Arial`
   - 代码与等宽数字：`Consolas, Cascadia Mono, monospace`
   - 不要在 SVG 中引用未安装的第三方字体或远程 `@font-face` / `<link>`（既易导致跨机回退折行，也会被 `validate.py svg` 拦截）。
-- **极小字号拦截（FM-01）**：`validate.py svg` 会静态检查 `<text>`、`<tspan>`、`<style>` 规则以及 `<g>`/`<svg>` 继承的 `font-size`，任何低于 `12px`/`12pt` 的字号都会直接报错。遇到文字溢出时，应删减文案或调大卡片高度，而不是缩小字号。
+- **极小字号拦截（FM-01）**：`validate.py svg` 会静态检查 `<text>`、`<tspan>`、`<style>` 规则以及 `<g>`/`<svg>` 继承的 `font-size`，任何低于 `12px`/`12pt` 的字号在新稿校验中都会直接报错（仅在外部参考模板导入阶段改为记录到 `brand.json` 的 `small_font_warnings` 不阻断导入）。遇到文字溢出时，应删减文案或调大卡片高度，而不是缩小字号。
 - **滤镜与位图退化拦截（FM-08）**：不要在 SVG 中使用 `<filter>`（阴影/模糊）、`<foreignObject>`、`<mask>`、CSS `filter:`/`backdrop-filter:` 或渐变文字 `<text fill="url(#...)">`，保持纯 DrawingML 原生矢量写法。
 
 ### Q3：没有 AI 生图 API Key 会阻塞流程吗？如何配置生图环境变量？
@@ -203,4 +212,4 @@ $env:GEMINI_API_KEY = "<your-key>"
 | `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 完成 Gate 1 审阅并确认后再设为 `true`（生产流程禁止使用 `--allow-unapproved`） |
 | `build_pptx.py` 全量组装被拒 | `03_spec.json` 中 `"pilot_approved_by_user"` 不为 `true` | 先运行 `--pilot` 渲染样页完成 Gate 2 确认后再设为 `true` |
 | `validate.py qa` 退出非 0 | `qa_report.json` 仍为 `pending_visual_review` 或 `needs_fix`，或仍有 `p0_count > 0` | 看图验收并通过 `render_qa.py --record-review --status passed` 闭环；中间态校验请显式加 `--allow-pending` |
-| `validate.py svg --spec` 拦截 | SVG `viewBox` 与 `03_spec.json` `canvas` 不一致、`<image>` 路径越界、字号 `< 12px` 或含禁用滤镜 | 按报错路径与错误码修正对应 `04_slides/slide_NN.svg` 后重检 |
+| `validate.py svg --spec` 拦截 | SVG `viewBox` 与 `03_spec.json` `canvas` 不一致、`<image>` 路径越界、字号 `< 12px` 或含禁用滤镜 | 按报错路径与错误码修正对应 `04_slides/slide_NN.svg` 后重检；若是在单独校验引用 `../assets/` 的模板 SVG，需补充 `--asset-root templates\<name>` |

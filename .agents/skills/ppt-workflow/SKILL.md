@@ -49,11 +49,13 @@ Use `.\.venv\Scripts\python.exe` from the repository root. Execute all 5 stages 
 2. **GATE 1**: Present the slide-by-slide outline to the user and **WAIT for explicit user approval**. Once approved, set `"approved_by_user": true` in `02_outline.json`.
 
 ### Stage 3 — Template, Spec, Pilot Slides & GATE 2 (Mandatory Human Pause)
-1. If using a user `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it and extract reusable `<g>` fragments as needed:
+1. If using a user `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it first (produces deduplicated `elements/el_<hash12>.svg`, `elements_index.json`, and externalized `assets/img_<hash12>.<ext>`; external `< 12px` template text is logged in `brand.json` `small_font_warnings` without blocking import, while new slides still strictly fail `FM-01`). Search deduplicated assets and extract offline-portable `<g>` fragments with `--copy-assets-to` (or `--embed-images`) so the deck remains buildable after removing the source template:
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py <reference.pptx> --name <template-name>
-   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\<file>.svg --prefix <prefix> [--output <path>] [--json]
+   .\.venv\Scripts\python.exe scripts\template_onboard.py search [--template <template-name>] [--kind background|decor] [--color <#RRGGBB>] [--image-hash <hash>] [--limit <N>] [--json]
+   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\el_<hash12>.svg --prefix <prefix> [--copy-assets-to decks\<slug>\04_slides\assets [--asset-href-prefix assets] | --embed-images] [--output <path>] [--json]
    ```
+   When validating template SVGs that reference `../assets/` directly, pass `--asset-root templates\<template-name>` to `validate.py svg`.
 2. Author `decks/<slug>/03_spec.json` per `contracts/spec.schema.json` and `references/svg-authoring-guide.md`, validate against Gate 1 + schema + templates, and resolve optional `image_slot`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
