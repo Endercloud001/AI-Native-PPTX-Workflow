@@ -353,13 +353,38 @@ def test_svg_min_font_size_fm01_blocked(tmp_path, capsys, body, expected_path):
 
 def test_svg_min_font_size_fm01_allowed(tmp_path, capsys):
     body = (
+        '<style>.ok { font-size: 12px; } text { font-size: 12pt; }</style>'
+        '<g font-size="12" style="font-size: 13px">'
         '<text font-size="12">ok</text>'
         '<text font-size="12px">ok</text>'
         '<text font-size="12pt">ok</text>'
         '<text font-size="16" style="font-size: 14px"><tspan font-size="12px">ok</tspan></text>'
+        '</g>'
     )
-    path = write(tmp_path / "slide_01.svg", svg(body))
+    source = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" '
+        f'font-size="14px" style="font-size: 12pt">{body}</svg>'
+    )
+    path = write(tmp_path / "slide_01.svg", source)
     check(capsys, 0, "svg", path)
+
+
+@pytest.mark.parametrize("source,expected_path", [
+    (svg('<style>.t{font-size:6px}</style><text class="t">tiny</text>'), "/svg/style"),
+    (svg('<style>.t{font-size:6px}</style>'), "/svg/style"),
+    (svg('<style>text{font-size:10pt}</style><text>tiny</text>'), "/svg/style"),
+    (svg('<style>.note{fill:#333; font-size: 11.5px !important;}</style>'), "/svg/style"),
+    (svg('<g font-size="6"><text>x</text></g>'), "/svg/g/@font-size"),
+    (svg('<g font-size="10pt"><text>x</text></g>'), "/svg/g/@font-size"),
+    (svg('<g style="fill:#000; font-size: 8px"><text>x</text></g>'), "/svg/g/@style"),
+    ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" font-size="10pt"><text>x</text></svg>',
+     "/svg/@font-size"),
+    ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" style="font-size: 9px"><text>x</text></svg>',
+     "/svg/@style"),
+])
+def test_svg_min_font_size_fm01_style_and_inherited_blocked(tmp_path, capsys, source, expected_path):
+    path = write(tmp_path / "slide_06.svg", source)
+    assert check(capsys, 1, "svg", path) == [("FM-01", expected_path, 6)]
 
 
 @pytest.fixture
@@ -385,7 +410,7 @@ def qa_deck(tmp_path):
         contact_sheet_path=str(sheet),
         p0_count=0,
         p1_count=0,
-        status="pending_visual_review",
+        status="passed",
         checklist_ref="references/failure-modes-checklist.md",
     )
     report_path = write(qa_dir / "qa_report.json", report)
@@ -394,7 +419,7 @@ def qa_deck(tmp_path):
 
 def test_qa_valid_paths_and_statuses(capsys, qa_deck):
     deck_dir, qa_dir, report_path, report = qa_deck
-    # Accepts qa_report.json file, 05_qa dir, or deck root dir
+    # Accepts qa_report.json file, 05_qa dir, or deck root dir when status == "passed"
     check(capsys, 0, "qa", report_path)
     check(capsys, 0, "qa", qa_dir)
     check(capsys, 0, "qa", deck_dir)
@@ -409,13 +434,46 @@ def test_qa_valid_paths_and_statuses(capsys, qa_deck):
     write(report_path, report)
     check(capsys, 0, "qa", deck_dir)
 
-    # needs_fix with matching P0 issue is a valid report
+
+def test_qa_final_gate_blocks_non_passed_unless_allow_pending(capsys, qa_deck):
+    deck_dir, _, report_path, report = qa_deck
+
+    # pending_visual_review fails final gate by default, passes with --allow-pending
+    report["status"] = "pending_visual_review"
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [("QA_STATUS", "$.status", None)]
+    assert [(e.code, e.path) for e in validate.validate_qa(report_path)] == [("QA_STATUS", "$.status")]
+    check(capsys, 0, "qa", report_path, "--allow-pending")
+    check(capsys, 0, "qa", deck_dir, "--allow-pending")
+    assert validate.validate_qa(report_path, allow_pending=True) == []
+
+    # needs_fix with matching P0 fails final gate by default, passes with --allow-pending
     report["pages"][0]["issues"] = [
         dict(code="FM-01", severity="P0", description="Title overflows right border")]
     report["p0_count"] = 1
     report["status"] = "needs_fix"
     write(report_path, report)
-    check(capsys, 0, "qa", report_path)
+    assert check(capsys, 1, "qa", report_path) == [("QA_STATUS", "$.status", None)]
+    check(capsys, 0, "qa", report_path, "--allow-pending")
+    assert validate.validate_qa(report_path, allow_pending=True) == []
+
+    # --allow-pending still strictly forbids status == "passed" when P0 > 0
+    report["status"] = "passed"
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path, "--allow-pending") == [("QA_STATUS", "$.status", None)]
+    assert [(e.code, e.path) for e in validate.validate_qa(report_path, allow_pending=True)] == [
+        ("QA_STATUS", "$.status")]
+
+    # --allow-pending still strictly forbids status == "passed" when a blank page exists
+    report["pages"][0]["issues"] = []
+    report["p0_count"] = 0
+    report["pages"][1]["non_blank"] = False
+    report["status"] = "passed"
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path, "--allow-pending") == [
+        ("BLANK_PAGE", "$.pages[1].non_blank", 2),
+        ("QA_STATUS", "$.status", None),
+    ]
 
 
 def test_qa_schema_strictness(capsys, qa_deck):
