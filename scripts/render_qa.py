@@ -474,15 +474,31 @@ def record_visual_review(
 
     for num in slides_to_clear:
         pages_by_slide[num]["issues"] = []
+
+    seen_by_slide = {}
+    for num, page in pages_by_slide.items():
+        deduped = []
+        seen = set()
+        for entry in page["issues"]:
+            if not isinstance(entry, dict) or entry.get("severity") not in VALID_SEVERITIES:
+                raise ValueError(f"Invalid issue entry on slide {page['slide_number']}: {entry!r}")
+            key = (entry.get("code"), entry.get("severity"), entry.get("description"))
+            if key not in seen:
+                seen.add(key)
+                deduped.append(entry)
+        page["issues"] = deduped
+        seen_by_slide[num] = seen
+
     for num, record in normalized_issues:
-        pages_by_slide[num]["issues"].append(record)
+        key = (record["code"], record["severity"], record["description"])
+        if key not in seen_by_slide[num]:
+            seen_by_slide[num].add(key)
+            pages_by_slide[num]["issues"].append(record)
 
     p0_count = 0
     p1_count = 0
     for page in pages:
         for entry in page["issues"]:
-            if not isinstance(entry, dict) or entry.get("severity") not in VALID_SEVERITIES:
-                raise ValueError(f"Invalid issue entry on slide {page['slide_number']}: {entry!r}")
             if entry["severity"] == "P0":
                 p0_count += 1
             else:

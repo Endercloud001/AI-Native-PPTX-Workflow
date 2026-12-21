@@ -236,7 +236,7 @@ def _style_font_sizes(css):
             yield val.strip()
 
 
-def _css_checks(css, field, report, text=False, selectors=()):
+def _css_checks(css, field, report, text=False, selectors=(), *, inline=False, check_font_size=True):
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S).lower()
     if "@import" in css:
         report(field, "STYLESHEET", "External CSS imports are forbidden")
@@ -246,13 +246,19 @@ def _css_checks(css, field, report, text=False, selectors=()):
         report(field, "JAVASCRIPT", "JavaScript URL")
     if re.search(r"\b(?:backdrop-)?filter\s*:", css):
         report(field, "FM-08", "CSS filter risks rasterization")
-    rules = [("", css)] if text else re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+    rules = [("", css)] if (inline or text) else re.findall(r"([^{}]+)\{([^{}]*)\}", css)
     for selector, body in rules:
         if not re.search(r"\b(?:fill|clip-path|mask)\s*:\s*url\(", body):
             continue
-        if text or any(token in selectors for token in re.findall(r"[.#]?[\w-]+", selector)):
+        if text or (not inline and any(token in selectors for token in re.findall(r"[.#]?[\w-]+", selector))):
             report(field, "FM-08", "Gradient or clipped text risks rasterization")
             break
+    if check_font_size:
+        for _, body in rules:
+            small = next((d for d in _style_font_sizes(body) if _small_font_size(d) is not None), None)
+            if small is not None:
+                report(field, "FM-01", f"Font size {small!r} is below minimum 12px/12pt")
+                break
 
 
 def _svg_file(path, *, expected_canvas=None):
@@ -278,15 +284,18 @@ def _svg_file(path, *, expected_canvas=None):
         report("/", "DOCTYPE", "SVG must not depend on DTDs")
     if tree.xpath('//processing-instruction("xml-stylesheet")'):
         report("/", "STYLESHEET", "External XML stylesheets are forbidden")
-    box = re.split(r"\s*,\s*|\s+", root.get("viewBox", "").strip())
+    raw_viewbox = root.get("viewBox", "").strip()
+    box = re.split(r"\s*,\s*|\s+", raw_viewbox)
     if expected_canvas is not None:
         w, h = expected_canvas
         if box != ["0", "0", str(w), str(h)]:
-            report("/svg/@viewBox", "VIEWBOX", f"Expected 0 0 {w} {h} to match spec canvas")
+            report("/svg/@viewBox", "VIEWBOX",
+                   f"Expected 0 0 {w} {h} to match spec canvas, got {raw_viewbox!r}")
     elif box not in (["0", "0", "1280", "720"], ["0", "0", "1920", "1080"]):
         report("/svg/@viewBox", "VIEWBOX", "Expected 0 0 1280 720 or 0 0 1920 1080")
     ids = {node.get("id") for node in root.iter(etree.Element) if node.get("id")}
     text_tags = {"text", "tspan", "textpath"}
+    font_size_tags = text_tags | {"g", "svg"}
     selectors = set(text_tags)
     for node in root.iter(etree.Element):
         if etree.QName(node).localname.lower() in text_tags:
@@ -312,14 +321,9 @@ def _svg_file(path, *, expected_canvas=None):
             location = field + "/@" + attr
             value = value.strip()
             if attr == "style":
-                _css_checks(value, location, report, is_text)
-                if tag in {"text", "tspan"}:
-                    for declared in _style_font_sizes(value):
-                        if _small_font_size(declared) is not None:
-                            report(location, "FM-01",
-                                   f"Font size {declared!r} is below minimum 12px/12pt")
-                            break
-            elif tag in {"text", "tspan"} and attr == "font-size":
+                _css_checks(value, location, report, is_text, inline=True,
+                            check_font_size=tag in font_size_tags)
+            elif tag in font_size_tags and attr == "font-size":
                 if _small_font_size(value) is not None:
                     report(location, "FM-01", f"Font size {value!r} is below minimum 12px/12pt")
             elif "javascript:" in re.sub(r"\s+", "", value.lower()):
@@ -397,7 +401,7 @@ def _qa_asset_exists(report_path, raw_path):
     return (report_path.parent / candidate).is_file() or candidate.is_file()
 
 
-def validate_qa(path):
+def validate_qa(path, *, allow_pending=False):
     path = Path(path)
     if path.is_dir():
         direct = path / "qa_report.json"
@@ -452,6 +456,10 @@ def validate_qa(path):
     if data["status"] == "passed" and (data["p0_count"] > 0 or actual_p0 > 0 or has_blank):
         errors.append(Issue(report_path, "$.status", "QA_STATUS",
                             "status cannot be 'passed' while P0 issues or blank pages exist"))
+    elif not allow_pending and data["status"] != "passed":
+        errors.append(Issue(report_path, "$.status", "QA_STATUS",
+                            f"status must be 'passed' for final QA gate, got {data['status']!r} "
+                            "(pass --allow-pending for intermediate states)"))
     return errors
 
 
@@ -488,6 +496,10 @@ def main(argv=None):
         elif name == "svg":
             command.add_argument("--spec", type=Path,
                                  help="Check that every SVG viewBox strictly matches the spec canvas.")
+        elif name == "qa":
+            command.add_argument("--allow-pending", action="store_true",
+                                 help="Allow intermediate QA statuses (pending_visual_review / needs_fix) "
+                                      "to pass structural validation.")
     try:
         args = vars(parser.parse_args(argv))
         args.pop("json")

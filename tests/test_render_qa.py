@@ -556,3 +556,56 @@ def test_record_visual_review_explicit_non_passed_statuses(tmp_path):
     assert r2["status"] == "pending_visual_review"
     # Existing summary preserved when summary=None
     assert r2["visual_review_summary"] == "Needs polish"
+
+
+def test_record_visual_review_deduplicates_issues_idempotently(tmp_path, capsys):
+    deck_dir = tmp_path / "dedup_deck"
+    report_path = _make_qa_report(deck_dir, slide_count=2)
+
+    # Running the exact same --issue command twice keeps only 1 record and p0_count == 1
+    cmd = [str(deck_dir), "--record-review", "--issue", "1:FM-01:overflow", "--json"]
+    assert qa.main(cmd) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert first["p0_count"] == 1 and first["p1_count"] == 0
+    assert first["pages"][0]["issues"] == [
+        {"code": "FM-01", "severity": "P0", "description": "overflow"}
+    ]
+
+    assert qa.main(cmd) == 0
+    second = json.loads(capsys.readouterr().out)
+    assert second["p0_count"] == 1 and second["p1_count"] == 0
+    assert second["status"] == "needs_fix"
+    assert second["pages"][0]["issues"] == [
+        {"code": "FM-01", "severity": "P0", "description": "overflow"}
+    ]
+
+    # Single command with duplicate --issue, overlapping --issues-json, and mixed existing/new
+    # preserves existing order and deduplicates strictly by (code, severity, description)
+    extra_json = json.dumps([
+        {"slide_number": 1, "code": "FM-05", "description": "slightly sparse"},
+        {"slide_number": 1, "code": "FM-01", "description": "overflow"},
+        {"slide_number": 1, "code": "FM-01", "severity": "P1", "description": "overflow"},
+        {"slide_number": 2, "code": "FM-01", "description": "overflow"},
+    ])
+    assert qa.main([
+        str(deck_dir),
+        "--record-review",
+        "--issue", "1:FM-05:slightly sparse",
+        "--issue", "1:FM-05:slightly sparse",
+        "--issue", "1:FM-01:  overflow  ",
+        "--issues-json", extra_json,
+        "--json",
+    ]) == 0
+    third = json.loads(capsys.readouterr().out)
+    assert third == json.loads(report_path.read_text("utf-8"))
+    assert third["pages"][0]["issues"] == [
+        {"code": "FM-01", "severity": "P0", "description": "overflow"},
+        {"code": "FM-05", "severity": "P1", "description": "slightly sparse"},
+        {"code": "FM-01", "severity": "P1", "description": "overflow"},
+    ]
+    assert third["pages"][1]["issues"] == [
+        {"code": "FM-01", "severity": "P0", "description": "overflow"},
+    ]
+    assert third["p0_count"] == 2
+    assert third["p1_count"] == 2
+    assert third["status"] == "needs_fix"

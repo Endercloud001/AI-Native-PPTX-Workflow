@@ -633,7 +633,7 @@ def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> 
 
     full_res = build_cli(deck, "--no-backup", "--json", check=False)
     assert full_res.returncode != 0
-    assert "VIEWBOX_MISMATCH" in full_res.stderr
+    assert "[VIEWBOX]" in full_res.stderr
     assert "0 0 1280 720" in full_res.stderr
     assert "0 0 1920 1080" in full_res.stderr
     err_payload = json.loads(full_res.stdout)
@@ -644,7 +644,7 @@ def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> 
     write_svg(deck, 1, make_svg(1, width=1280, height=720))
     pilot_res = build_cli(deck, "--pilot", "--no-backup", "--json", check=False)
     assert pilot_res.returncode != 0
-    assert "VIEWBOX_MISMATCH" in pilot_res.stderr
+    assert "[VIEWBOX]" in pilot_res.stderr
     assert "0 0 1280 720" in pilot_res.stderr
 
     # Reverse direction: 1920x1080 spec rejects 1280x720 SVG, then succeeds when aligned.
@@ -662,8 +662,47 @@ def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> 
 
     hd_fail = build_cli(hd_deck, "--no-backup", "--json", check=False)
     assert hd_fail.returncode != 0
+    assert "[VIEWBOX]" in hd_fail.stderr
     assert "0 0 1920 1080" in hd_fail.stderr
 
     write_svg(hd_deck, 1, make_svg(1, width=1920, height=1080))
     hd_ok = build_cli(hd_deck, "--no-backup", "--json")
     assert json.loads(hd_ok.stdout)["slide_count"] == 3
+
+
+def test_validate_selected_svgs_reuses_validate_svg_without_lxml_duplication(
+    tmp_path: Path, monkeypatch
+) -> None:
+    assert not hasattr(build_pptx, "_check_svg_canvas_viewbox")
+    assert not hasattr(build_pptx, "etree")
+
+    deck, _ = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=True)
+    calls: list[tuple[Path, object]] = []
+    real_validate_svg = build_pptx.validate.validate_svg
+
+    def spy_validate_svg(path, *, spec=None, canvas=None):
+        calls.append((Path(path), canvas))
+        return real_validate_svg(path, spec=spec, canvas=canvas)
+
+    monkeypatch.setattr(build_pptx.validate, "validate_svg", spy_validate_svg)
+    report = build_pptx.build_deck(deck, backup=False)
+    assert report["slide_count"] == 3
+    assert calls == [
+        (deck / "04_slides" / "slide_01.svg", (1280, 720)),
+        (deck / "04_slides" / "slide_02.svg", (1280, 720)),
+        (deck / "04_slides" / "slide_03.svg", (1280, 720)),
+    ]
+
+    # Gate failure (e.g., FM-01 tiny font in <style>) blocks assembly and preserves prior deck.pptx
+    deck_path = deck / "06_output" / "deck.pptx"
+    original_bytes = deck_path.read_bytes()
+    write_svg(
+        deck,
+        2,
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">'
+        '<style>.tiny{font-size:6px}</style><text class="tiny">x</text></svg>',
+    )
+    with pytest.raises(build_pptx.BuildError) as excinfo:
+        build_pptx.build_deck(deck, backup=False)
+    assert "[FM-01]" in str(excinfo.value)
+    assert deck_path.read_bytes() == original_bytes

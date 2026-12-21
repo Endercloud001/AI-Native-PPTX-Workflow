@@ -34,7 +34,6 @@ ARTIFACT_ROOT = Path(__file__).resolve().parent.parent
 if str(ARTIFACT_ROOT) not in sys.path:
     sys.path.insert(0, str(ARTIFACT_ROOT))
 
-from lxml import etree
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -223,45 +222,14 @@ def _select_slide_entries(
     return [(number, by_number[number]) for number in selection], True
 
 
-def _check_svg_canvas_viewbox(
-    plan: SlidePlan, canvas: dict[str, Any]
-) -> validate.Issue | None:
-    expected_width = int(canvas["width_px"])
-    expected_height = int(canvas["height_px"])
-    expected_tokens = ["0", "0", str(expected_width), str(expected_height)]
-    expected_label = f"0 0 {expected_width} {expected_height}"
-    try:
-        parser = etree.XMLParser(
-            resolve_entities=False, no_network=True, recover=False
-        )
-        with plan.svg_path.open("rb") as stream:
-            root = etree.parse(stream, parser).getroot()
-    except (OSError, etree.XMLSyntaxError) as exc:
-        return validate.Issue(
-            plan.svg_path,
-            "/svg/@viewBox",
-            "VIEWBOX_MISMATCH",
-            f"Cannot verify SVG viewBox against canvas '{expected_label}': {exc}",
-            plan.slide_number,
-        )
-    raw_viewbox = (root.get("viewBox") or "").strip()
-    tokens = re.split(r"\s*,\s*|\s+", raw_viewbox) if raw_viewbox else []
-    if tokens != expected_tokens:
-        return validate.Issue(
-            plan.svg_path,
-            "/svg/@viewBox",
-            "VIEWBOX_MISMATCH",
-            f"SVG viewBox {raw_viewbox!r} does not match 03_spec.json canvas '{expected_label}'",
-            plan.slide_number,
-        )
-    return None
-
-
 def _validate_selected_svgs(
     plans: Sequence[SlidePlan],
     *,
     canvas: dict[str, Any] | None = None,
 ) -> None:
+    expected_canvas: tuple[int, int] | None = None
+    if canvas is not None:
+        expected_canvas = (int(canvas["width_px"]), int(canvas["height_px"]))
     issues: list[validate.Issue] = []
     for plan in plans:
         if not plan.svg_path.is_file():
@@ -276,8 +244,9 @@ def _validate_selected_svgs(
             )
             continue
         try:
-            svg_issues = validate.validate_svg(plan.svg_path)
-            issues.extend(svg_issues)
+            issues.extend(
+                validate.validate_svg(plan.svg_path, canvas=expected_canvas)
+            )
         except OSError as exc:
             issues.append(
                 validate.Issue(
@@ -288,14 +257,6 @@ def _validate_selected_svgs(
                     plan.slide_number,
                 )
             )
-            continue
-        if canvas is not None and not any(
-            issue.code in {"XML_PARSE", "SVG_ROOT", "VIEWBOX"}
-            for issue in svg_issues
-        ):
-            mismatch = _check_svg_canvas_viewbox(plan, canvas)
-            if mismatch is not None:
-                issues.append(mismatch)
     if issues:
         raise BuildError(
             ["Selected slide SVG validation failed:"] + _issue_messages(issues)
