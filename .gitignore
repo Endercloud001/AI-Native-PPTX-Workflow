@@ -18,6 +18,12 @@ decks/*/.tmp/
 decks/*/*.tmp
 *.log
 
+# Local drop-in raw sources & template inbox (keep .gitkeep tracked)
+templates/_inbox/*.pptx
+!templates/_inbox/.gitkeep
+decks/*/00_raw/*
+!decks/*/00_raw/.gitkeep
+
 # Local environment secrets (never commit API keys)
 .env
 .env.local
