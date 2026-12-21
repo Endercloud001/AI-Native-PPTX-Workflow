@@ -76,6 +76,8 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         "ingest.py",
         "validate.py outline",
         "template_onboard.py",
+        "template_onboard.py search",
+        "template_onboard.py extract-element",
         "validate.py spec",
         "generate_assets.py",
         "validate.py svg",
@@ -86,7 +88,7 @@ def test_skill_md_dual_copy_sync_contract() -> None:
     )
     # 5 stage section headings in strict ascending order
     stage_numbers = (1, 2, 3, 4, 5)
-    # Mandatory Gate 1 / Gate 2 / Stage 5 & directory conventions
+    # Mandatory Gate 1 / Gate 2 / Stage 5, template reuse & directory conventions
     required_gate_tokens = (
         "GATE 1",
         "02_outline.json",
@@ -95,6 +97,15 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         "03_spec.json",
         "pilot_approved_by_user",
         "WAIT for explicit user approval",
+        "elements_index.json",
+        "el_<hash12>.svg",
+        "img_<hash12>",
+        "small_font_warnings",
+        "--copy-assets-to",
+        "--asset-href-prefix",
+        "--embed-images",
+        "--asset-root",
+        "--image-hash",
         "--record-review",
         "qa_report.json",
         "--allow-pending",
