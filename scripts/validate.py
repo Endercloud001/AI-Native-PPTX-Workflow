@@ -17,6 +17,8 @@ from lxml import etree
 ROOT = Path(__file__).resolve().parents[1]
 STRUCTURAL = {"cover", "toc", "section_divider", "ending"}
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+TEXT_TAGS = {"text", "tspan", "textpath"}
+FONT_SIZE_TAGS = TEXT_TAGS | {"g", "svg"}
 MIN_FONT_SIZE = 12.0
 _FONT_SIZE_RE = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*(px|pt)?\s*$", re.I)
 
@@ -201,7 +203,7 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
     return errors
 
 
-def _local_image(path, href):
+def _local_image(path, href, *, asset_root=None):
     if href.lower().startswith("data:image/"):
         return True
     filename = unquote(href.split("#")[0].split("?")[0]).strip()
@@ -209,9 +211,15 @@ def _local_image(path, href):
         return False
     if Path(filename).suffix.lower() not in ALLOWED_IMAGE_SUFFIXES:
         return False
-    root = path.parent.resolve()
-    candidate = _inside(root, filename)
-    return bool(candidate and candidate.is_file() and candidate.suffix.lower() in ALLOWED_IMAGE_SUFFIXES)
+    base_dir = path.parent.resolve()
+    boundary = Path(asset_root).resolve() if asset_root is not None else base_dir
+    try:
+        candidate = (base_dir / filename).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if not (candidate.is_relative_to(boundary) and candidate != boundary):
+        return False
+    return bool(candidate.is_file() and candidate.suffix.lower() in ALLOWED_IMAGE_SUFFIXES)
 
 
 def _small_font_size(value):
@@ -236,7 +244,18 @@ def _style_font_sizes(css):
             yield val.strip()
 
 
+def _iter_css_small_font_sizes(css, *, inline=False):
+    cleaned = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    bodies = [cleaned] if inline else [body for _, body in re.findall(r"([^{}]+)\{([^{}]*)\}", cleaned)]
+    for body in bodies:
+        for raw_val in _style_font_sizes(body):
+            parsed = _small_font_size(raw_val)
+            if parsed is not None:
+                yield raw_val, parsed[0], parsed[1]
+
+
 def _css_checks(css, field, report, text=False, selectors=(), *, inline=False, check_font_size=True):
+    raw_css = css
     css = re.sub(r"/\*.*?\*/", "", css, flags=re.S).lower()
     if "@import" in css:
         report(field, "STYLESHEET", "External CSS imports are forbidden")
@@ -254,14 +273,12 @@ def _css_checks(css, field, report, text=False, selectors=(), *, inline=False, c
             report(field, "FM-08", "Gradient or clipped text risks rasterization")
             break
     if check_font_size:
-        for _, body in rules:
-            small = next((d for d in _style_font_sizes(body) if _small_font_size(d) is not None), None)
-            if small is not None:
-                report(field, "FM-01", f"Font size {small!r} is below minimum 12px/12pt")
-                break
+        first = next(_iter_css_small_font_sizes(raw_css, inline=inline or text), None)
+        if first is not None:
+            report(field, "FM-01", f"Font size {first[0]!r} is below minimum 12px/12pt")
 
 
-def _svg_file(path, *, expected_canvas=None):
+def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=False):
     match = re.fullmatch(r"slide_(\d+)", path.stem, re.I)
     page = int(match[1]) if match else None
     errors = []
@@ -294,11 +311,9 @@ def _svg_file(path, *, expected_canvas=None):
     elif box not in (["0", "0", "1280", "720"], ["0", "0", "1920", "1080"]):
         report("/svg/@viewBox", "VIEWBOX", "Expected 0 0 1280 720 or 0 0 1920 1080")
     ids = {node.get("id") for node in root.iter(etree.Element) if node.get("id")}
-    text_tags = {"text", "tspan", "textpath"}
-    font_size_tags = text_tags | {"g", "svg"}
-    selectors = set(text_tags)
+    selectors = set(TEXT_TAGS)
     for node in root.iter(etree.Element):
-        if etree.QName(node).localname.lower() in text_tags:
+        if etree.QName(node).localname.lower() in TEXT_TAGS:
             selectors.update("." + name.lower() for name in node.get("class", "").split())
             if node.get("id"):
                 selectors.add("#" + node.get("id").lower())
@@ -314,22 +329,24 @@ def _svg_file(path, *, expected_canvas=None):
             report(field, "FM-08", f"<{etree.QName(node).localname}> risks rasterization")
         if tag == "style":
             css = "".join(node.itertext())
-            _css_checks(css, field, report, selectors=selectors)
-        is_text = tag in text_tags
+            _css_checks(css, field, report, selectors=selectors,
+                        check_font_size=not allow_small_fonts)
+        is_text = tag in TEXT_TAGS
         for key, value in node.attrib.items():
             attr = etree.QName(key).localname
             location = field + "/@" + attr
             value = value.strip()
             if attr == "style":
                 _css_checks(value, location, report, is_text, inline=True,
-                            check_font_size=tag in font_size_tags)
-            elif tag in font_size_tags and attr == "font-size":
-                if _small_font_size(value) is not None:
+                            check_font_size=(not allow_small_fonts) and (tag in FONT_SIZE_TAGS))
+            elif tag in FONT_SIZE_TAGS and attr == "font-size":
+                if not allow_small_fonts and _small_font_size(value) is not None:
                     report(location, "FM-01", f"Font size {value!r} is below minimum 12px/12pt")
             elif "javascript:" in re.sub(r"\s+", "", value.lower()):
                 report(location, "JAVASCRIPT", "JavaScript URL")
             elif tag == "image" and attr == "href":
-                valid = value[1:] in ids if value.startswith("#") else _local_image(path, value)
+                valid = value[1:] in ids if value.startswith("#") else _local_image(
+                    path, value, asset_root=asset_root)
                 if not valid:
                     report(location, "IMAGE", "Expected embedded image or existing local file")
             elif attr in {"filter", "backdrop-filter"} or (
@@ -337,6 +354,66 @@ def _svg_file(path, *, expected_canvas=None):
             ):
                 report(location, "FM-08", f"{attr} risks rasterization")
     return errors
+
+
+def _collect_svg_small_fonts(file_path):
+    warnings = []
+    try:
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=False)
+        with file_path.open("rb") as stream:
+            tree = etree.parse(stream, parser)
+    except etree.XMLSyntaxError:
+        return warnings
+    root = tree.getroot()
+    if root.tag not in ("svg", "{http://www.w3.org/2000/svg}svg"):
+        return warnings
+
+    def add_warning(location, raw_val, size_float, unit):
+        warnings.append({
+            "file": str(file_path),
+            "path": location,
+            "font_size": raw_val,
+            "size_px": size_float,
+            "unit": unit,
+            "message": f"Font size {raw_val!r} is below minimum 12px/12pt",
+        })
+
+    for node in root.iter(etree.Element):
+        tag = etree.QName(node).localname.lower()
+        relative = re.sub(r"\{[^}]*\}", "", tree.getelementpath(node))
+        field = "/svg" if node is root else "/svg/" + relative
+        if tag == "style":
+            css = "".join(node.itertext())
+            for raw_val, size_float, unit in _iter_css_small_font_sizes(css, inline=False):
+                add_warning(field, raw_val, size_float, unit)
+        if tag not in FONT_SIZE_TAGS:
+            continue
+        for key, value in node.attrib.items():
+            attr = etree.QName(key).localname
+            location = field + "/@" + attr
+            raw_val = value.strip()
+            if attr == "style":
+                for css_val, size_float, unit in _iter_css_small_font_sizes(raw_val, inline=True):
+                    add_warning(location, css_val, size_float, unit)
+            elif attr == "font-size":
+                parsed = _small_font_size(raw_val)
+                if parsed is not None:
+                    add_warning(location, raw_val, parsed[0], parsed[1])
+    return warnings
+
+
+def collect_small_font_warnings(path) -> list[dict]:
+    path = Path(path)
+    if path.is_dir():
+        files = sorted(p for p in path.iterdir() if p.suffix.lower() == ".svg" and p.is_file())
+    elif path.suffix.lower() == ".svg" and path.is_file():
+        files = [path]
+    else:
+        raise FileNotFoundError(f"Expected an SVG file or directory at {path}")
+    warnings = []
+    for file_path in files:
+        warnings.extend(_collect_svg_small_fonts(file_path))
+    return warnings
 
 
 def _normalize_canvas(canvas):
@@ -375,7 +452,7 @@ def _resolve_expected_canvas(spec, canvas, errors):
     return expected
 
 
-def validate_svg(path, *, spec=None, canvas=None):
+def validate_svg(path, *, spec=None, canvas=None, asset_root=None, allow_small_fonts=False):
     path = Path(path)
     if path.is_dir():
         files = sorted(p for p in path.iterdir() if p.suffix.lower() == ".svg" and p.is_file())
@@ -389,8 +466,14 @@ def validate_svg(path, *, spec=None, canvas=None):
     expected_canvas = _resolve_expected_canvas(spec, canvas, errors)
     if errors:
         return errors
+    resolved_asset_root = Path(asset_root).resolve() if asset_root is not None else None
     for file in files:
-        errors.extend(_svg_file(file, expected_canvas=expected_canvas))
+        errors.extend(_svg_file(
+            file,
+            expected_canvas=expected_canvas,
+            asset_root=resolved_asset_root,
+            allow_small_fonts=allow_small_fonts,
+        ))
     return errors
 
 
@@ -496,6 +579,8 @@ def main(argv=None):
         elif name == "svg":
             command.add_argument("--spec", type=Path,
                                  help="Check that every SVG viewBox strictly matches the spec canvas.")
+            command.add_argument("--asset-root", type=Path, default=None,
+                                 help="Allow relative image hrefs that resolve strictly within this directory.")
         elif name == "qa":
             command.add_argument("--allow-pending", action="store_true",
                                  help="Allow intermediate QA statuses (pending_visual_review / needs_fix) "

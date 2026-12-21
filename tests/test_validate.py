@@ -552,3 +552,191 @@ def test_qa_semantic_rules(tmp_path, capsys, qa_deck):
     empty_dir = tmp_path / "empty_deck"
     empty_dir.mkdir()
     check(capsys, 2, "qa", empty_dir)
+
+
+def test_svg_asset_root_allows_sibling_assets_and_blocks_escapes(tmp_path, capsys):
+    write(tmp_path / "README.md", "outside readme")
+    outside_png = write(tmp_path / "outside.png", "outside png")
+
+    tpl = tmp_path / "brand_tpl"
+    assets_dir = tpl / "assets"
+    elements_dir = tpl / "elements"
+    layouts_dir = tpl / "layouts"
+    for folder in (assets_dir, elements_dir, layouts_dir):
+        folder.mkdir(parents=True)
+
+    write(assets_dir / "img_1234567890ab.png", "png bytes")
+    notes_txt = write(assets_dir / "notes.txt", "not an image")
+
+    el_svg = write(elements_dir / "el_01.svg", svg('<image href="../assets/img_1234567890ab.png"/>'))
+    layout_svg = write(
+        layouts_dir / "layout_01.svg",
+        svg('<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="../assets/img_1234567890ab.png"/>'),
+    )
+
+    # Without asset_root, sibling ../assets traversal stays blocked
+    assert [(e.code, e.path) for e in validate.validate_svg(el_svg)] == [("IMAGE", "/svg/image/@href")]
+    assert check(capsys, 1, "svg", el_svg) == [("IMAGE", "/svg/image/@href", None)]
+
+    # With asset_root=tpl, elements and layouts may reference ../assets/img_*.png
+    assert validate.validate_svg(el_svg, asset_root=tpl) == []
+    assert validate.validate_svg(elements_dir, asset_root=tpl) == []
+    assert validate.validate_svg(layout_svg, asset_root=tpl) == []
+    check(capsys, 0, "svg", el_svg, "--asset-root", tpl)
+    check(capsys, 0, "svg", layouts_dir, "--asset-root", tpl)
+
+    # Escapes outside asset_root, symlinks, and non-image suffixes must be rejected
+    escape_link = assets_dir / "escape.png"
+    escape_link.symlink_to(outside_png)
+    masked_link = assets_dir / "masked.png"
+    masked_link.symlink_to(notes_txt)
+
+    bad_hrefs = [
+        '<image href="../../README.md"/>',
+        '<image href="../../outside.png"/>',
+        '<image href="../assets/notes.txt"/>',
+        '<image href="../assets/escape.png"/>',
+        '<image href="../assets/masked.png"/>',
+        f'<image href="{outside_png.as_posix()}"/>',
+    ]
+    for idx, fragment in enumerate(bad_hrefs, start=1):
+        bad_svg = write(elements_dir / f"bad_{idx:02d}.svg", svg(fragment))
+        assert [(e.code, e.path) for e in validate.validate_svg(bad_svg, asset_root=tpl)] == [
+            ("IMAGE", "/svg/image/@href")], fragment
+        assert check(capsys, 1, "svg", bad_svg, "--asset-root", tpl) == [
+            ("IMAGE", "/svg/image/@href", None)], fragment
+
+
+def test_svg_allow_small_fonts_and_collect_small_font_warnings(tmp_path, capsys):
+    rich_svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" '
+        'font-size="9px" style="font-size: 11px">'
+        '<style>'
+        '.tiny { font-size: 8px; } '
+        '.sub { color: #333; font-size: 10pt !important; } '
+        '.ok { font-size: 12px; }'
+        '</style>'
+        '<g font-size="10pt" style="font-size: 9.5px">'
+        '<text font-size="7" style="fill:#000; font-size: 11.5px">'
+        '<tspan font-size="10px">a</tspan>'
+        '<textPath font-size="11pt">b</textPath>'
+        '</text>'
+        '<text font-size="14">ok</text>'
+        '</g>'
+        '</svg>'
+    )
+    svg_dir = tmp_path / "tpl_layouts"
+    svg_dir.mkdir()
+    small_path = write(svg_dir / "layout_01.svg", rich_svg)
+    clean_path = write(svg_dir / "layout_02.svg", svg('<text font-size="16">ok</text>'))
+
+    # Default mode still strictly blocks FM-01; CLI does not expose --allow-small-fonts
+    default_issues = validate.validate_svg(small_path)
+    assert default_issues
+    assert all(e.code == "FM-01" for e in default_issues)
+    assert check(capsys, 1, "svg", small_path)
+    check(capsys, 2, "svg", small_path, "--allow-small-fonts")
+
+    # Python API allow_small_fonts=True bypasses FM-01 while keeping other guards active
+    assert validate.validate_svg(small_path, allow_small_fonts=True) == []
+    assert validate.validate_svg(svg_dir, allow_small_fonts=True) == []
+
+    unsafe_small = write(
+        tmp_path / "unsafe.svg",
+        svg('<style>.a{font-size:8px; filter:blur(1px)}</style><text font-size="8">x</text>'),
+    )
+    assert [(e.code, e.path) for e in validate.validate_svg(unsafe_small, allow_small_fonts=True)] == [
+        ("FM-08", "/svg/style")]
+
+    # collect_small_font_warnings collects every small font declaration (single file & directory)
+    expected = [
+        {
+            "file": str(small_path),
+            "path": "/svg/@font-size",
+            "font_size": "9px",
+            "size_px": 9.0,
+            "unit": "px",
+            "message": "Font size '9px' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/@style",
+            "font_size": "11px",
+            "size_px": 11.0,
+            "unit": "px",
+            "message": "Font size '11px' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/style",
+            "font_size": "8px",
+            "size_px": 8.0,
+            "unit": "px",
+            "message": "Font size '8px' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/style",
+            "font_size": "10pt !important",
+            "size_px": 10.0,
+            "unit": "pt",
+            "message": "Font size '10pt !important' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/g/@font-size",
+            "font_size": "10pt",
+            "size_px": 10.0,
+            "unit": "pt",
+            "message": "Font size '10pt' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/g/@style",
+            "font_size": "9.5px",
+            "size_px": 9.5,
+            "unit": "px",
+            "message": "Font size '9.5px' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/g/text[1]/@font-size",
+            "font_size": "7",
+            "size_px": 7.0,
+            "unit": "px",
+            "message": "Font size '7' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/g/text[1]/@style",
+            "font_size": "11.5px",
+            "size_px": 11.5,
+            "unit": "px",
+            "message": "Font size '11.5px' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/g/text[1]/tspan/@font-size",
+            "font_size": "10px",
+            "size_px": 10.0,
+            "unit": "px",
+            "message": "Font size '10px' is below minimum 12px/12pt",
+        },
+        {
+            "file": str(small_path),
+            "path": "/svg/g/text[1]/textPath/@font-size",
+            "font_size": "11pt",
+            "size_px": 11.0,
+            "unit": "pt",
+            "message": "Font size '11pt' is below minimum 12px/12pt",
+        },
+    ]
+    assert validate.collect_small_font_warnings(small_path) == expected
+    assert validate.collect_small_font_warnings(clean_path) == []
+    assert validate.collect_small_font_warnings(svg_dir) == expected
+
+    empty_svg_dir = tmp_path / "empty_svgs"
+    empty_svg_dir.mkdir()
+    assert validate.collect_small_font_warnings(empty_svg_dir) == []
+    with pytest.raises(FileNotFoundError):
+        validate.collect_small_font_warnings(tmp_path / "missing.svg")
