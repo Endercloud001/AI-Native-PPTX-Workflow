@@ -1,0 +1,27 @@
+# AI Native PPTX Workflow - Python Dependencies (Python 3.10+)
+# Trimmed from hugohe3/ppt-master (MIT); excludes edge-tts, video export, OCR, and web editors.
+
+# Core SVG -> Native DrawingML PPTX & Template Decomposition
+python-pptx>=0.6.21
+lxml>=5.0.0
+Pillow>=10.0.0
+XlsxWriter>=3.0.0
+skia-pathops>=0.9.2
+uharfbuzz>=0.50.0
+PyYAML>=6.0
+
+# Contract Validation (JSON Schema Draft 2020-12)
+jsonschema>=4.23.0
+
+# Deterministic Local Source Ingestion (PDF / DOCX / HTML / URL -> Markdown)
+pypdf>=5.0.0
+python-docx>=1.1.0
+beautifulsoup4>=4.12.0
+markdownify>=0.13.0
+requests>=2.31.0
+
+# Windows COM Visual QA Automation (PowerPoint / WPS)
+pywin32>=306; sys_platform == "win32"
+
+# Test Suite
+pytest>=8.0.0

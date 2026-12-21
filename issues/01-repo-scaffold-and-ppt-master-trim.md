@@ -4,9 +4,9 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] 仓库根目录包含规范的 `skills/`、`scripts/`、`templates/`、`contracts/`、`references/`、`decks/` 结构与 `.gitignore`（忽略 `.venv/`、`decks/*/05_qa/` 临时缓存等）。
-- [ ] 已保留并验证 `ppt-master` 的 MIT 许可证与归属说明，且未引入 `edge-tts` 或无关演示附件。
-- [ ] 在 Windows PowerShell + Python 3.10+ 虚拟环境中，一条命令即可将 1 页最小测试 SVG 编译为可在 PowerPoint 打开且文字/形状原生可编辑的 `.pptx`。
-- [ ] 提供可重复运行的烟雾测试脚本，验证生成的 `.pptx` 含有原生文本与形状对象而非整页位图。
+- [x] 仓库根目录包含规范的 `skills/`、`scripts/`、`templates/`、`contracts/`、`references/`、`decks/` 结构与 `.gitignore`（忽略 `.venv/`、`decks/*/05_qa/` 临时缓存等）。
+- [x] 已保留并验证 `ppt-master` 的 MIT 许可证与归属说明，且未引入 `edge-tts` 或无关演示附件。
+- [x] 在 Windows PowerShell + Python 3.10+ 虚拟环境中，一条命令即可将 1 页最小测试 SVG 编译为可在 PowerPoint 打开且文字/形状原生可编辑的 `.pptx`。
+- [x] 提供可重复运行的烟雾测试脚本，验证生成的 `.pptx` 含有原生文本与形状对象而非整页位图。
