@@ -740,3 +740,195 @@ def test_svg_allow_small_fonts_and_collect_small_font_warnings(tmp_path, capsys)
     assert validate.collect_small_font_warnings(empty_svg_dir) == []
     with pytest.raises(FileNotFoundError):
         validate.collect_small_font_warnings(tmp_path / "missing.svg")
+
+
+def test_svg_canvas_bounds_fm01_blocking(tmp_path, capsys):
+    cases = [
+        ('<text x="-25" y="100" font-size="20" fill="#111111">Left out</text>', "x="),
+        ('<text x="1940" y="100" font-size="20" fill="#111111">Right out</text>', "x="),
+        ('<text x="100" y="-5" font-size="20" fill="#111111">Top out</text>', "y="),
+        ('<text x="100" y="1100" font-size="20" fill="#111111">Bottom out</text>', "y="),
+        ('<g transform="translate(1850, 0)"><text x="100" y="100" font-size="20" fill="#111111">Shifted</text></g>', "x="),
+        ('<text x="1800" y="100" font-size="28" fill="#111111">Very long overflowing heading text</text>', "overflows"),
+        ('<text x="-30" y="100">No explicit font size</text>', "x="),
+    ]
+    for idx, (body, snippet) in enumerate(cases, 1):
+        path = write(tmp_path / f"slide_{idx:02d}.svg", svg(body))
+        issues = validate.validate_svg(path)
+        assert any(i.code == "FM-01" and snippet in i.message for i in issues), (body, issues)
+
+    # Conservative no-false-positive cases: near margin, complex transform, and demo deck
+    safe_svg = svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<text x="1820" y="1040" font-size="16" fill="#111111">Page 01</text>'
+        '<g transform="rotate(90 100 100)"><text x="-50" y="100" font-size="16" fill="#111111">Rotated</text></g>'
+        '<g transform="matrix(1 0 0 1 2000 0)"><text x="10" y="100" font-size="16" fill="#111111">Matrix</text></g>'
+    )
+    safe_path = write(tmp_path / "slide_99.svg", safe_svg)
+    assert check(capsys, 0, "svg", safe_path) == []
+
+    demo_slides = validate.ROOT / "decks" / "e2e-acceptance-demo" / "04_slides"
+    demo_spec = validate.ROOT / "decks" / "e2e-acceptance-demo" / "03_spec.json"
+    assert validate.validate_svg(demo_slides, spec=demo_spec) == []
+
+
+def test_svg_low_contrast_fm04_blocking(tmp_path, capsys):
+    bad_cases = [
+        # Dark blue / crimson on near-black canvas
+        '<rect x="0" y="0" width="1920" height="1080" fill="#0B0C10"/>'
+        '<text x="100" y="120" font-size="24" fill="#0027FF">Low contrast blue</text>',
+        '<rect x="0" y="0" width="1920" height="1080" fill="#0B0C10"/>'
+        '<text x="100" y="120" font-size="24" fill="#A80C29">Low contrast red</text>',
+        # Light text on white enclosing card
+        '<rect x="0" y="0" width="1920" height="1080" fill="#0B0C10"/>'
+        '<rect x="80" y="80" width="600" height="300" fill="#FFFFFF"/>'
+        '<text x="120" y="150" font-size="22" fill="#EEEEEE">Invisible on white card</text>',
+        # Distant decorative circle does not mask low-contrast text elsewhere
+        '<rect x="0" y="0" width="1920" height="1080" fill="#0B0C10"/>'
+        '<circle cx="1700" cy="900" r="40" fill="#FFFFFF"/>'
+        '<text x="100" y="120" font-size="24" fill="#0027FF">Still low contrast</text>',
+    ]
+    for idx, body in enumerate(bad_cases, 1):
+        path = write(tmp_path / f"bad_{idx:02d}.svg", svg(body))
+        issues = validate.validate_svg(path)
+        assert any(i.code == "FM-04" for i in issues), (body, issues)
+
+    # Zero-false-positive cases: high contrast, translucent bg, gradient bg, image bg
+    img = tmp_path / "bg.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\n")
+    ok_svg = svg(
+        '<defs><linearGradient id="g"><stop offset="0%" stop-color="#0B0C10"/></linearGradient></defs>'
+        '<rect x="0" y="0" width="1920" height="1080" fill="#F8FAFC"/>'
+        '<rect x="80" y="80" width="400" height="80" rx="10" fill="#1E3A8A"/>'
+        '<text x="110" y="130" font-size="22" fill="#FFFFFF">White on dark badge</text>'
+        '<rect x="80" y="200" width="400" height="80" fill="#0B0C10" opacity="0.5"/>'
+        '<text x="110" y="250" font-size="22" fill="#0027FF">Translucent bg skipped</text>'
+        '<rect x="80" y="320" width="400" height="80" fill="url(#g)"/>'
+        '<text x="110" y="370" font-size="22" fill="#0027FF">Gradient bg skipped</text>'
+        '<image x="80" y="440" width="400" height="80" href="bg.png"/>'
+        '<text x="110" y="490" font-size="22" fill="#0027FF">Image bg skipped</text>'
+    )
+    ok_path = write(tmp_path / "ok_contrast.svg", ok_svg)
+    assert check(capsys, 0, "svg", ok_path) == []
+
+
+def test_collect_svg_static_warnings(tmp_path):
+    # FM-02 occlusion (non-blocking)
+    occluded = write(tmp_path / "slide_01.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<text x="100" y="200" font-size="24" fill="#0F172A">Occluded heading</text>'
+        '<rect x="90" y="170" width="260" height="50" fill="#1E3A8A"/>'
+        '<text x="100" y="320" font-size="24" fill="#0F172A">Line crossed</text>'
+        '<line x1="80" y1="312" x2="350" y2="312" stroke="#DC2626" stroke-width="4"/>'
+        # Non-occluding: fill="none" border and low-opacity wash
+        '<text x="100" y="450" font-size="24" fill="#0F172A">Safe framed text</text>'
+        '<rect x="80" y="410" width="400" height="80" fill="none" stroke="#CBD5E1" stroke-width="2"/>'
+        '<rect x="80" y="410" width="400" height="80" fill="#1E3A8A" opacity="0.2"/>'
+    ))
+    assert validate.validate_svg(occluded) == []
+    w1 = validate.collect_svg_static_warnings(occluded)
+    fm02 = [w for w in w1 if w["code"] == "FM-02"]
+    assert len(fm02) == 2
+    assert all(w["slide_number"] == 1 and w["file"] == str(occluded) for w in fm02)
+
+    # FM-01 card overflow (non-blocking)
+    card_overflow = write(tmp_path / "slide_02.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<rect x="100" y="100" width="200" height="120" fill="#F1F5F9"/>'
+        '<text x="120" y="160" font-size="20" fill="#0F172A">This text is way too wide for a 200px card</text>'
+        '<rect x="500" y="100" width="300" height="120" fill="#F1F5F9"/>'
+        '<text x="520" y="160" font-size="18" fill="#0F172A">Fits neatly</text>'
+    ))
+    assert validate.validate_svg(card_overflow) == []
+    w2 = validate.collect_svg_static_warnings(card_overflow)
+    fm01 = [w for w in w2 if w["code"] == "FM-01"]
+    assert len(fm01) == 1 and fm01[0]["slide_number"] == 2
+
+    # FM-06 density (>28 texts) and vector overload (>60 paths)
+    many_texts = "".join(
+        f'<text x="100" y="{60 + i * 25}" font-size="14" fill="#0F172A">Item {i}</text>'
+        for i in range(30)
+    )
+    many_paths = "".join(
+        f'<path d="M {1000 + i} 100 L {1005 + i} 105" stroke="#94A3B8" fill="none"/>'
+        for i in range(65)
+    )
+    dense = write(tmp_path / "slide_03.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>' + many_texts + many_paths
+    ))
+    assert validate.validate_svg(dense) == []
+    w3 = validate.collect_svg_static_warnings(dense)
+    fm06 = [w for w in w3 if w["code"] == "FM-06"]
+    assert len(fm06) == 2 and all(w["slide_number"] == 3 for w in fm06)
+
+    # Demo deck: 0 FM-01 and 0 FM-02 warnings
+    demo_warnings = validate.collect_svg_static_warnings(
+        validate.ROOT / "decks" / "e2e-acceptance-demo" / "04_slides"
+    )
+    assert not any(w["code"] in {"FM-01", "FM-02"} for w in demo_warnings)
+
+
+def test_outline_single_source_warning(tmp_path, capsys, outline):
+    deck_dir = tmp_path / "single_src_deck"
+    sources = deck_dir / "01_sources"
+    sources.mkdir(parents=True)
+    write(sources / "manifest.json", {"sources": [{"id": "S01"}]})
+    outline_path = write(deck_dir / "02_outline.json", outline)
+
+    # validate_outline() still returns [] (non-blocking)
+    assert validate.validate_outline(outline_path) == []
+    warnings = validate.collect_outline_warnings(outline_path)
+    assert len(warnings) == 1 and warnings[0]["code"] == "SINGLE_SOURCE_WARNING"
+
+    # CLI --json: ok=True, exit 0, warnings populated
+    assert validate.main(["outline", str(outline_path), "--json"]) == 0
+    out = capsys.readouterr()
+    assert not out.err
+    payload = json.loads(out.out)
+    assert payload["ok"] is True and payload["errors"] == []
+    assert [w["code"] for w in payload["warnings"]] == ["SINGLE_SOURCE_WARNING"]
+
+    # CLI human mode: exit 0, WARNING on stderr, OK on stdout
+    assert validate.main(["outline", str(outline_path)]) == 0
+    out = capsys.readouterr()
+    assert "OK " in out.out
+    assert "WARNING:" in out.err and "SINGLE_SOURCE_WARNING" in out.err
+
+    # Empty 00_raw with only .gitkeep still triggers warning
+    raw_dir = deck_dir / "00_raw"
+    raw_dir.mkdir()
+    (raw_dir / ".gitkeep").write_text("", encoding="utf-8")
+    assert len(validate.collect_outline_warnings(outline_path)) == 1
+
+    # Adding a real file to 00_raw suppresses the warning
+    (raw_dir / "notes.md").write_text("# raw", encoding="utf-8")
+    assert validate.collect_outline_warnings(outline_path) == []
+    assert validate.main(["outline", str(outline_path), "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["warnings"] == []
+
+    # Removing 00_raw file and having 2 sources also suppresses the warning
+    (raw_dir / "notes.md").unlink()
+    write(sources / "manifest.json", {"sources": [{"id": "S01"}, {"id": "S02"}]})
+    assert validate.collect_outline_warnings(outline_path) == []
+
+
+def test_qa_schema_accepts_with_and_without_static_warnings(capsys, qa_deck):
+    deck_dir, _, report_path, data = qa_deck
+    # Without static_warnings -> valid
+    assert "static_warnings" not in data
+    assert check(capsys, 0, "qa", deck_dir) == []
+
+    # With valid static_warnings -> valid
+    data["static_warnings"] = [
+        {"slide_number": 1, "file": "04_slides/slide_01.svg", "code": "FM-02",
+         "message": "Possible occlusion", "path": "/svg/rect[2]"},
+        {"slide_number": None, "code": "FM-06", "message": "Dense slide"},
+    ]
+    write(report_path, data)
+    assert check(capsys, 0, "qa", deck_dir) == []
+
+    # Invalid static_warnings code -> rejected by schema
+    data["static_warnings"] = [{"slide_number": 1, "code": "FM-99", "message": "bad"}]
+    write(report_path, data)
+    issues = check(capsys, 1, "qa", deck_dir)
+    assert any(code == "SCHEMA_enum" for code, _, _ in issues)

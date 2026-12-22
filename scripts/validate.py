@@ -278,6 +278,568 @@ def _css_checks(css, field, report, text=False, selectors=(), *, inline=False, c
             report(field, "FM-01", f"Font size {first[0]!r} is below minimum 12px/12pt")
 
 
+"""Deterministic static geometry prechecks (FM-01 bounds, FM-04 contrast, FM-02/FM-01/FM-06 warnings).
+
+Everything here is deliberately conservative: when a transform, unit, paint or
+geometry cannot be resolved with certainty the element is skipped, never guessed.
+"""
+_SKIP_SUBTREES = {"defs", "clippath", "mask", "marker", "symbol", "pattern", "style", "title",
+                  "desc", "metadata", "lineargradient", "radialgradient", "filter"}
+_PAINTED = {"rect", "circle", "ellipse", "polygon", "polyline", "path", "line", "image", "use"}
+_NUM = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+_TRANSLATE_RE = re.compile(r"\s*translate\(\s*(" + _NUM + r")(?:\s*[,\s]\s*(" + _NUM + r"))?\s*\)\s*,?")
+_HEX_RE = re.compile(r"^#(?:[0-9a-f]{3}|[0-9a-f]{6})$", re.I)
+_LENGTH_RE = re.compile(r"^\s*(" + _NUM + r")\s*(px|pt)?\s*$", re.I)
+FM04_MIN_CONTRAST = 3.0
+
+
+def _local(node):
+    return etree.QName(node).localname.lower() if isinstance(node.tag, str) else ""
+
+
+def _style_map(node):
+    out = {}
+    for decl in re.sub(r"/\*.*?\*/", "", node.get("style", ""), flags=re.S).split(";"):
+        if ":" in decl:
+            key, val = decl.split(":", 1)
+            out[key.strip().lower()] = re.sub(r"\s*!important\s*$", "", val.strip(), flags=re.I)
+    return out
+
+
+def _prop(node, name):
+    """Inline style wins over presentation attribute; None when unset."""
+    style = _style_map(node)
+    if name in style:
+        return style[name]
+    value = node.get(name)
+    return value.strip() if value is not None else None
+
+
+def _length(value):
+    match = _LENGTH_RE.match(value) if isinstance(value, str) else None
+    if not match:
+        return None
+    number = float(match.group(1))
+    if (match.group(2) or "").lower() == "pt":
+        number *= 96.0 / 72.0
+    return number
+
+
+def _first_number(value):
+    if not isinstance(value, str):
+        return None
+    tokens = [t for t in re.split(r"[\s,]+", value.strip()) if t]
+    return _length(tokens[0]) if tokens else None
+
+
+def _parse_translate(value):
+    """Return (tx, ty); None for any transform other than pure translate()."""
+    if value is None or not value.strip():
+        return (0.0, 0.0)
+    pos, tx, ty = 0, 0.0, 0.0
+    while pos < len(value):
+        match = _TRANSLATE_RE.match(value, pos)
+        if not match:
+            return None
+        tx += float(match.group(1))
+        ty += float(match.group(2) or 0)
+        pos = match.end()
+    return (tx, ty)
+
+
+def _opacity(node):
+    result = 1.0
+    for name in ("opacity", "fill-opacity"):
+        raw = _prop(node, name)
+        if raw is None:
+            continue
+        try:
+            result *= float(raw[:-1]) / 100 if raw.endswith("%") else float(raw)
+        except ValueError:
+            return None
+    return result
+
+
+def _hex_rgb(value):
+    if not isinstance(value, str) or not _HEX_RE.match(value.strip()):
+        return None
+    h = value.strip()[1:]
+    if len(h) == 3:
+        h = "".join(c * 2 for c in h)
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _luminance(rgb):
+    def lin(c):
+        c /= 255.0
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (lin(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast(fg, bg):
+    hi, lo = sorted((_luminance(fg), _luminance(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def _is_wide(ch):
+    code = ord(ch)
+    return (0x2E80 <= code <= 0xA4CF or 0xAC00 <= code <= 0xD7AF or 0xF900 <= code <= 0xFAFF
+            or 0xFE30 <= code <= 0xFE6F or 0xFF00 <= code <= 0xFF60 or 0xFFE0 <= code <= 0xFFE6
+            or 0x1F300 <= code <= 0x1FAFF)
+
+
+def _text_width(text, size, *, lower_bound):
+    """Estimated advance width. lower_bound=True never over-estimates normal fonts."""
+    total = 0.0
+    for ch in text:
+        if _is_wide(ch):
+            total += 1.0
+        elif ch.isspace():
+            total += 0.25 if lower_bound else 0.28
+        elif lower_bound:
+            total += 0.42
+        else:
+            total += 0.58 if (ch.isupper() or ch.isdigit()) else 0.5
+    return total * size
+
+
+def _walk(root):
+    """Yield painted/text elements in DOM (paint) order with resolved absolute translate.
+
+    Each item: dict(node, tag, tx, ty, ok, parent, opacity, fill, anchor, size). `ok` is False
+    when a non-translate transform is on the element or any ancestor (geometry unknowable).
+    """
+    items = []
+
+    def visit(node, tx, ty, ok, opacity, inherited, parent):
+        tag = _local(node)
+        if not tag or tag in _SKIP_SUBTREES:
+            return
+        shift = _parse_translate(node.get("transform")) if tag != "svg" or node is not root else (0.0, 0.0)
+        if shift is None:
+            ok = False
+        else:
+            tx, ty = tx + shift[0], ty + shift[1]
+        own = _opacity(node)
+        opacity = None if (opacity is None or own is None) else opacity * own
+        state = dict(inherited)
+        for key, name in (("fill", "fill"), ("anchor", "text-anchor"), ("size", "font-size")):
+            value = _prop(node, name)
+            if value is not None:
+                state[key] = value
+        if node is not root and tag == "svg":
+            ok = False
+        items.append(dict(node=node, tag=tag, tx=tx, ty=ty, ok=ok, parent=parent,
+                          opacity=opacity, **state))
+        for child in node:
+            visit(child, tx, ty, ok, opacity, state, node)
+
+    visit(root, 0.0, 0.0, True, 1.0, {}, None)
+    return items
+
+
+def _canvas_size(root):
+    box = [t for t in re.split(r"[\s,]+", root.get("viewBox", "").strip()) if t]
+    try:
+        x, y, w, h = (float(t) for t in box)
+    except ValueError:
+        return None
+    return (w, h) if (x, y) == (0.0, 0.0) and w > 0 and h > 0 else None
+
+
+def _text_info(item, *, lower_bound):
+    """Resolve a text item to dict(lines=[(left, right)], y, size, anchor, content) or None."""
+    node = item["node"]
+    if item["tag"] != "text" or not item["ok"]:
+        return None
+    raw_size = item.get("size")
+    size = 16.0 if raw_size is None else _length(raw_size)
+    if not size or size <= 0:
+        return None
+    tspans = [c for c in node if _local(c) == "tspan"]
+    multiline = any(c.get("x") is not None or c.get("dy") is not None for c in tspans)
+    x = _first_number(node.get("x"))
+    y = _first_number(node.get("y"))
+    if x is None and tspans:
+        x = _first_number(tspans[0].get("x"))
+    if y is None and tspans:
+        y = _first_number(tspans[0].get("y"))
+    if x is None or y is None:
+        return None
+    if any(_prop(c, "fill") is not None for c in tspans):
+        fill_override = True
+    else:
+        fill_override = False
+    anchor = (item.get("anchor") or "start").strip().lower()
+    if anchor not in {"start", "middle", "end"}:
+        return None
+    segments = []
+    if multiline:
+        if node.text and node.text.strip():
+            segments.append((x, node.text))
+        for c in tspans:
+            cx = _first_number(c.get("x")) if c.get("x") is not None else x
+            if cx is None:
+                return None
+            segments.append((cx, "".join(c.itertext())))
+    else:
+        segments.append((x, "".join(node.itertext())))
+    lines = []
+    for sx, content in segments:
+        content = re.sub(r"\s+", " ", content).strip()
+        if not content:
+            continue
+        width = _text_width(content, size, lower_bound=lower_bound)
+        sx += item["tx"]
+        if anchor == "start":
+            lines.append((sx, sx + width))
+        elif anchor == "middle":
+            lines.append((sx - width / 2, sx + width / 2))
+        else:
+            lines.append((sx - width, sx))
+    if not lines:
+        return None
+    return dict(lines=lines, x=x + item["tx"], y=y + item["ty"], size=size, anchor=anchor,
+                fill_override=fill_override, content=re.sub(r"\s+", " ", "".join(node.itertext())).strip())
+
+
+def _bounds_issues(items, canvas):
+    width, height = canvas
+    for item in items:
+        info = _text_info(item, lower_bound=True)
+        if info is None:
+            continue
+        left = min(l for l, _ in info["lines"])
+        right = max(r for _, r in info["lines"])
+        label = info["content"][:40]
+        if info["x"] < -10 or info["x"] > width + 10:
+            yield item, f"Text {label!r} x={info['x']:g} lies outside the {width:g}x{height:g} canvas"
+        elif info["y"] < 0 or info["y"] > height + 10:
+            yield item, f"Text {label!r} y={info['y']:g} lies outside the {width:g}x{height:g} canvas"
+        elif right > width + 20 or left < -20:
+            yield item, (f"Text {label!r} (estimated {left:g}..{right:g}) overflows the "
+                         f"{width:g}px canvas edge")
+
+
+def _rect_box(item, canvas):
+    """Absolute (x0, y0, x1, y1, inset); None when geometry cannot be resolved."""
+    node = item["node"]
+    if not item["ok"]:
+        return None
+    vals = {}
+    for key, default, span in (("x", 0.0, canvas[0]), ("y", 0.0, canvas[1]),
+                               ("width", None, canvas[0]), ("height", None, canvas[1])):
+        raw = node.get(key)
+        if raw is None:
+            vals[key] = default
+        elif raw.strip().endswith("%"):
+            pct = _length(raw.strip()[:-1])
+            vals[key] = None if pct is None else pct / 100.0 * span
+        else:
+            vals[key] = _length(raw)
+        if vals[key] is None:
+            return None
+    inset = max(_length(node.get("rx")) or 0.0, _length(node.get("ry")) or 0.0)
+    x0, y0 = vals["x"] + item["tx"], vals["y"] + item["ty"]
+    return (x0, y0, x0 + vals["width"], y0 + vals["height"], inset)
+
+
+def _solid_fill(item):
+    """('none',) / ('solid', rgb) / ('unknown',) for a shape's fill."""
+    value = item.get("fill")
+    if value is None:
+        return ("unknown",)  # defaults to black; do not guess
+    value = value.strip().lower()
+    if value == "none" or value == "transparent":
+        return ("none",)
+    rgb = _hex_rgb(value)
+    return ("solid", rgb) if rgb else ("unknown",)
+
+
+def _background_at(items, upto, point, canvas):
+    """Topmost explicit solid colour behind `point`, or None if unidentifiable/unknown."""
+    px, py = point
+    for item in reversed(items[:upto]):
+        tag = item["tag"]
+        if tag not in _PAINTED or tag == "line":
+            continue
+        if tag == "rect":
+            box = _rect_box(item, canvas)
+            fill = _solid_fill(item)
+            if fill[0] == "none":
+                continue
+            if box is None:
+                return None
+            x0, y0, x1, y1, inset = box
+            if not (x0 + inset <= px <= x1 - inset and y0 + inset <= py <= y1 - inset):
+                if x0 - 1 <= px <= x1 + 1 and y0 - 1 <= py <= y1 + 1:
+                    return None  # inside the rounded-corner zone: uncertain
+                continue
+            opacity = item["opacity"]
+            if fill[0] != "solid" or opacity is None or opacity < 0.85:
+                return None
+            return fill[1]
+        if tag in {"circle", "ellipse", "image", "polygon", "polyline", "path", "use"}:
+            if tag in {"polygon", "polyline", "path"} and _solid_fill(item)[0] == "none":
+                continue
+            box = None
+            if tag == "image":
+                rect_box = _rect_box(item, canvas)
+                box = rect_box[:4] if rect_box else None
+            elif tag in {"circle", "ellipse"}:
+                node = item["node"]
+                cx, cy = _length(node.get("cx") or "0"), _length(node.get("cy") or "0")
+                rx = _length(node.get("r") or node.get("rx") or "")
+                ry = _length(node.get("r") or node.get("ry") or "")
+                if item["ok"] and None not in (cx, cy, rx, ry):
+                    box = (cx - rx + item["tx"], cy - ry + item["ty"],
+                           cx + rx + item["tx"], cy + ry + item["ty"])
+            elif tag == "polygon" and item["ok"]:
+                nums = [float(n) for n in re.findall(_NUM, item["node"].get("points", ""))]
+                if len(nums) >= 6 and len(nums) % 2 == 0:
+                    xs, ys = nums[0::2], nums[1::2]
+                    box = (min(xs) + item["tx"], min(ys) + item["ty"],
+                           max(xs) + item["tx"], max(ys) + item["ty"])
+            elif tag == "path":
+                box = _path_box(item)
+            if box is not None and not (box[0] - 1 <= px <= box[2] + 1 and box[1] - 1 <= py <= box[3] + 1):
+                continue
+            return None  # shape covers point or extent unknown: refuse to guess
+    return None
+
+
+def _contrast_issues(items, canvas, has_css_fill):
+    if has_css_fill:
+        return
+    for index, item in enumerate(items):
+        if item["tag"] != "text":
+            continue
+        fg = _hex_rgb(item.get("fill"))
+        info = _text_info(item, lower_bound=True)
+        if fg is None or info is None or info["fill_override"] or not info["content"]:
+            continue
+        if item["opacity"] is None or item["opacity"] < 0.85:
+            continue
+        left = min(l for l, _ in info["lines"])
+        right = max(r for _, r in info["lines"])
+        py = info["y"] - 0.35 * info["size"]
+        backgrounds = {_background_at(items, index, (px, py), canvas)
+                       for px in ((left + right) / 2, left + 1, right - 1)}
+        if len(backgrounds) != 1 or None in backgrounds:
+            continue
+        bg = next(iter(backgrounds))
+        ratio = _contrast(fg, bg)
+        if ratio < FM04_MIN_CONTRAST:
+            yield item, (f"Text {info['content'][:40]!r} fill {item['fill'].strip()} on solid "
+                         f"#{bg[0]:02X}{bg[1]:02X}{bg[2]:02X} has contrast {ratio:.2f}:1 (< {FM04_MIN_CONTRAST:g}:1)")
+
+
+def _css_has_fill(root):
+    return any(_local(n) == "style" and "fill" in "".join(n.itertext()).lower()
+               for n in root.iter(etree.Element))
+
+
+def _static_block_issues(tree, root):
+    canvas = _canvas_size(root)
+    if canvas is None:
+        return []
+    items = _walk(root)
+    found = []
+    for item, message in _bounds_issues(items, canvas):
+        found.append((item["node"], "FM-01", message))
+    for item, message in _contrast_issues(items, canvas, _css_has_fill(root)):
+        found.append((item["node"], "FM-04", message))
+    return found
+
+
+def _bbox_overlap(a, b):
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def _path_box(item):
+    d = item["node"].get("d", "")
+    if not item["ok"] or re.search(r"[^MLCSQTZ0-9eE.,+\-\s]", d):
+        return None
+    nums = [float(n) for n in re.findall(_NUM, d)]
+    if len(nums) < 4 or len(nums) % 2:
+        return None
+    xs, ys = nums[0::2], nums[1::2]
+    return (min(xs) + item["tx"], min(ys) + item["ty"], max(xs) + item["tx"], max(ys) + item["ty"])
+
+
+def _shape_box(item, canvas):
+    """Occluding bounding box + overlap threshold, or None."""
+    tag, node = item["tag"], item["node"]
+    if not item["ok"]:
+        return None
+    if tag == "line":
+        sw = _length(_prop(node, "stroke-width") or "")
+        stroke = _prop(node, "stroke")
+        if (not sw or sw < 2 or not stroke or stroke.strip().lower() in {"none", "transparent"}
+                or item["opacity"] is None or item["opacity"] < 0.3):
+            return None
+        coords = [_length(node.get(k) or "0") for k in ("x1", "y1", "x2", "y2")]
+        if None in coords:
+            return None
+        x1, y1, x2, y2 = coords
+        h = sw / 2
+        return (min(x1, x2) + item["tx"] - h, min(y1, y2) + item["ty"] - h,
+                max(x1, x2) + item["tx"] + h, max(y1, y2) + item["ty"] + h), 0.10
+    fill = _solid_fill(item)
+    if fill[0] == "none" or item["opacity"] is None or item["opacity"] < 0.3:
+        return None
+    if tag == "rect":
+        box = _rect_box(item, canvas)
+        return (box[:4], 0.25) if box else None
+    if tag in {"circle", "ellipse"}:
+        cx, cy = _length(node.get("cx") or "0"), _length(node.get("cy") or "0")
+        rx = _length(node.get("r") or node.get("rx") or "")
+        ry = _length(node.get("r") or node.get("ry") or "")
+        if None in (cx, cy, rx, ry):
+            return None
+        return (cx - rx + item["tx"], cy - ry + item["ty"], cx + rx + item["tx"], cy + ry + item["ty"]), 0.25
+    if tag == "polygon":
+        nums = [float(n) for n in re.findall(_NUM, node.get("points", ""))]
+        if len(nums) < 6 or len(nums) % 2:
+            return None
+        xs, ys = nums[0::2], nums[1::2]
+        return (min(xs) + item["tx"], min(ys) + item["ty"], max(xs) + item["tx"], max(ys) + item["ty"]), 0.25
+    if tag == "path":
+        box = _path_box(item)
+        return (box, 0.25) if box else None
+    return None
+
+
+def _warning(path, page, item_node, tree, code, message):
+    try:
+        rel = re.sub(r"\{[^}]*\}", "", tree.getelementpath(item_node))
+    except (ValueError, KeyError):
+        rel = ""
+    return {"slide_number": page, "file": str(path), "code": code, "message": message,
+            "path": "/svg" if not rel or rel == "." else "/svg/" + rel}
+
+
+def _static_warnings_for_file(file_path):
+    match = re.fullmatch(r"slide_(\d+)", file_path.stem, re.I)
+    page = int(match[1]) if match else None
+    try:
+        parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=False)
+        with file_path.open("rb") as stream:
+            tree = etree.parse(stream, parser)
+    except etree.XMLSyntaxError:
+        return []
+    root = tree.getroot()
+    canvas = _canvas_size(root) if root.tag in ("svg", "{http://www.w3.org/2000/svg}svg") else None
+    if canvas is None:
+        return []
+    items = _walk(root)
+    warnings = []
+    texts = [(i, it) for i, it in enumerate(items) if it["tag"] == "text"]
+    # FM-02: later opaque shape covering an earlier text.
+    for i, item in texts:
+        info = _text_info(item, lower_bound=True)
+        if info is None or item["opacity"] is None:
+            continue
+        for later in items[i + 1:]:
+            if later["tag"] not in {"rect", "circle", "ellipse", "polygon", "path", "line"}:
+                continue
+            shape = _shape_box(later, canvas)
+            if shape is None:
+                continue
+            box, threshold = shape
+            hit = False
+            for left, right in info["lines"]:
+                line_y = info["y"]
+                t_box = (left, line_y - 0.75 * info["size"], right, line_y + 0.05 * info["size"])
+                area = (t_box[2] - t_box[0]) * (t_box[3] - t_box[1])
+                if area > 0 and _bbox_overlap(box, t_box) / area >= threshold:
+                    hit = True
+                    break
+            if hit:
+                warnings.append(_warning(
+                    file_path, page, later["node"], tree, "FM-02",
+                    f"Possible occlusion: <{later['tag']}> drawn after text {info['content'][:40]!r} "
+                    "overlaps its estimated bounds"))
+                break
+    # FM-01: text sticking out of its enclosing card.
+    for i, item in texts:
+        info = _text_info(item, lower_bound=False)
+        if info is None:
+            continue
+        right = max(r for _, r in info["lines"])
+        left = min(l for l, _ in info["lines"])
+        ref_x = {"start": left, "middle": info["x"], "end": right}[info["anchor"]]
+        best = None
+        for earlier in items[:i]:
+            if earlier["tag"] != "rect" or earlier["parent"] is not item["parent"]:
+                continue
+            if _solid_fill(earlier)[0] == "none" and not earlier["node"].get("stroke"):
+                continue
+            box = _rect_box(earlier, canvas)
+            if box is None:
+                continue
+            w, h = box[2] - box[0], box[3] - box[1]
+            if w < 60 or h < 24 or (w >= canvas[0] * 0.95 and h >= canvas[1] * 0.95):
+                continue
+            if box[0] <= ref_x <= box[2] and box[1] <= info["y"] <= box[3]:
+                if best is None or w * h < best[2] * best[3]:
+                    best = (box[0], box[1], w, h, box[2])
+        if best and (right > best[4] + 12 or left < best[0] - 12):
+            over = max(right - best[4], best[0] - left)
+            warnings.append(_warning(
+                file_path, page, item["node"], tree, "FM-01",
+                f"Possible card overflow: text {info['content'][:40]!r} extends ~{over:.0f}px "
+                "past its enclosing card"))
+    # FM-06: density / vector overload.
+    text_count = len(texts)
+    path_count = sum(1 for it in items if it["tag"] == "path")
+    if text_count > 28:
+        warnings.append(_warning(file_path, page, root, tree, "FM-06",
+                                 f"Dense slide: {text_count} <text> nodes (> 28); consider splitting"))
+    if path_count > 60:
+        warnings.append(_warning(file_path, page, root, tree, "FM-06",
+                                 f"Vector overload: {path_count} <path> elements (> 60); prefer a real chart"))
+    return warnings
+
+
+def collect_svg_static_warnings(path) -> list[dict]:
+    """Non-blocking FM-01/FM-02/FM-06 heuristics for one SVG or a directory of SVGs."""
+    path = Path(path)
+    if path.is_dir():
+        files = sorted(p for p in path.iterdir() if p.suffix.lower() == ".svg" and p.is_file())
+    elif path.suffix.lower() == ".svg" and path.is_file():
+        files = [path]
+    else:
+        raise FileNotFoundError(f"Expected an SVG file or directory at {path}")
+    warnings = []
+    for file_path in files:
+        warnings.extend(_static_warnings_for_file(file_path))
+    return warnings
+
+
+def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
+    """Non-blocking Stage 1 advice; never affects validate_outline()."""
+    path = Path(path)
+    directory = Path(sources_dir) if sources_dir else path.parent / "01_sources"
+    manifest = directory / "manifest.json"
+    raw = path.parent / "00_raw"
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return []
+    sources = data.get("sources") if isinstance(data, dict) else None
+    if not isinstance(sources, list) or len(sources) != 1:
+        return []
+    if raw.is_dir() and any(p.name != ".gitkeep" for p in raw.iterdir()):
+        return []
+    return [{"file": str(path), "path": "$", "code": "SINGLE_SOURCE_WARNING",
+             "message": "Only one source in 01_sources and no 00_raw drop-in inputs; "
+                        "cross-verify key facts against multiple independent sources"}]
+
+
 def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=False):
     match = re.fullmatch(r"slide_(\d+)", path.stem, re.I)
     page = int(match[1]) if match else None
@@ -310,6 +872,10 @@ def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=
                    f"Expected 0 0 {w} {h} to match spec canvas, got {raw_viewbox!r}")
     elif box not in (["0", "0", "1280", "720"], ["0", "0", "1920", "1080"]):
         report("/svg/@viewBox", "VIEWBOX", "Expected 0 0 1280 720 or 0 0 1920 1080")
+    if not allow_small_fonts:  # strict (new-slide) mode; template onboarding stays lenient
+        for node, code, message in _static_block_issues(tree, root):
+            relative = re.sub(r"\{[^}]*\}", "", tree.getelementpath(node))
+            report("/svg" if node is root else "/svg/" + relative, code, message)
     ids = {node.get("id") for node in root.iter(etree.Element) if node.get("id")}
     selectors = set(TEXT_TAGS)
     for node in root.iter(etree.Element):
@@ -554,6 +1120,7 @@ class Parser(argparse.ArgumentParser):
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     machine = "--json" in argv
+    warnings = None
     parser = Parser(description="Check a deck boundary.", allow_abbrev=False)
     parser.add_argument("--json", action="store_true", help="Print structured diagnostics")
     commands = parser.add_subparsers(required=True)
@@ -591,6 +1158,8 @@ def main(argv=None):
         handler = args.pop("handler")
         errors = handler(**args)
         status = int(bool(errors))
+        if handler is validate_outline:
+            warnings = collect_outline_warnings(args["path"], sources_dir=args.get("sources_dir"))
     except ValueError as exc:
         errors = [Issue(Path("validate.py"), "$", "CLI", str(exc))]
         status = 2
@@ -598,8 +1167,15 @@ def main(argv=None):
         errors = [Issue(Path(exc.filename or args["path"]), "$", "IO", str(exc))]
         status = 2
     if machine:
-        print(json.dumps({"ok": not errors, "errors": [asdict(e) for e in errors]}, default=str))
-    elif errors:
+        payload = {"ok": not errors, "errors": [asdict(e) for e in errors]}
+        if warnings is not None:
+            payload["warnings"] = warnings
+        print(json.dumps(payload, default=str))
+        return status
+    for warning in warnings or []:
+        print(f"WARNING: {warning['file']} {warning['path']} [{warning['code']}] {warning['message']}",
+              file=sys.stderr)
+    if errors:
         for error in errors:
             page = f" slide {error.slide_number}" if error.slide_number is not None else ""
             print(f"{error.file}{page} {error.path} [{error.code}] {error.message}", file=sys.stderr)
