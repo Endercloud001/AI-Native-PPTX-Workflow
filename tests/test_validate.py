@@ -1030,3 +1030,63 @@ def test_outline_visual_strategy_optional_and_valid(tmp_path, capsys, outline, s
 def test_outline_visual_strategy_rejects_invalid(tmp_path, capsys, outline, strategy):
     outline["visual_strategy"] = strategy
     assert check(capsys, 1, "outline", write(tmp_path / "02_outline.json", outline))
+
+
+# --- V3-1: MONOTONOUS_MOTION_WARNING ---
+
+
+def _motion_spec(spec, *, slide_count=6, **motion):
+    spec["slides"] = [
+        dict(slide_number=i, output_svg=f"slide_{i:02}.svg", layout_pattern="grid",
+             action_title="Make a change", blocks=[dict(block_id="first", kind="kpi", content={})])
+        for i in range(1, slide_count + 1)
+    ]
+    spec["motion"] = dict(default_transition="fade", default_animation="entrance_fade", **motion)
+    return spec
+
+
+def test_monotonous_motion_warning_is_non_blocking(tmp_path, capsys, spec):
+    path = write(tmp_path / "03_spec.json", _motion_spec(spec))
+    assert validate.validate_spec(path) == []
+    warnings = validate.collect_spec_warnings(path)
+    assert [w["code"] for w in warnings] == ["MONOTONOUS_MOTION_WARNING"]
+    assert warnings[0]["path"] == "$.motion" and warnings[0]["file"] == str(path)
+
+    assert validate.main(["spec", str(path), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True and payload["errors"] == []
+    assert [w["code"] for w in payload["warnings"]] == ["MONOTONOUS_MOTION_WARNING"]
+
+    assert validate.main(["spec", str(path)]) == 0
+    out = capsys.readouterr()
+    assert "OK " in out.out and "MONOTONOUS_MOTION_WARNING" in out.err
+
+
+def test_monotonous_motion_warning_suppressed_by_variety_or_small_decks(tmp_path, spec):
+    base = _motion_spec(spec)
+    path = write(tmp_path / "03_spec.json", base)
+    assert len(validate.collect_spec_warnings(path)) == 1
+
+    varied = json.loads(json.dumps(base))
+    varied["slides"][0]["transition"] = "push"
+    assert validate.collect_spec_warnings(write(tmp_path / "a.json", varied)) == []
+
+    varied = json.loads(json.dumps(base))
+    varied["slides"][2]["animation"] = "entrance_fly"
+    assert validate.collect_spec_warnings(write(tmp_path / "b.json", varied)) == []
+
+    varied = json.loads(json.dumps(base))
+    varied["slides"][1]["group_animations"] = {"card-1": {"effect": "entrance_zoom"}}
+    assert validate.collect_spec_warnings(write(tmp_path / "c.json", varied)) == []
+
+    small = _motion_spec(json.loads(json.dumps(base)), slide_count=5)
+    assert validate.collect_spec_warnings(write(tmp_path / "d.json", small)) == []
+
+    inactive = json.loads(json.dumps(base))
+    inactive["motion"] = dict(default_transition="none", default_animation="none")
+    assert validate.collect_spec_warnings(write(tmp_path / "e.json", inactive)) == []
+
+    legacy = json.loads(json.dumps(base))
+    del legacy["motion"]
+    assert validate.collect_spec_warnings(write(tmp_path / "f.json", legacy)) == []
+    assert validate.collect_spec_warnings(write(tmp_path / "g.json", "not json")) == []

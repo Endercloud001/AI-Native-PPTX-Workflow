@@ -78,6 +78,8 @@ class SlidePlan:
     speaker_notes: str | None
     transition: str | None = None
     animation: str | None = None
+    transition_duration: float | None = None
+    group_animations: dict[str, Any] | None = None
 
 
 def _format_issue(issue: validate.Issue) -> str:
@@ -345,15 +347,16 @@ def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
     total_non_picture_shapes = 0
     total_picture_shapes = 0
     total_full_page_rasters = 0
+    total_background_images = 0
 
     for index, slide in enumerate(prs.slides, start=1):
         texts: list[str] = []
         non_picture = 0
         pictures = 0
-        full_page = 0
+        full_canvas = 0
 
         def walk(shapes) -> None:
-            nonlocal non_picture, pictures, full_page
+            nonlocal non_picture, pictures, full_canvas
             for shape in shapes:
                 if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
                     non_picture += 1
@@ -362,7 +365,7 @@ def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
                 if shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                     pictures += 1
                     if _is_full_page_picture(shape, slide_width, slide_height):
-                        full_page += 1
+                        full_canvas += 1
                 else:
                     non_picture += 1
                 if getattr(shape, "has_text_frame", False):
@@ -371,6 +374,15 @@ def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
                         texts.append(text)
 
         walk(slide.shapes)
+        # A full-canvas picture on a slide with real native text is a background
+        # texture/photo; only text-less slides count as true FM-08 rasterization.
+        if len(texts) >= 2:
+            full_page = 0
+            background = full_canvas
+        else:
+            full_page = full_canvas
+            background = 0
+        total_background_images += background
         total_text_shapes += len(texts)
         total_non_picture_shapes += non_picture
         total_picture_shapes += pictures
@@ -383,6 +395,7 @@ def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
                 "non_picture_shapes": non_picture,
                 "picture_shapes": pictures,
                 "full_page_raster_images": full_page,
+                "background_images": background,
             }
         )
 
@@ -393,6 +406,7 @@ def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
         "total_non_picture_shapes": total_non_picture_shapes,
         "total_picture_shapes": total_picture_shapes,
         "full_page_raster_images": total_full_page_rasters,
+        "background_images": total_background_images,
         "is_native_editable": (
             total_text_shapes > 0
             and total_non_picture_shapes > 0
@@ -537,23 +551,30 @@ def _temporary_pptx_path(final_path: Path, token: str) -> Path:
     return final_path.with_name(f".{final_path.stem}.{token}.tmp.pptx")
 
 
+_DEFAULT_STAGGER = 0.15
+
+
 def _resolve_motion_options(
     spec: dict[str, Any],
     plans: Sequence[SlidePlan],
     *,
     motion: bool,
-) -> tuple[str | None, float, str | None, str, dict[str, Any] | None, bool]:
+) -> tuple[str | None, float, str | None, str, dict[str, Any] | None, bool, float]:
     """Resolve native ppt_master motion arguments from 03_spec.json."""
     if not motion:
-        return None, 0.4, None, "after-previous", None, False
+        return None, 0.4, None, "after-previous", None, False, _DEFAULT_STAGGER
 
     raw_motion = spec.get("motion")
     has_spec_motion = isinstance(raw_motion, dict)
     has_slide_motion = any(
-        plan.transition is not None or plan.animation is not None for plan in plans
+        plan.transition is not None
+        or plan.animation is not None
+        or plan.transition_duration is not None
+        or bool(plan.group_animations)
+        for plan in plans
     )
     if not has_spec_motion and not has_slide_motion:
-        return None, 0.4, None, "after-previous", None, False
+        return None, 0.4, None, "after-previous", None, False, _DEFAULT_STAGGER
 
     motion_cfg = raw_motion if has_spec_motion else {}
     default_transition = (
@@ -568,6 +589,7 @@ def _resolve_motion_options(
         else "none"
     )
     animation_trigger = str(motion_cfg.get("animation_trigger", "after-previous"))
+    animation_stagger = float(motion_cfg.get("animation_stagger", _DEFAULT_STAGGER))
 
     effective_transition = None if default_transition == "none" else default_transition
     effective_animation = None if default_animation == "none" else default_animation
@@ -576,10 +598,24 @@ def _resolve_motion_options(
     has_active_motion = False
     for plan in plans:
         slide_cfg: dict[str, Any] = {}
+        transition_cfg: dict[str, Any] = {}
         if plan.transition is not None:
-            slide_cfg["transition"] = {"effect": plan.transition}
+            transition_cfg["effect"] = plan.transition
+        if plan.transition_duration is not None:
+            transition_cfg["duration"] = float(plan.transition_duration)
+            if "effect" not in transition_cfg and default_transition != "none":
+                transition_cfg["effect"] = default_transition
+            if transition_cfg.get("effect", default_transition) == "none":
+                transition_cfg.pop("duration")
+        if transition_cfg:
+            slide_cfg["transition"] = transition_cfg
         if plan.animation is not None:
             slide_cfg["animation"] = {"effect": plan.animation}
+        if plan.group_animations:
+            slide_cfg["groups"] = {
+                str(group_id): dict(group_cfg)
+                for group_id, group_cfg in plan.group_animations.items()
+            }
         if slide_cfg:
             slide_overrides[plan.svg_path.stem] = slide_cfg
 
@@ -589,7 +625,11 @@ def _resolve_motion_options(
         resolved_animation = (
             plan.animation if plan.animation is not None else default_animation
         )
-        if resolved_transition != "none" or resolved_animation != "none":
+        if (
+            resolved_transition != "none"
+            or resolved_animation != "none"
+            or bool(plan.group_animations)
+        ):
             has_active_motion = True
 
     animation_config = (
@@ -602,6 +642,7 @@ def _resolve_motion_options(
         animation_trigger,
         animation_config,
         has_active_motion,
+        animation_stagger,
     )
 
 
@@ -682,6 +723,8 @@ def build_deck(
             speaker_notes=entry.get("speaker_notes"),
             transition=entry.get("transition"),
             animation=entry.get("animation"),
+            transition_duration=entry.get("transition_duration"),
+            group_animations=entry.get("group_animations"),
         )
         for number, entry in selected
     ]
@@ -730,7 +773,11 @@ def build_deck(
             motion_animation_trigger,
             motion_animation_config,
             motion_enabled,
+            motion_stagger,
         ) = _resolve_motion_options(spec, plans, motion=bool(motion))
+        motion_kwargs: dict[str, Any] = (
+            {"animation_stagger": motion_stagger} if motion_enabled else {}
+        )
         try:
             convert_svgs_to_native_pptx(
                 [plan.svg_path for plan in plans],
@@ -742,6 +789,7 @@ def build_deck(
                 animation=motion_animation,
                 animation_trigger=motion_animation_trigger,
                 animation_config=motion_animation_config,
+                **motion_kwargs,
                 verbose=verbose,
                 spec_fonts=spec["theme"].get("fonts"),
             )
