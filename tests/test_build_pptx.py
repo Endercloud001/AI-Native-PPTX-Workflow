@@ -887,3 +887,158 @@ def test_animated_deck_optional_com_render_qa(tmp_path: Path) -> None:
     assert Path(qa_report["contact_sheet_path"]).is_file()
     assert len(qa_report["pages"]) == 3
     assert all(Path(page["png_path"]).is_file() for page in qa_report["pages"])
+
+
+# --- V3-1: background texture vs full-page raster; differentiated native motion ---
+
+
+def _picture_deck(tmp_path: Path, text_count: int) -> Path:
+    from pptx import Presentation
+    from pptx.util import Emu, Inches
+    from PIL import Image
+
+    image_path = tmp_path / f"bg_{text_count}.png"
+    Image.new("RGB", (64, 36), color=(30, 60, 120)).save(image_path)
+    prs = Presentation()
+    prs.slide_width = Inches(13.333)
+    prs.slide_height = Inches(7.5)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    slide.shapes.add_picture(str(image_path), Emu(0), Emu(0), prs.slide_width, prs.slide_height)
+    slide.shapes.add_shape(1, Inches(1), Inches(1), Inches(2), Inches(1))
+    for i in range(text_count):
+        box = slide.shapes.add_textbox(Inches(1), Inches(2 + i), Inches(4), Inches(0.5))
+        box.text_frame.text = f"Native text {i}"
+    out = tmp_path / f"pictures_{text_count}.pptx"
+    prs.save(out)
+    return out
+
+
+def test_inspect_pptx_background_texture_is_not_full_page_raster(tmp_path: Path) -> None:
+    info = build_pptx.inspect_pptx(_picture_deck(tmp_path, text_count=2))
+    assert info["full_page_raster_images"] == 0
+    assert info["background_images"] == 1
+    assert info["slides"][0]["full_page_raster_images"] == 0
+    assert info["slides"][0]["background_images"] == 1
+    assert info["is_native_editable"] is True
+
+
+@pytest.mark.parametrize("text_count", [0, 1])
+def test_inspect_pptx_text_less_full_canvas_picture_is_rasterization(
+    tmp_path: Path, text_count: int
+) -> None:
+    info = build_pptx.inspect_pptx(_picture_deck(tmp_path, text_count=text_count))
+    assert info["full_page_raster_images"] == 1
+    assert info["background_images"] == 0
+    assert info["slides"][0]["full_page_raster_images"] == 1
+    assert info["slides"][0]["background_images"] == 0
+    assert info["is_native_editable"] is False
+
+
+def _make_differentiated_motion_deck(tmp_path: Path, name: str = "diff-motion") -> Path:
+    deck = tmp_path / name
+    (deck / "04_slides").mkdir(parents=True)
+    spec = make_spec(6, pilot_approved_by_user=True)
+    spec["motion"] = {
+        "default_transition": "fade",
+        "transition_duration": 0.4,
+        "default_animation": "entrance_fade",
+        "animation_trigger": "after-previous",
+        "animation_stagger": 0.3,
+    }
+    slides = spec["slides"]
+    slides[0]["transition"] = "reveal"
+    slides[0]["transition_duration"] = 1.2
+    slides[0]["animation"] = "entrance_zoom"
+    slides[1]["transition"] = "uncover"
+    slides[1]["animation"] = "entrance_fly"
+    slides[2]["transition"] = "split"
+    slides[2]["animation"] = "entrance_wipe"
+    slides[3]["transition_duration"] = 0.9  # inherits default_transition=fade
+    slides[4]["group_animations"] = {
+        "content-1": {"effect": "entrance_fly", "trigger": "after-previous", "delay": 0.2, "duration": 0.6},
+        "card-1": {"effect": "entrance_zoom", "trigger": "with-previous", "duration": 0.8},
+    }
+    slides[5]["transition"] = "cover"
+    slides[5]["animation"] = "entrance_peek"
+    write_spec(deck, spec)
+    for number in range(1, 7):
+        write_svg(deck, number, make_grouped_svg(number))
+    return deck
+
+
+def test_differentiated_motion_builds_valid_native_package(tmp_path: Path) -> None:
+    from scripts.ppt_master_runtime import validate_animation_package
+
+    deck = _make_differentiated_motion_deck(tmp_path)
+    report = build_pptx.build_deck(deck, backup=False)
+    deck_path = deck / "06_output" / "deck.pptx"
+    assert report["slide_count"] == 6
+    assert report["transitions_applied"] == 6
+    assert report["animated_slides"] == 6
+    assert report["is_native_editable"] is True
+    validate_animation_package(deck_path)
+
+    xmls = _read_slide_xmls(deck_path)
+    assert "<p:reveal" in xmls[1] or "reveal" in xmls[1].lower()
+    # Distinct transition families are present across the deck.
+    families = {
+        tag
+        for xml in xmls.values()
+        for tag in ("<p:fade", "<p:push", "<p:wipe", "<p:cover", "<p:split", "<p:pull", "<p:reveal")
+        if tag in xml
+    }
+    assert len(families) >= 3
+    # Slide 1 customizes duration through the native p14:dur attribute.
+    assert "1200" in xmls[1]
+    assert 'presetClass="entr"' in xmls[5]
+
+
+def test_resolve_motion_options_maps_duration_groups_and_stagger(tmp_path: Path) -> None:
+    deck = _make_differentiated_motion_deck(tmp_path, "resolve-motion")
+    spec = json.loads((deck / "03_spec.json").read_text(encoding="utf-8"))
+    plans = [
+        build_pptx.SlidePlan(
+            slide_number=e["slide_number"],
+            output_svg=e["output_svg"],
+            svg_path=deck / "04_slides" / e["output_svg"],
+            speaker_notes=None,
+            transition=e.get("transition"),
+            animation=e.get("animation"),
+            transition_duration=e.get("transition_duration"),
+            group_animations=e.get("group_animations"),
+        )
+        for e in spec["slides"]
+    ]
+    (*_, config, active, stagger) = build_pptx._resolve_motion_options(spec, plans, motion=True)
+    assert active is True
+    assert stagger == 0.3
+    slides_cfg = config["slides"]
+    assert slides_cfg["slide_01"]["transition"] == {"effect": "reveal", "duration": 1.2}
+    # duration-only override inherits the non-none default transition effect
+    assert slides_cfg["slide_04"]["transition"] == {"effect": "fade", "duration": 0.9}
+    assert slides_cfg["slide_05"]["groups"]["content-1"]["effect"] == "entrance_fly"
+    assert slides_cfg["slide_05"]["groups"]["card-1"]["trigger"] == "with-previous"
+
+    # Default stagger is 0.15 when unspecified; group-only slides activate motion.
+    spec["motion"].pop("animation_stagger")
+    (*_, stagger_default) = build_pptx._resolve_motion_options(spec, plans, motion=True)
+    assert stagger_default == 0.15
+    group_only = [plans[4]]
+    spec_no_motion = {k: v for k, v in spec.items() if k != "motion"}
+    (*_, active_group, _s) = build_pptx._resolve_motion_options(spec_no_motion, group_only, motion=True)
+    assert active_group is True
+
+
+def test_motion_schema_accepts_new_values_and_rejects_bad_group_fields(tmp_path: Path) -> None:
+    deck = _make_differentiated_motion_deck(tmp_path, "schema-motion")
+    spec = json.loads((deck / "03_spec.json").read_text(encoding="utf-8"))
+    spec["slides"][4]["group_animations"]["content-1"]["effect"] = "entrance_float"
+    write_spec(deck, spec)
+    result = build_cli(deck, "--no-backup", "--json", check=False)
+    assert result.returncode != 0 and "SCHEMA_enum" in result.stderr
+
+    spec["slides"][4]["group_animations"]["content-1"] = {"effect": "entrance_fly", "bogus": 1}
+    write_spec(deck, spec)
+    result = build_cli(deck, "--no-backup", "--json", check=False)
+    assert result.returncode != 0
+    assert "SCHEMA_additionalProperties" in result.stderr

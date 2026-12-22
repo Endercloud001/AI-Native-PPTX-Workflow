@@ -864,6 +864,44 @@ def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
                         "cross-verify key facts against multiple independent sources"}]
 
 
+def collect_spec_warnings(path) -> list[dict]:
+    """Non-blocking Stage 3 advice; never affects validate_spec()."""
+    path = Path(path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    slides = data.get("slides")
+    motion = data.get("motion")
+    if not isinstance(slides, list) or not isinstance(motion, dict) or len(slides) < 6:
+        return []
+    if not all(isinstance(slide, dict) for slide in slides):
+        return []
+    default_transition = str(motion.get("default_transition", "fade"))
+    default_animation = str(motion.get("default_animation", "none"))
+    if default_transition == "none" and default_animation == "none":
+        return []
+    if any(slide.get("group_animations") for slide in slides):
+        return []
+    transitions = {str(slide.get("transition", default_transition)) for slide in slides}
+    animations = {str(slide.get("animation", default_animation)) for slide in slides}
+    if len(transitions) != 1 or len(animations) != 1:
+        return []
+    return [{
+        "file": str(path),
+        "path": "$.motion",
+        "code": "MONOTONOUS_MOTION_WARNING",
+        "message": (
+            f"All {len(slides)} slides share transition {next(iter(transitions))!r} and "
+            f"animation {next(iter(animations))!r} with no per-slide overrides or "
+            "group_animations; vary slide transition/animation (e.g. cover vs content vs "
+            "ending) or add group_animations for differentiated native motion."
+        ),
+    }]
+
+
 def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=False):
     match = re.fullmatch(r"slide_(\d+)", path.stem, re.I)
     page = int(match[1]) if match else None
@@ -1184,6 +1222,8 @@ def main(argv=None):
         status = int(bool(errors))
         if handler is validate_outline:
             warnings = collect_outline_warnings(args["path"], sources_dir=args.get("sources_dir"))
+        elif handler is validate_spec:
+            warnings = collect_spec_warnings(args["path"])
     except ValueError as exc:
         errors = [Issue(Path("validate.py"), "$", "CLI", str(exc))]
         status = 2
