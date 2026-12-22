@@ -28,7 +28,17 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 | `decks/<slug>/00_raw/` | 放入本次制稿的本地源文档（`.pdf`、`.docx`、`.md`、`.txt`、`.html`） | 忽略目录内容，保留 `.gitkeep` |
 | `templates/_inbox/` | 放入希望复用视觉风格或装饰元素的参考 `.pptx` 模板 | 忽略 `*.pptx`，保留 `.gitkeep` |
 
-> `<slug>` 是本次演示文稿的英文/数字短名（例如 `q3-review`、`ai-roadmap`）。每次任务严格隔离在 `decks/<slug>/` 目录内，互不干扰。
+> `<slug>` 是本次演示文稿的英文/数字短名（例如 `q3-review`、`ai-roadmap`）。每次任务严格隔离在 `decks/<slug>/` 目录内，Agent 严禁读取、检查或跨目录复制其他 `decks/<other>/` 中的文件与图片。
+
+### 1.3 三端 Harness 自动发现配置
+
+本仓库内置三份**字节级完全一致**的 `SKILL.md`（由 `tests/test_e2e_workflow.py` 强制同步校验），打开仓库即可直接激活，无需额外复制配置：
+
+| Coding Agent / Harness | 自动加载入口 | 说明 |
+| :--- | :--- | :--- |
+| **Antigravity** | `.agents/skills/ppt-workflow/SKILL.md` + `AGENTS.md` | 自动发现工作区 Skill，支持过 Gate 2 后使用 `/swarm` 多章节并行加速 |
+| **Claude Code** | `.claude/skills/ppt-workflow/SKILL.md` + `AGENTS.md` | 自动发现项目级 `.claude/skills/`，严格遵守两道人工停顿门禁与单 Deck 隔离 |
+| **Codex / DeepSeek Harness** | `skills/ppt-workflow/SKILL.md` + `AGENTS.md` | 跨 Harness 单一真相源（SSOT）；纯文本 Harness 建议完成 Stage 1–2 后交棒多模态 Harness 完成 Stage 3–5 |
 
 ---
 
@@ -79,24 +89,50 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      ```powershell
      .\.venv\Scripts\python.exe scripts\validate.py svg templates\corp-main\elements --asset-root templates\corp-main
      ```
-2. **锁定 `03_spec.json` 并解析可选生图槽位**：
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
-   .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
-   ```
-   - 若未配置 AI 生图环境变量，`generate_assets.py` 会以退出码 `0` 优雅降级为 `vector_only`，不会中断流程。
-3. **只做标杆样页并真机出图**：  
+2. **锁定 `03_spec.json` 并执行双轨视觉素材采集**：
+   - 先通过 Gate 1 与模板引用校验（使用 `hero_photo` / `split_media` / `editorial_feature` 版式时会自动校验已声明 `image_slot`）：
+     ```powershell
+     .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
+     ```
+   - **Track B（`web_photo` 真实摄影 / 本地与 MCP 生成图片接入）**：纪实、人物、产品实拍等真实场景统一使用 `scripts/fetch_media.py` 下载或接入本地图片；宿主图像生成 MCP 产出的本地图片也用 `--local` 纳入同一内容寻址目录 `04_slides/assets/media_<hash12>.<ext>`：
+     ```powershell
+     # 1) 单页拉取在线照片并原子回写 03_spec.json（自动检查 Pillow 魔数与水印风险域名）
+     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --slide 1 --url https://upload.wikimedia.org/... --credit "Wikimedia Commons" --update-spec --json
+
+     # 2) 接入本机已有照片或宿主生图 MCP 产出的图片
+     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --slide 3 --local D:\images\hero.png --credit "Generated via host MCP" --update-spec --json
+
+     # 3) 按 03_spec.json 批量拉取所有 acquisition_mode == "web_photo" 且含 source_url 的槽位
+     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --from-spec --update-spec --json
+     ```
+   - **Track A（`ai_generate` 环境变量直连生图）**：若未通过宿主 MCP 生成、而是配置了生图 API Key，则运行 `generate_assets.py`（未配置 Key 时退出码 `0` 优雅降级为 `vector_only`，纯矢量仅用于数据图表与架构流程图）：
+     ```powershell
+     .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
+     ```
+3. **可选：配置原生页面切换与分组入场动画（`motion`）**：
+   - 在 `03_spec.json` 顶层添加可选 `motion` 对象即可开启原生 PowerPoint 切换与动画（支持按页覆盖）：
+     ```json
+     "motion": {
+       "default_transition": "fade",
+       "default_animation": "fade_in"
+     }
+     ```
+   - 启用 `motion` 时，逐页 SVG 需将静态背景/页眉/页脚归入顶层 `<g id="bg">` / `<g id="header">` / `<g id="footer">`，并将正文内容按 2–4 个逻辑区块分组为 `<g id="content-1">` / `<g id="card-1">` 等。
+   - 调试静态版式或排查重叠时，可向 `build_pptx.py` 传入 `--no-motion` 临时关闭动效注入。
+4. **只做标杆样页并真机出图**：  
    Agent 只编写 `pilot_slides`（通常为第 1、2 页）对应的 SVG，先校验再组装并真机渲染 PNG：
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
    .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot --json
+   # 静态排版调试时可加 --no-motion：
+   # .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot --no-motion --json
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
    ```
-4. **Gate 2 人工确认清单**：查看渲染出的 `decks/<slug>/05_qa/pages/slide_01.png`、`slide_02.png` 与 `contact_sheet.png`，重点确认：
+5. **Gate 2 人工确认清单**：查看渲染出的 `decks/<slug>/05_qa/pages/slide_01.png`、`slide_02.png` 与 `contact_sheet.png`，重点确认：
    - 主色/辅色、字体阶梯与留白比例是否符合预期；
    - 标题、正文、卡片与页脚的对齐与对比度是否清晰；
    - 若复用企业模板，页眉/装饰元素与品牌色调是否还原准确。
-5. 你明确批准后，Agent 将 `03_spec.json` 中的 `"pilot_approved_by_user"` 设为 `true`（未批准时，全量 `build_pptx.py` 会硬拦截）。
+6. 你明确批准后，Agent 将 `03_spec.json` 中的 `"pilot_approved_by_user"` 设为 `true`（未批准时，全量 `build_pptx.py` 会硬拦截）。
 
 ### Stage 4：全量出页、Antigravity `/swarm` 并行加速与单写者组装
 
@@ -118,9 +154,9 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    ```powershell
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
    ```
-   输出逐页 16:9 PNG（`05_qa/pages/slide_NN.png`）、总览拼图（`05_qa/contact_sheet.png`）与初始报告（`05_qa/qa_report.json`，初始状态为 `pending_visual_review`）。
-2. **多模态看图巡检与定点返工**：
-   - 先看 `05_qa/contact_sheet.png` 抓跨页风格与版面失衡，再逐页检查高密度或可疑 `05_qa/pages/slide_NN.png`。
+   输出逐页 16:9 PNG（`05_qa/pages/slide_NN.png`）、总览拼图（`05_qa/contact_sheet.png`）与初始报告（`05_qa/qa_report.json`，初始状态为 `pending_visual_review`，并自动填入 `static_warnings` 静态预警列表）。
+2. **核查 `static_warnings` + 多模态看图巡检与定点返工**：
+   - 先检查 `05_qa/qa_report.json` 中的 `static_warnings`（如边界溢界、对比度偏低、水印风险域名或单源警告等），再结合 `05_qa/contact_sheet.png` 对每一页被标记的或高密度的 `05_qa/pages/slide_NN.png` 进行逐页多模态放大核验。
    - 对照 `references/failure-modes-checklist.md` 的 8 类失败模式（`FM-01`–`FM-08`），发现问题时必须遵守修复铁律：**先删减内容密度 → 再调版式结构 → 最后微调装饰**，严禁把字号缩到 `12px`/`12pt` 以下掩盖溢出；仅修改缺陷页 SVG 后重跑校验、组装与渲染（最多 2 轮自动返工）。
 3. **原子记录巡检结果（支持幂等去重）**：
    ```powershell

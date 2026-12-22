@@ -62,16 +62,26 @@ def test_skill_md_progressive_disclosure_and_harness_agnostic() -> None:
 
 
 def test_skill_md_dual_copy_sync_contract() -> None:
-    """Keep canonical skills/ and workspace .agents/skills/ SKILL.md synchronized."""
+    """Keep canonical skills/, .agents/skills/, and .claude/skills/ SKILL.md byte-identical."""
     canonical_path = REPO_ROOT / "skills" / "ppt-workflow" / "SKILL.md"
-    workspace_path = REPO_ROOT / ".agents" / "skills" / "ppt-workflow" / "SKILL.md"
+    agents_path = REPO_ROOT / ".agents" / "skills" / "ppt-workflow" / "SKILL.md"
+    claude_path = REPO_ROOT / ".claude" / "skills" / "ppt-workflow" / "SKILL.md"
     assert canonical_path.is_file(), "Missing canonical skills/ppt-workflow/SKILL.md"
-    assert workspace_path.is_file(), "Missing workspace .agents/skills/ppt-workflow/SKILL.md"
+    assert agents_path.is_file(), "Missing workspace .agents/skills/ppt-workflow/SKILL.md"
+    assert claude_path.is_file(), "Missing workspace .claude/skills/ppt-workflow/SKILL.md"
 
     canonical_text = canonical_path.read_text(encoding="utf-8")
-    workspace_text = workspace_path.read_text(encoding="utf-8")
+    agents_text = agents_path.read_text(encoding="utf-8")
+    claude_text = claude_path.read_text(encoding="utf-8")
 
-    # Core CLI commands that must stay documented identically in both copies
+    # All three Harness entry copies must be 100% identical and concise (<= 160 lines)
+    assert agents_text == canonical_text, ".agents/skills/ppt-workflow/SKILL.md must be identical to skills/ppt-workflow/SKILL.md"
+    assert claude_text == canonical_text, ".claude/skills/ppt-workflow/SKILL.md must be identical to skills/ppt-workflow/SKILL.md"
+    for label, content in (("canonical", canonical_text), (".agents", agents_text), (".claude", claude_text)):
+        lines = content.splitlines()
+        assert len(lines) <= 160, f"{label} SKILL.md should stay concise (<=160 lines), got {len(lines)}"
+
+    # Core CLI commands that must stay documented identically in all 3 copies
     required_cli_tokens = (
         "ingest.py",
         "validate.py outline",
@@ -79,24 +89,35 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         "template_onboard.py search",
         "template_onboard.py extract-element",
         "validate.py spec",
+        "fetch_media.py",
         "generate_assets.py",
         "validate.py svg",
         "build_pptx.py",
+        "--no-motion",
         "render_qa.py",
         "validate.py qa",
         "clean.py",
     )
     # 5 stage section headings in strict ascending order
     stage_numbers = (1, 2, 3, 4, 5)
-    # Mandatory Gate 1 / Gate 2 / Stage 5, template reuse & directory conventions
+    # Mandatory Gate 1 / Gate 2 / Stage 5, isolation, gate-pause, motion, static_warnings & template reuse
     required_gate_tokens = (
+        "Single-Deck Isolation",
+        "decks/<other>/",
+        "Gate-Pause Discipline",
+        "end your turn immediately",
         "GATE 1",
         "02_outline.json",
         "approved_by_user",
+        "visual_strategy",
         "GATE 2",
         "03_spec.json",
         "pilot_approved_by_user",
         "WAIT for explicit user approval",
+        "web_photo",
+        "ai_generate",
+        "default_transition",
+        "default_animation",
         "elements_index.json",
         "el_<hash12>.svg",
         "img_<hash12>",
@@ -106,6 +127,7 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         "--embed-images",
         "--asset-root",
         "--image-hash",
+        "static_warnings",
         "--record-review",
         "qa_report.json",
         "--allow-pending",
@@ -120,7 +142,7 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         "references/failure-modes-checklist.md",
     )
 
-    for label, content in (("canonical", canonical_text), ("workspace", workspace_text)):
+    for label, content in (("canonical", canonical_text), (".agents", agents_text), (".claude", claude_text)):
         for token in required_cli_tokens:
             assert token in content, f"{label} SKILL.md missing core CLI command: {token}"
         positions: list[int] = []
@@ -131,7 +153,7 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         assert positions == sorted(positions), f"{label} SKILL.md stage headings out of order: {positions}"
         for token in required_gate_tokens:
             assert token in content, f"{label} SKILL.md missing gate/contract token: {token}"
-        for forbidden in ("invoke_subagent", "mcp__", "antigravity_", "codex_tool", "dsh_tool"):
+        for forbidden in ("invoke_subagent", "mcp__", "antigravity_", "codex_tool", "dsh_tool", "create_goal"):
             assert forbidden not in content, f"{label} SKILL.md must not reference {forbidden!r}"
 
 
