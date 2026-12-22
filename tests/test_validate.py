@@ -740,3 +740,59 @@ def test_svg_allow_small_fonts_and_collect_small_font_warnings(tmp_path, capsys)
     assert validate.collect_small_font_warnings(empty_svg_dir) == []
     with pytest.raises(FileNotFoundError):
         validate.collect_small_font_warnings(tmp_path / "missing.svg")
+
+
+# --- Issue #4: dual-track media acquisition contract ---------------------------
+
+
+@pytest.mark.parametrize("pattern", ["hero_photo", "split_media", "editorial_feature"])
+def test_media_layout_pattern_requires_image_slot(tmp_path, capsys, spec, pattern):
+    spec["slides"][1]["layout_pattern"] = pattern
+    path = write(tmp_path / "03_spec.json", spec)
+    assert check(capsys, 1, "spec", path) == [("IMAGE_SLOT_REQUIRED", "$.slides[1].image_slot", 2)]
+    spec["slides"][1]["image_slot"] = dict(prompt="A photo", aspect_ratio="16:9",
+                                           fallback_mode="vector_only")
+    check(capsys, 0, "spec", write(tmp_path / "03_spec.json", spec))
+
+
+def test_non_media_layout_pattern_does_not_require_image_slot(tmp_path, capsys, spec):
+    spec["slides"][1]["layout_pattern"] = "grid_cards"
+    check(capsys, 0, "spec", write(tmp_path / "03_spec.json", spec))
+
+
+def test_spec_image_slot_accepts_acquisition_fields_and_stays_backward_compatible(
+    tmp_path, capsys, spec
+):
+    # Legacy slot (only the three required fields) still validates.
+    spec["slides"][0]["image_slot"] = dict(prompt="p", aspect_ratio="4:3", fallback_mode="vector_only")
+    check(capsys, 0, "spec", write(tmp_path / "03_spec.json", spec))
+    spec["slides"][0]["image_slot"].update(
+        acquisition_mode="web_photo", source_url="https://example.com/a.jpg",
+        credit="Jane / CC BY", watermark_checked=True, resolved_asset_path="04_slides/assets/x.png")
+    check(capsys, 0, "spec", write(tmp_path / "03_spec.json", spec))
+    spec["slides"][0]["image_slot"]["acquisition_mode"] = "stock_magic"
+    assert check(capsys, 1, "spec", write(tmp_path / "03_spec.json", spec))[0][0] == "SCHEMA_enum"
+    spec["slides"][0]["image_slot"]["acquisition_mode"] = "template_asset"
+    spec["slides"][0]["image_slot"]["watermark_checked"] = "yes"
+    assert check(capsys, 1, "spec", write(tmp_path / "03_spec.json", spec))[0][0] == "SCHEMA_type"
+
+
+@pytest.mark.parametrize("strategy", [
+    dict(web_photo_count=3, ai_generate_count=0, vector_diagram_count=5,
+         principles="Prefer real photos for people and places"),
+    dict(principles=["Real photos first", "No watermarked stock"]),
+    dict(),
+])
+def test_outline_visual_strategy_optional_and_valid(tmp_path, capsys, outline, strategy):
+    check(capsys, 0, "outline", write(tmp_path / "02_outline.json", outline))  # legacy: absent
+    outline["visual_strategy"] = strategy
+    check(capsys, 0, "outline", write(tmp_path / "02_outline.json", outline))
+
+
+@pytest.mark.parametrize("strategy", [
+    dict(web_photo_count=-1), dict(ai_generate_count=1.5), dict(unknown_field=1),
+    dict(principles=5), dict(principles=[1, 2]),
+])
+def test_outline_visual_strategy_rejects_invalid(tmp_path, capsys, outline, strategy):
+    outline["visual_strategy"] = strategy
+    assert check(capsys, 1, "outline", write(tmp_path / "02_outline.json", outline))

@@ -864,3 +864,138 @@ def test_non_dict_top_level_image_slot_raises_error_instead_of_silent_ignore(
 
     with pytest.raises(generate_assets.GenerateAssetsError, match="slide 2"):
         generate_assets.generate_assets(deck, env={})
+
+
+
+# --- Issue #4: dual-track acquisition_mode filtering ---------------------------
+
+
+def test_web_photo_and_template_asset_slots_are_skipped_without_api_or_degradation(
+    tmp_path, monkeypatch, capsys
+):
+    clear_image_env(monkeypatch)
+    deck, spec = make_deck(tmp_path, image_slides=(), name="non-ai-slots")
+    spec["slides"][0]["image_slot"] = {
+        "prompt": "Real photo of a server rack",
+        "aspect_ratio": "16:9",
+        "fallback_mode": "vector_only",
+        "acquisition_mode": "web_photo",
+        "source_url": "https://upload.wikimedia.org/wikipedia/commons/a.jpg",
+        "resolved_asset_path": "04_slides/assets/media_123456789abc.jpg",
+    }
+    spec["slides"][1]["image_slot"] = {
+        "prompt": "Reusable corporate template banner",
+        "aspect_ratio": "16:9",
+        "fallback_mode": "vector_only",
+        "acquisition_mode": "template_asset",
+        "resolved_asset_path": "04_slides/assets/tpl_banner.png",
+    }
+    spec_path = deck / "03_spec.json"
+    spec_path.write_text(
+        json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    called = False
+
+    def fail_post(*args, **kwargs):
+        nonlocal called
+        called = True
+        raise AssertionError("Provider HTTP API must not be called for non-AI slots")
+
+    monkeypatch.setattr(generate_assets.requests, "post", fail_post)
+
+    code = generate_assets.main([str(deck), "--update-spec", "--json"])
+    captured = capsys.readouterr()
+    assert code == 0
+    report = json.loads(captured.out)
+    assert report["ok"] is True
+    assert report["degraded"] == 0
+    assert report["generated"] == 0
+    assert report["cached"] == 0
+    assert report["assets"] == []
+    assert report["skipped_count"] == 2
+    assert [(s["slide_number"], s["acquisition_mode"]) for s in report["skipped"]] == [
+        (1, "web_photo"),
+        (2, "template_asset"),
+    ]
+    assert called is False
+
+    # Existing resolved_asset_path on web_photo/template_asset must remain intact.
+    reloaded = json.loads(spec_path.read_text(encoding="utf-8"))
+    assert (
+        reloaded["slides"][0]["image_slot"]["resolved_asset_path"]
+        == "04_slides/assets/media_123456789abc.jpg"
+    )
+    assert (
+        reloaded["slides"][1]["image_slot"]["resolved_asset_path"]
+        == "04_slides/assets/tpl_banner.png"
+    )
+
+
+def test_mixed_acquisition_modes_processes_only_ai_and_preserves_web_photo(
+    tmp_path, monkeypatch
+):
+    clear_image_env(monkeypatch)
+    deck, spec = make_deck(tmp_path, image_slides=(), name="mixed-slots")
+    # Slide 1: legacy slot without acquisition_mode -> defaults to ai_generate
+    spec["slides"][0]["image_slot"] = {
+        "prompt": "Legacy AI editorial illustration",
+        "aspect_ratio": "16:9",
+        "fallback_mode": "vector_only",
+    }
+    # Slide 2: explicit ai_generate
+    spec["slides"][1]["image_slot"] = {
+        "prompt": "Explicit AI architectural concept",
+        "aspect_ratio": "4:3",
+        "fallback_mode": "vector_only",
+        "acquisition_mode": "ai_generate",
+    }
+    # Slide 3: web_photo already fetched by fetch_media.py
+    spec["slides"][2]["image_slot"] = {
+        "prompt": "Real photo from Wikimedia",
+        "aspect_ratio": "16:9",
+        "fallback_mode": "vector_only",
+        "acquisition_mode": "web_photo",
+        "source_url": "https://upload.wikimedia.org/wikipedia/commons/b.jpg",
+        "resolved_asset_path": "04_slides/assets/media_abcdef012345.jpg",
+    }
+    spec_path = deck / "03_spec.json"
+    spec_path.write_text(
+        json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+    encoded = base64.b64encode(tiny_png_bytes()).decode("ascii")
+    calls: list[dict] = []
+
+    def fake_post(url, *, json=None, headers=None, timeout=None):
+        calls.append(json)
+        return FakeResponse(200, payload={"data": [{"b64_json": encoded}]})
+
+    monkeypatch.setattr(generate_assets.requests, "post", fake_post)
+
+    report = generate_assets.generate_assets(
+        deck,
+        update_spec=True,
+        provider="openai",
+        env={"OPENAI_API_KEY": "sk-test-mixed-0000"},
+    )
+    assert report["ok"] is True
+    assert report["status"] == generate_assets.STATUS_OK
+    assert report["generated"] == 2
+    assert report["degraded"] == 0
+    assert report["skipped_count"] == 1
+    assert report["skipped"][0]["slide_number"] == 3
+    assert report["skipped"][0]["acquisition_mode"] == "web_photo"
+    assert len(calls) == 2
+
+    reloaded = json.loads(spec_path.read_text(encoding="utf-8"))
+    assert reloaded["slides"][0]["image_slot"]["resolved_asset_path"].startswith(
+        "04_slides/assets/img_"
+    )
+    assert reloaded["slides"][1]["image_slot"]["resolved_asset_path"].startswith(
+        "04_slides/assets/img_"
+    )
+    assert (
+        reloaded["slides"][2]["image_slot"]["resolved_asset_path"]
+        == "04_slides/assets/media_abcdef012345.jpg"
+    )

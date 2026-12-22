@@ -64,6 +64,19 @@
       "type": "boolean",
       "default": false
     },
+    "visual_strategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "web_photo_count": {"type": "integer", "minimum": 0},
+        "ai_generate_count": {"type": "integer", "minimum": 0},
+        "vector_diagram_count": {"type": "integer", "minimum": 0},
+        "principles": {
+          "type": ["string", "array"],
+          "items": {"type": "string"}
+        }
+      }
+    },
     "slides": {
       "type": "array",
       "minItems": 3,
