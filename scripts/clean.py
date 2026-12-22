@@ -48,7 +48,7 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCHEMA_VERSION = "1.0"
 
-_DECK_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_DECK_SLUG_FORBIDDEN_CHARS = frozenset('<>:"/|?*')
 _WINDOWS_RESERVED_NAMES = frozenset(
     {
         "con",
@@ -97,17 +97,19 @@ def _validate_deck_slug(root: Path, slug: str) -> Path:
         "/" in slug
         or "\\" in slug
         or ":" in slug
-        or "\x00" in slug
         or ".." in slug
         or slug.startswith(".")
         or slug.endswith(".")
+        or len(slug) > 128
+        or any(ord(ch) < 32 or ch in _DECK_SLUG_FORBIDDEN_CHARS for ch in slug)
     ):
         raise CleanError(
-            f"Invalid deck slug {slug!r}: path separators, drive letters, and traversal tokens are forbidden"
+            f"Invalid deck slug {slug!r}: path separators, drive letters, wildcards, control characters, and traversal tokens are forbidden"
         )
-    if not _DECK_SLUG_RE.match(slug) or slug.lower() in _WINDOWS_RESERVED_NAMES:
+    base_name = slug.split(".", 1)[0].strip().lower()
+    if slug.lower() in _WINDOWS_RESERVED_NAMES or base_name in _WINDOWS_RESERVED_NAMES:
         raise CleanError(
-            f"Invalid deck slug {slug!r}: expected letters, digits, '-', '_' or internal '.'"
+            f"Invalid deck slug {slug!r}: Windows reserved device names are forbidden"
         )
 
     decks_root = (root / "decks").resolve()

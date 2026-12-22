@@ -4,6 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from PIL import Image
 import pytest
 
 from scripts import validate
@@ -34,6 +35,12 @@ def spec():
                          blocks=[dict(block_id="first", kind="kpi", content={})])
                     for i in range(1, 5)
                 ])
+
+
+
+def write_raster(path, fmt="PNG"):
+    Image.new("RGB", (4, 4), color=(20, 80, 160)).save(path, format=fmt)
+    return path
 
 
 def write(path, data):
@@ -195,7 +202,7 @@ def test_svg_rules(tmp_path, capsys, source, rule, field):
 
 
 def test_directory(tmp_path, capsys):
-    write(tmp_path / "image.png", "local asset")
+    write_raster(tmp_path / "image.png", "PNG")
     write(tmp_path / "slide_02.svg", svg('<image href="image.png"/><rect fill="url(#a)"/>'))
     check(capsys, 0, "svg", tmp_path)
     write(tmp_path / "slide_04.svg", "<svg/>")
@@ -267,8 +274,15 @@ def test_svg_image_confinement_and_extensions(tmp_path, capsys):
     svg_dir = tmp_path / "04_slides"
     assets_dir = svg_dir / "assets"
     assets_dir.mkdir(parents=True)
-    for name in ("pic.PNG", "photo.jpg", "alt.JPEG", "anim.gif", "hero.webp", "icon.svg"):
-        write(assets_dir / name, "asset")
+    for name, fmt in (
+        ("pic.PNG", "PNG"),
+        ("photo.jpg", "JPEG"),
+        ("alt.JPEG", "JPEG"),
+        ("bitmap.bmp", "BMP"),
+        ("anim.gif", "GIF"),
+    ):
+        write_raster(assets_dir / name, fmt)
+    write(assets_dir / "icon.svg", '<svg xmlns="http://www.w3.org/2000/svg"/>')
     in_tree_txt = write(svg_dir / "secret.txt", "not an image")
 
     # Valid local assets (href and xlink:href) and data:image URIs pass
@@ -277,7 +291,7 @@ def test_svg_image_confinement_and_extensions(tmp_path, capsys):
         '<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="assets/photo.jpg"/>'
         '<image href="assets/alt.JPEG"/>'
         '<image href="assets/anim.gif"/>'
-        '<image href="assets/hero.webp"/>'
+        '<image href="assets/bitmap.bmp"/>'
         '<image href="assets/icon.svg"/>'
         '<image href="data:image/png;base64,iVBORw0KGgo="/>'
         '<image xmlns:xlink="http://www.w3.org/1999/xlink" xlink:href="data:image/svg+xml;utf8,%3Csvg/%3E"/>'
@@ -565,7 +579,7 @@ def test_svg_asset_root_allows_sibling_assets_and_blocks_escapes(tmp_path, capsy
     for folder in (assets_dir, elements_dir, layouts_dir):
         folder.mkdir(parents=True)
 
-    write(assets_dir / "img_1234567890ab.png", "png bytes")
+    write_raster(assets_dir / "img_1234567890ab.png", "PNG")
     notes_txt = write(assets_dir / "notes.txt", "not an image")
 
     el_svg = write(elements_dir / "el_01.svg", svg('<image href="../assets/img_1234567890ab.png"/>'))
@@ -740,3 +754,32 @@ def test_svg_allow_small_fonts_and_collect_small_font_warnings(tmp_path, capsys)
     assert validate.collect_small_font_warnings(empty_svg_dir) == []
     with pytest.raises(FileNotFoundError):
         validate.collect_small_font_warnings(tmp_path / "missing.svg")
+
+
+def test_svg_image_magic_bytes_and_webp_rejection(tmp_path, capsys):
+    assert ".webp" not in validate.ALLOWED_IMAGE_SUFFIXES
+    assert ".bmp" in validate.ALLOWED_IMAGE_SUFFIXES
+
+    svg_dir = tmp_path / "04_slides"
+    assets_dir = svg_dir / "assets"
+    assets_dir.mkdir(parents=True)
+
+    # Valid WebP file with .webp suffix must be rejected
+    write_raster(assets_dir / "real.webp", "WEBP")
+    # WebP bytes disguised as .jpg and .png must be rejected
+    write_raster(assets_dir / "disguised.jpg", "WEBP")
+    write_raster(assets_dir / "disguised.png", "WEBP")
+    # Corrupted / plain-text payloads disguised as .png and .jpg must be rejected
+    write(assets_dir / "corrupt.png", "not-a-real-png-payload")
+    write(assets_dir / "corrupt.jpg", "<html>not jpeg</html>")
+
+    bad_files = [
+        "assets/real.webp",
+        "assets/disguised.jpg",
+        "assets/disguised.png",
+        "assets/corrupt.png",
+        "assets/corrupt.jpg",
+    ]
+    for idx, href in enumerate(bad_files, start=1):
+        bad_slide = write(svg_dir / f"slide_{idx:02d}.svg", svg(f'<image href="{href}"/>'))
+        assert check(capsys, 1, "svg", bad_slide) == [("IMAGE", "/svg/image/@href", idx)], href
