@@ -315,7 +315,11 @@ def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -
         "slides_built",
         "notes_written",
         "is_native_editable",
+        "transitions_applied",
+        "animated_slides",
     }
+    assert payload["transitions_applied"] == 0
+    assert payload["animated_slides"] == 0
     pilot = deck / "06_output" / "pilot.pptx"
     pilot_backup = deck / "06_output" / "pilot_svg_backup.pptx"
     assert payload["pptx_path"] == str(pilot.resolve())
@@ -720,3 +724,166 @@ def test_build_deck_passes_spec_fonts_to_converter(tmp_path: Path, monkeypatch) 
     monkeypatch.setattr(build_pptx, "convert_svgs_to_native_pptx", spy)
     build_pptx.build_deck(deck, backup=False)
     assert seen["spec_fonts"] == spec["theme"]["fonts"]
+
+
+def make_grouped_svg(number: int, *, width: int = 1280, height: int = 720) -> str:
+    """Create a slide SVG with semantic chrome and content <g id=...> groups."""
+    marker = f"SLIDE-MARKER-{number:02d}"
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width} {height}" width="{width}" height="{height}">
+  <g id="bg">
+    <rect x="0" y="0" width="{width}" height="{height}" fill="#F8FAFC" />
+    <rect x="0" y="0" width="{width}" height="12" fill="#1D4ED8" />
+  </g>
+  <g id="header">
+    <text x="72" y="92" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="34" font-weight="700" fill="#0F172A">第 {number} 页 · {marker}</text>
+  </g>
+  <g id="content-1">
+    <rect x="72" y="180" width="540" height="360" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
+    <text x="104" y="248" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="24" font-weight="700" fill="#0F172A">核心要点 {number}</text>
+    <text x="104" y="304" font-family="Segoe UI, Arial" font-size="18" fill="#334155">Semantic content group 1</text>
+  </g>
+  <g id="card-1">
+    <rect x="668" y="180" width="540" height="360" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
+    <text x="700" y="248" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="24" font-weight="700" fill="#0F172A">数据卡片 {number}</text>
+    <text x="700" y="304" font-family="Segoe UI, Arial" font-size="18" fill="#334155">Semantic content group 2</text>
+  </g>
+  <g id="footer">
+    <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · {marker}</text>
+  </g>
+</svg>
+"""
+
+
+def _read_slide_xmls(pptx_path: Path) -> dict[int, str]:
+    slides: dict[int, str] = {}
+    with zipfile.ZipFile(pptx_path) as archive:
+        for name in archive.namelist():
+            match = re.fullmatch(r"ppt/slides/slide(\d+)\.xml", name)
+            if match:
+                slides[int(match.group(1))] = archive.read(name).decode("utf-8")
+    return slides
+
+
+def _make_motion_deck(tmp_path: Path, name: str = "motion-deck") -> tuple[Path, dict]:
+    deck = tmp_path / name
+    (deck / "04_slides").mkdir(parents=True)
+    spec = make_spec(3, pilot_approved_by_user=True)
+    spec["motion"] = {
+        "default_transition": "fade",
+        "transition_duration": 0.4,
+        "default_animation": "entrance_fade",
+        "animation_trigger": "after-previous",
+    }
+    spec["slides"][0]["transition"] = "push"
+    spec["slides"][0]["animation"] = "none"
+    write_spec(deck, spec)
+    for number in range(1, 4):
+        write_svg(deck, number, make_grouped_svg(number))
+    return deck, spec
+
+
+def test_motion_spec_and_per_slide_overrides_emit_valid_transitions_and_timing(
+    tmp_path: Path,
+) -> None:
+    from scripts.ppt_master_runtime import validate_animation_package
+
+    deck, spec = _make_motion_deck(tmp_path)
+    result = build_cli(deck, "--no-backup", "--json")
+    payload = json.loads(result.stdout)
+    deck_path = deck / "06_output" / "deck.pptx"
+
+    assert payload["slide_count"] == 3
+    assert payload["transitions_applied"] == 3
+    assert payload["animated_slides"] == 2
+    assert payload["is_native_editable"] is True
+
+    # Upstream package validator accepts the assembled PPTX with zero errors.
+    validate_animation_package(deck_path)
+
+    slide_xmls = _read_slide_xmls(deck_path)
+    assert sorted(slide_xmls) == [1, 2, 3]
+
+    # Slide 1 overrides transition="push" and animation="none".
+    assert "<p:transition" in slide_xmls[1]
+    assert "<p:push" in slide_xmls[1]
+    assert "<p:timing" not in slide_xmls[1]
+
+    # Slides 2 and 3 inherit default_transition="fade" and default_animation="entrance_fade".
+    for slide_num in (2, 3):
+        assert "<p:transition" in slide_xmls[slide_num]
+        assert "<p:fade" in slide_xmls[slide_num]
+        assert "<p:timing" in slide_xmls[slide_num]
+        assert 'presetClass="entr"' in slide_xmls[slide_num]
+
+    assert_notes_and_order(deck_path, spec, [1, 2, 3])
+
+
+def test_no_motion_flag_and_kwarg_disable_transitions_and_animations(
+    tmp_path: Path,
+) -> None:
+    deck, _ = _make_motion_deck(tmp_path, "no-motion-deck")
+
+    cli_out = tmp_path / "cli-static.pptx"
+    result = build_cli(deck, "--no-motion", "--no-backup", "--output", cli_out, "--json")
+    payload = json.loads(result.stdout)
+    assert payload["transitions_applied"] == 0
+    assert payload["animated_slides"] == 0
+
+    for xml in _read_slide_xmls(cli_out).values():
+        assert "<p:transition" not in xml
+        assert "<p:timing" not in xml
+
+    api_out = tmp_path / "api-static.pptx"
+    api_report = build_pptx.build_deck(deck, output=api_out, backup=False, motion=False)
+    assert api_report["transitions_applied"] == 0
+    assert api_report["animated_slides"] == 0
+    for xml in _read_slide_xmls(api_out).values():
+        assert "<p:transition" not in xml
+        assert "<p:timing" not in xml
+
+
+def test_legacy_spec_without_motion_builds_static_deck(tmp_path: Path) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=True)
+    assert "motion" not in spec
+    report = build_pptx.build_deck(deck, backup=False)
+    assert report["transitions_applied"] == 0
+    assert report["animated_slides"] == 0
+    deck_path = deck / "06_output" / "deck.pptx"
+    for xml in _read_slide_xmls(deck_path).values():
+        assert "<p:transition" not in xml
+        assert "<p:timing" not in xml
+
+
+def test_motion_schema_rejects_invalid_values(tmp_path: Path) -> None:
+    deck, spec = _make_motion_deck(tmp_path, "invalid-motion-deck")
+    spec["motion"]["default_transition"] = "spiral_unknown"
+    write_spec(deck, spec)
+    result = build_cli(deck, "--no-backup", "--json", check=False)
+    assert result.returncode != 0
+    assert "SCHEMA_enum" in result.stderr
+
+    spec["motion"]["default_transition"] = "fade"
+    spec["motion"]["transition_duration"] = 9.5
+    write_spec(deck, spec)
+    result = build_cli(deck, "--no-backup", "--json", check=False)
+    assert result.returncode != 0
+    assert "SCHEMA_maximum" in result.stderr
+
+
+def test_animated_deck_optional_com_render_qa(tmp_path: Path) -> None:
+    from scripts import render_qa
+
+    deck, _ = _make_motion_deck(tmp_path, "com-motion-deck")
+    report = build_pptx.build_deck(deck, backup=False)
+    assert report["transitions_applied"] == 3
+    assert report["animated_slides"] == 2
+
+    try:
+        qa_report = render_qa.render_qa(deck, renderer="auto", width=1280, height=720)
+    except render_qa.RendererUnavailable as exc:
+        pytest.skip(f"Host renderer unavailable: {exc}")
+
+    assert qa_report["slide_count"] == 3
+    assert Path(qa_report["contact_sheet_path"]).is_file()
+    assert len(qa_report["pages"]) == 3
+    assert all(Path(page["png_path"]).is_file() for page in qa_report["pages"])

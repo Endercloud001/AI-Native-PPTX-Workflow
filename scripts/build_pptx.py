@@ -29,6 +29,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Sequence
+from xml.etree import ElementTree as ET
 
 ARTIFACT_ROOT = Path(__file__).resolve().parent.parent
 if str(ARTIFACT_ROOT) not in sys.path:
@@ -44,12 +45,18 @@ from pptx.oxml.ns import qn
 from pptx.util import Emu
 
 from scripts import validate
-from scripts.ppt_master_runtime import REPO_ROOT, convert_svgs_to_native_pptx
+from scripts.ppt_master_runtime import (
+    REPO_ROOT,
+    convert_svgs_to_native_pptx,
+    validate_animation_package,
+)
 
 EMU_PER_PX = 9525
+PML_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
 SVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 SVG_BLIP_EXT_URI = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}"
 DEFAULT_TEMPLATES_ROOT = REPO_ROOT / "templates"
+_SLIDE_XML_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
 
 
 class BuildError(Exception):
@@ -69,6 +76,8 @@ class SlidePlan:
     output_svg: str
     svg_path: Path
     speaker_notes: str | None
+    transition: str | None = None
+    animation: str | None = None
 
 
 def _format_issue(issue: validate.Issue) -> str:
@@ -528,6 +537,98 @@ def _temporary_pptx_path(final_path: Path, token: str) -> Path:
     return final_path.with_name(f".{final_path.stem}.{token}.tmp.pptx")
 
 
+def _resolve_motion_options(
+    spec: dict[str, Any],
+    plans: Sequence[SlidePlan],
+    *,
+    motion: bool,
+) -> tuple[str | None, float, str | None, str, dict[str, Any] | None, bool]:
+    """Resolve native ppt_master motion arguments from 03_spec.json."""
+    if not motion:
+        return None, 0.4, None, "after-previous", None, False
+
+    raw_motion = spec.get("motion")
+    has_spec_motion = isinstance(raw_motion, dict)
+    has_slide_motion = any(
+        plan.transition is not None or plan.animation is not None for plan in plans
+    )
+    if not has_spec_motion and not has_slide_motion:
+        return None, 0.4, None, "after-previous", None, False
+
+    motion_cfg = raw_motion if has_spec_motion else {}
+    default_transition = (
+        str(motion_cfg.get("default_transition", "fade"))
+        if has_spec_motion
+        else "none"
+    )
+    transition_duration = float(motion_cfg.get("transition_duration", 0.4))
+    default_animation = (
+        str(motion_cfg.get("default_animation", "none"))
+        if has_spec_motion
+        else "none"
+    )
+    animation_trigger = str(motion_cfg.get("animation_trigger", "after-previous"))
+
+    effective_transition = None if default_transition == "none" else default_transition
+    effective_animation = None if default_animation == "none" else default_animation
+
+    slide_overrides: dict[str, dict[str, Any]] = {}
+    has_active_motion = False
+    for plan in plans:
+        slide_cfg: dict[str, Any] = {}
+        if plan.transition is not None:
+            slide_cfg["transition"] = {"effect": plan.transition}
+        if plan.animation is not None:
+            slide_cfg["animation"] = {"effect": plan.animation}
+        if slide_cfg:
+            slide_overrides[plan.svg_path.stem] = slide_cfg
+
+        resolved_transition = (
+            plan.transition if plan.transition is not None else default_transition
+        )
+        resolved_animation = (
+            plan.animation if plan.animation is not None else default_animation
+        )
+        if resolved_transition != "none" or resolved_animation != "none":
+            has_active_motion = True
+
+    animation_config = (
+        {"version": 1, "slides": slide_overrides} if slide_overrides else None
+    )
+    return (
+        effective_transition,
+        transition_duration,
+        effective_animation,
+        animation_trigger,
+        animation_config,
+        has_active_motion,
+    )
+
+
+def _inspect_pptx_motion(pptx_path: Path) -> tuple[int, int]:
+    """Count slides with <p:transition> and slides with object animations in <p:timing>."""
+    transition_tag = f"{{{PML_NS}}}transition"
+    timing_tag = f"{{{PML_NS}}}timing"
+    ctn_tag = f"{{{PML_NS}}}cTn"
+    transitions_applied = 0
+    animated_slides = 0
+    with zipfile.ZipFile(pptx_path) as archive:
+        slide_names = sorted(
+            name for name in archive.namelist() if _SLIDE_XML_RE.match(name)
+        )
+        for name in slide_names:
+            root = ET.fromstring(archive.read(name))
+            if root.find(f".//{transition_tag}") is not None:
+                transitions_applied += 1
+            timing = root.find(f".//{timing_tag}")
+            if timing is not None and any(
+                elem.tag == ctn_tag and elem.get("presetClass") is not None
+                for elem in timing.iter()
+            ):
+                animated_slides += 1
+    return transitions_applied, animated_slides
+
+
 def build_deck(
     deck_dir: str | Path,
     *,
@@ -536,6 +637,7 @@ def build_deck(
     allow_unapproved: bool = False,
     output: str | Path | None = None,
     backup: bool = True,
+    motion: bool = True,
     check_templates: bool = False,
     templates_root: str | Path | None = None,
     verbose: bool = False,
@@ -578,6 +680,8 @@ def build_deck(
             output_svg=entry["output_svg"],
             svg_path=slides_dir / entry["output_svg"],
             speaker_notes=entry.get("speaker_notes"),
+            transition=entry.get("transition"),
+            animation=entry.get("animation"),
         )
         for number, entry in selected
     ]
@@ -619,12 +723,25 @@ def build_deck(
             for plan in plans
             if _normalize_notes(plan.speaker_notes)
         }
+        (
+            motion_transition,
+            motion_transition_duration,
+            motion_animation,
+            motion_animation_trigger,
+            motion_animation_config,
+            motion_enabled,
+        ) = _resolve_motion_options(spec, plans, motion=bool(motion))
         try:
             convert_svgs_to_native_pptx(
                 [plan.svg_path for plan in plans],
                 temp_deck,
                 resource_root=slides_dir,
                 notes=notes_map or None,
+                transition=motion_transition,
+                transition_duration=motion_transition_duration,
+                animation=motion_animation,
+                animation_trigger=motion_animation_trigger,
+                animation_config=motion_animation_config,
                 verbose=verbose,
                 spec_fonts=spec["theme"].get("fonts"),
             )
@@ -638,6 +755,12 @@ def build_deck(
             )
 
         notes_written = _finalize_deck_notes(temp_deck, plans)
+        if motion_enabled:
+            try:
+                validate_animation_package(temp_deck)
+            except Exception as exc:
+                raise BuildError(f"Animation package validation failed: {exc}") from exc
+        transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
         deck_info = inspect_pptx(temp_deck)
         if deck_info["slide_count"] != len(plans):
             raise BuildError(
@@ -678,6 +801,8 @@ def build_deck(
         "slides_built": [plan.slide_number for plan in plans],
         "notes_written": notes_written,
         "is_native_editable": bool(deck_info["is_native_editable"]),
+        "transitions_applied": transitions_applied,
+        "animated_slides": animated_slides,
     }
 
 
@@ -716,6 +841,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Skip the SVG reference backup .pptx",
     )
     parser.add_argument(
+        "--no-motion",
+        action="store_true",
+        help="Disable native slide transitions and object entrance animations",
+    )
+    parser.add_argument(
         "--check-templates",
         action="store_true",
         help="Validate template references under --templates-root (auto for user_template)",
@@ -746,6 +876,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_unapproved=bool(args.allow_unapproved),
             output=args.output,
             backup=not args.no_backup,
+            motion=not args.no_motion,
             check_templates=args.check_templates,
             templates_root=args.templates_root,
             verbose=bool(args.verbose and not args.json),

@@ -333,6 +333,25 @@ def fix_cjk_font_bindings(
     return report
 
 
+def validate_animation_package(
+    pptx_path: Path | str,
+    *,
+    require_supported_effects: bool = False,
+    skip_slide_numbers: set[int] | None = None,
+    check_sound_payloads: bool = True,
+) -> None:
+    """Validate PPTX slide animation timing via vendored ``pptx_animations``."""
+    ensure_ppt_master_on_path()
+    from pptx_animations import validate_pptx_animation_package
+
+    validate_pptx_animation_package(
+        Path(pptx_path),
+        require_supported_effects=require_supported_effects,
+        skip_slide_numbers=skip_slide_numbers,
+        check_sound_payloads=check_sound_payloads,
+    )
+
+
 def convert_svgs_to_native_pptx(
     svg_files: list[Path],
     output_path: Path,
@@ -343,6 +362,10 @@ def convert_svgs_to_native_pptx(
     use_compat_mode: bool = True,
     pptx_structure: str = "flat",
     transition: str | None = None,
+    transition_duration: float = 0.5,
+    animation: str | None = None,
+    animation_trigger: str = "after-previous",
+    animation_config: dict[str, Any] | None = None,
     verbose: bool = False,
     spec_fonts: Mapping[str, str] | None = None,
     installed_fonts: Iterable[str] | None = None,
@@ -387,6 +410,10 @@ def convert_svgs_to_native_pptx(
                 use_compat_mode=use_compat_mode,
                 pptx_structure=pptx_structure,
                 transition=transition,
+                transition_duration=transition_duration,
+                animation=animation,
+                animation_trigger=animation_trigger,
+                animation_config=animation_config,
                 verbose=verbose,
                 **kwargs,
             )
@@ -409,6 +436,10 @@ def convert_svgs_to_native_pptx(
         use_compat_mode=use_compat_mode,
         pptx_structure=pptx_structure,
         transition=transition,
+        transition_duration=transition_duration,
+        animation=animation,
+        animation_trigger=animation_trigger,
+        animation_config=animation_config,
         verbose=verbose,
         **kwargs,
     )
