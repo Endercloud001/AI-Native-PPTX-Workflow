@@ -56,3 +56,23 @@ Use standard vector primitives that map 1:1 to editable PowerPoint shapes:
 - For slides with an `image_slot`:
   - If `03_spec.json` has `resolved_asset_path` pointing to an existing local PNG in `04_slides/assets/`, embed it via `<image href="assets/<file>.png" x="..." y="..." width="..." height="..." preserveAspectRatio="xMidYMid slice" />`.
   - If `resolved_asset_path` is absent (`fallback_mode: "vector_only"`), render a balanced pure-vector geometric / icon composition using `theme.palette` — never leave an empty placeholder box.
+
+## 6. Semantic `<g>` Grouping for Native Motion & Vector Boundary Discipline
+
+When `03_spec.json` enables `motion` (or per-slide `transition` / `animation`), `scripts/build_pptx.py` passes through to the vendored `ppt_master` native animation engine (`third_party/ppt_master/scripts/svg_to_pptx/animation_config.py`). Structure every slide's top-level SVG elements as semantic `<g id="...">` groups:
+
+- **Static chrome layers** (excluded from automatic entrance animations by `is_chrome_id()`):
+  - `<g id="bg">`: full-canvas background fill, accent bars, or template backdrop
+  - `<g id="header">`: top running bar, section kicker, or chrome header
+  - `<g id="footer">`: bottom page number, confidentiality note, or source line
+  - (Other recognized static chrome tokens include `background`, `decor` / `decoration`, `chrome`, `watermark`, `pagenum` / `slidenum`, `logo`, `nav`, and decorative `rule` dividers.)
+- **Content groups in reading order (2–4 top-level groups per slide)**:
+  - Use unique, descriptive IDs such as `<g id="content-1">`, `<g id="card-1">`, `<g id="card-2">`, `<g id="chart-1">`, `<g id="diagram-1">`.
+  - Order top-level content groups top-to-bottom, left-to-right so `after-previous` / `on-click` entrance animations play naturally in reading order.
+  - Never duplicate top-level `<g id="...">` values on the same slide.
+- **Strict vector boundary & readability discipline**:
+  - **NEVER hand-draw portraits, landscapes, or complex illustrations with raw SVG `<path>` primitives** — use real photography (`acquisition_mode: "web_photo"` via `scripts/fetch_media.py`) or AI image generation (`scripts/generate_assets.py`). Reserve SVG vectors for geometric cards, icons, charts, and diagrams.
+  - **Always place `<text>` elements at the END of their parent `<g>`** (after background `<rect>`, `<line>`, or decorative shapes) so text is never occluded by fills (`FM-02`).
+  - **Keep card inner padding `>= 16px`** on all sides to prevent border-text collisions (`FM-02` / `FM-05`).
+  - **Stay within `<= 28` `<text>` elements per slide** to maintain visual breathing room and crisp scannability (`FM-07`).
+

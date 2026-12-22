@@ -151,6 +151,49 @@
       "type": "boolean",
       "default": false
     },
+    "motion": {
+      "type": "object",
+      "description": "可选的全局页面切换与对象入场动效配置（透传至原生 ppt_master 引擎）。",
+      "additionalProperties": false,
+      "properties": {
+        "default_transition": {
+          "type": "string",
+          "enum": [
+            "none",
+            "fade",
+            "push",
+            "wipe",
+            "cover"
+          ],
+          "default": "fade"
+        },
+        "transition_duration": {
+          "type": "number",
+          "minimum": 0.1,
+          "maximum": 3.0,
+          "default": 0.4
+        },
+        "default_animation": {
+          "type": "string",
+          "enum": [
+            "none",
+            "auto",
+            "entrance_fade",
+            "entrance_appear"
+          ],
+          "default": "none"
+        },
+        "animation_trigger": {
+          "type": "string",
+          "enum": [
+            "after-previous",
+            "on-click",
+            "with-previous"
+          ],
+          "default": "after-previous"
+        }
+      }
+    },
     "slides": {
       "type": "array",
       "minItems": 3,
@@ -275,6 +318,25 @@
           },
           "speaker_notes": {
             "type": "string"
+          },
+          "transition": {
+            "type": "string",
+            "enum": [
+              "none",
+              "fade",
+              "push",
+              "wipe",
+              "cover"
+            ]
+          },
+          "animation": {
+            "type": "string",
+            "enum": [
+              "none",
+              "auto",
+              "entrance_fade",
+              "entrance_appear"
+            ]
           }
         }
       }
