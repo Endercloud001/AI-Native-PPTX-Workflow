@@ -114,7 +114,7 @@ def make_svg(
     if table_chart:
         extra = """
   <rect x="72" y="190" width="560" height="320" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
-  <rect x="100" y="222" width="150" height="52" rx="6" fill="#1D4ED8" />
+  <rect x="100" y="222" width="504" height="52" rx="6" fill="#1D4ED8" />
   <text x="120" y="256" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="20" font-weight="700" fill="#FFFFFF">季度 Quarter</text>
   <text x="270" y="256" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="20" font-weight="700" fill="#FFFFFF">营收 Revenue</text>
   <rect x="100" y="290" width="504" height="1" fill="#CBD5E1" />

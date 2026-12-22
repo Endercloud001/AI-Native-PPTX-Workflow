@@ -154,6 +154,44 @@
     },
     "reviewed_at": {
       "type": "string"
+    },
+    "static_warnings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "slide_number",
+          "code",
+          "message"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "slide_number": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "file": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "FM-01",
+              "FM-02",
+              "FM-06"
+            ]
+          },
+          "message": {
+            "type": "string",
+            "minLength": 1
+          },
+          "path": {
+            "type": "string"
+          }
+        }
+      }
     }
   }
 }

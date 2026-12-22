@@ -609,3 +609,48 @@ def test_record_visual_review_deduplicates_issues_idempotently(tmp_path, capsys)
     assert third["p0_count"] == 2
     assert third["p1_count"] == 2
     assert third["status"] == "needs_fix"
+
+
+def test_render_qa_populates_and_preserves_static_warnings(monkeypatch, tmp_path):
+    from scripts import validate
+
+    deck_dir = tmp_path / "warn_deck"
+    slides = deck_dir / "04_slides"
+    slides.mkdir(parents=True)
+    slide_01 = slides / "slide_01.svg"
+    slide_01.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+        '<rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>'
+        '<text x="100" y="200" font-size="24" fill="#0F172A">Occluded title</text>'
+        '<rect x="90" y="170" width="240" height="50" fill="#1E3A8A"/>'
+        '</svg>',
+        encoding="utf-8",
+    )
+    slide_02 = slides / "slide_02.svg"
+    slide_02.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+        '<rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>'
+        '<text x="100" y="200" font-size="24" fill="#0F172A">Clean slide</text>'
+        '</svg>',
+        encoding="utf-8",
+    )
+    pptx_path = deck_dir / "06_output" / "deck.pptx"
+    convert_svgs_to_native_pptx([slide_01, slide_02], pptx_path)
+
+    monkeypatch.setattr(qa, "render_com", lambda engine, *a: fake_export(*a))
+    report = qa.render_qa(deck_dir, renderer="powerpoint", width=320, height=180)
+    assert len(report["static_warnings"]) == 1
+    assert report["static_warnings"][0]["code"] == "FM-02"
+    assert report["static_warnings"][0]["slide_number"] == 1
+    assert validate.validate_qa(deck_dir, allow_pending=True) == []
+
+    # record_visual_review preserves static_warnings and passes final QA gate
+    updated = qa.record_visual_review(deck_dir, status="passed", summary="Inspected")
+    assert updated["static_warnings"] == report["static_warnings"]
+    assert validate.validate_qa(deck_dir) == []
+
+    # Bare .pptx outside a deck directory yields static_warnings == []
+    bare_out = tmp_path / "bare_qa"
+    bare_report = qa.render_qa(pptx_path, out_dir=bare_out, renderer="powerpoint", width=320, height=180)
+    assert bare_report["static_warnings"] == []
+    assert validate.validate_qa(bare_out, allow_pending=True) == []

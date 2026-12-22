@@ -234,6 +234,18 @@ def make_contact_sheet(paths, output, name, renderer):
     sheet.save(output)
 
 
+def _collect_static_warnings(source, directory):
+    """Non-blocking SVG static heuristics for a deck dir; [] for bare .pptx inputs."""
+    slides = source / "04_slides"
+    if not directory or not slides.is_dir() or not any(slides.glob("*.svg")):
+        return []
+    try:
+        from scripts import validate
+    except ImportError:  # executed as a plain script: scripts/ is sys.path[0]
+        import validate
+    return validate.collect_svg_static_warnings(slides)
+
+
 def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080, timeout=120):
     """Publish only after all pages have passed count, geometry and color checks."""
     source = Path(source).expanduser().resolve()
@@ -294,6 +306,7 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
             rendered_at=datetime.now(timezone.utc).isoformat(), slide_count=count, pages=records,
             contact_sheet_path=str(out / sheet.name), p0_count=0, p1_count=0,
             status="pending_visual_review", checklist_ref="references/failure-modes-checklist.md",
+            static_warnings=_collect_static_warnings(source, directory),
         )
         manifest = root / "qa_report.json"
         manifest.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
