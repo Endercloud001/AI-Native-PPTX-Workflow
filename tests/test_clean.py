@@ -484,3 +484,51 @@ def test_missing_root_exits_nonzero(tmp_path: Path) -> None:
     payload = json.loads(proc.stdout)
     assert payload["ok"] is False
     assert payload["error"]
+
+
+@pytest.mark.parametrize(
+    "deck_name",
+    [
+        "John Rabe DeepSeek",
+        "\u4e2d\u6587\u9879\u76ee 2026",
+    ],
+)
+def test_space_and_unicode_deck_slugs_allowed(tmp_path: Path, deck_name: str) -> None:
+    _create_mock_repo(tmp_path, deck_names=(deck_name,))
+    qa_file = tmp_path / "decks" / deck_name / "05_qa" / "contact_sheet.png"
+    assert qa_file.exists()
+
+    dry = _run_clean("--root", str(tmp_path), "--deck", deck_name, "--json")
+    assert dry.returncode == 0, dry.stderr
+    dry_payload = json.loads(dry.stdout)
+    assert dry_payload["mode"] == "dry_run"
+    assert dry_payload["scope"] == f"deck:{deck_name}"
+    assert qa_file.exists()
+
+    applied = _run_clean("--root", str(tmp_path), "--deck", deck_name, "--apply", "--json")
+    assert applied.returncode == 0, applied.stderr
+    applied_payload = json.loads(applied.stdout)
+    assert applied_payload["mode"] == "apply"
+    assert applied_payload["scope"] == f"deck:{deck_name}"
+    assert not qa_file.exists()
+    assert (tmp_path / "decks" / deck_name / "03_spec.json").exists()
+
+
+@pytest.mark.parametrize(
+    "bad_slug",
+    [
+        "   ",
+        " leading",
+        "trailing ",
+        "bad\x01name",
+        "wild?card",
+        "pipe|name",
+        "con",
+        "NUL",
+        "trailing.",
+    ],
+)
+def test_clean_still_rejects_unsafe_unicode_and_whitespace_slugs(tmp_path: Path, bad_slug: str) -> None:
+    _create_mock_repo(tmp_path, deck_names=("alpha",))
+    proc = _run_clean("--root", str(tmp_path), "--deck", bad_slug, "--json")
+    assert proc.returncode != 0

@@ -16,7 +16,8 @@ from lxml import etree
 
 ROOT = Path(__file__).resolve().parents[1]
 STRUCTURAL = {"cover", "toc", "section_divider", "ending"}
-ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"}
+ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".svg"}
+ALLOWED_RASTER_FORMATS = {"PNG", "JPEG", "BMP", "GIF"}
 TEXT_TAGS = {"text", "tspan", "textpath"}
 FONT_SIZE_TAGS = TEXT_TAGS | {"g", "svg"}
 MIN_FONT_SIZE = 12.0
@@ -203,6 +204,19 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
     return errors
 
 
+def _valid_raster_image(candidate):
+    from PIL import Image
+
+    try:
+        with Image.open(candidate) as img:
+            if (img.format or "").upper() not in ALLOWED_RASTER_FORMATS:
+                return False
+            img.verify()
+        return True
+    except Exception:
+        return False
+
+
 def _local_image(path, href, *, asset_root=None):
     if href.lower().startswith("data:image/"):
         return True
@@ -219,7 +233,12 @@ def _local_image(path, href, *, asset_root=None):
         return False
     if not (candidate.is_relative_to(boundary) and candidate != boundary):
         return False
-    return bool(candidate.is_file() and candidate.suffix.lower() in ALLOWED_IMAGE_SUFFIXES)
+    suffix = candidate.suffix.lower()
+    if not (candidate.is_file() and suffix in ALLOWED_IMAGE_SUFFIXES):
+        return False
+    if suffix == ".svg":
+        return True
+    return _valid_raster_image(candidate)
 
 
 def _small_font_size(value):

@@ -445,21 +445,36 @@ def extract_svg_inner_group(
     return markup
 
 
-def _font_warnings(names):
-    directory = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-    if os.name != "nt" or not directory.is_dir():
-        return []
-    import winreg
-    installed = {file.stem.casefold() for file in directory.iterdir()}
-    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-        try:
-            with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
-                for i in range(winreg.QueryInfoKey(key)[1]):
-                    label = winreg.EnumValue(key, i)[0].split(" (")[0]
-                    installed.update(name.casefold() for name in label.split(" & "))
-        except OSError:
-            continue
-    return [f"Missing font: {name}" for name in names if name.casefold() not in installed]
+def _font_warnings(names, *, installed=None):
+    if installed is None:
+        directory = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+        if os.name != "nt" or not directory.is_dir():
+            return []
+        import winreg
+        installed_set = {file.stem.casefold() for file in directory.iterdir()}
+        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+            try:
+                with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
+                    for i in range(winreg.QueryInfoKey(key)[1]):
+                        label = winreg.EnumValue(key, i)[0].split(" (")[0]
+                        installed_set.update(name.casefold() for name in label.split(" & "))
+            except OSError:
+                continue
+    else:
+        installed_set = {str(item).casefold() for item in installed}
+
+    def _is_installed(font_name: str) -> bool:
+        target = font_name.casefold()
+        if target in installed_set:
+            return True
+        prefix_space = f"{target} "
+        prefix_hyphen = f"{target}-"
+        return any(
+            entry.startswith(prefix_space) or entry.startswith(prefix_hyphen)
+            for entry in installed_set
+        )
+
+    return [f"Missing font: {name}" for name in names if not _is_installed(name)]
 
 
 class Styles:

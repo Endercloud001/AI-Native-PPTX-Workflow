@@ -706,3 +706,17 @@ def test_validate_selected_svgs_reuses_validate_svg_without_lxml_duplication(
         build_pptx.build_deck(deck, backup=False)
     assert "[FM-01]" in str(excinfo.value)
     assert deck_path.read_bytes() == original_bytes
+
+
+def test_build_deck_passes_spec_fonts_to_converter(tmp_path: Path, monkeypatch) -> None:
+    deck, spec = make_deck(tmp_path, slide_count=3)
+    real = build_pptx.convert_svgs_to_native_pptx
+    seen: dict = {}
+
+    def spy(*args, **kwargs):
+        seen.update(kwargs)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(build_pptx, "convert_svgs_to_native_pptx", spy)
+    build_pptx.build_deck(deck, backup=False)
+    assert seen["spec_fonts"] == spec["theme"]["fonts"]

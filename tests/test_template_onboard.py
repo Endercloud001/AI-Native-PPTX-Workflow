@@ -768,3 +768,20 @@ def test_p2_search_cross_template_aggregation_filters_and_demo_corp(tmp_path):
     demo_after = sorted(p.relative_to(ROOT / "templates" / "demo-corp").as_posix()
                         for p in (ROOT / "templates" / "demo-corp").rglob("*"))
     assert demo_before == demo_after
+
+
+def test_font_warnings_family_prefix_and_word_boundary():
+    from scripts.template_onboard import _font_warnings
+
+    installed = {
+        "InfraRed Bold",
+        "InfraRed-Regular",
+        "Noto Serif SC Medium",
+        "Arialic",
+        "Calibri",
+    }
+    warnings = _font_warnings(
+        ["Calibri", "InfraRed", "Noto Serif SC", "Arial", "MissingCustomFont"],
+        installed=installed,
+    )
+    assert warnings == ["Missing font: Arial", "Missing font: MissingCustomFont"]

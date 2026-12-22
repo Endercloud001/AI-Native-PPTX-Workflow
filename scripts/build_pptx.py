@@ -626,6 +626,7 @@ def build_deck(
                 resource_root=slides_dir,
                 notes=notes_map or None,
                 verbose=verbose,
+                spec_fonts=spec["theme"].get("fonts"),
             )
         except BuildError:
             raise
