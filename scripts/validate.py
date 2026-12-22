@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 STRUCTURAL = {"cover", "toc", "section_divider", "ending"}
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".svg"}
 ALLOWED_RASTER_FORMATS = {"PNG", "JPEG", "BMP", "GIF"}
+MEDIA_LAYOUT_PATTERNS = {"hero_photo", "split_media", "editorial_feature"}
 TEXT_TAGS = {"text", "tspan", "textpath"}
 FONT_SIZE_TAGS = TEXT_TAGS | {"g", "svg"}
 MIN_FONT_SIZE = 12.0
@@ -174,6 +175,10 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
         if name not in {f"slide_{number:02}.svg", f"slide_{number:03}.svg"}:
             errors.append(Issue(path, f"$.slides[{i}].output_svg", "SVG_NUMBER",
                                 f"Filename must match slide {slide['slide_number']}", i + 1))
+        pattern = slide.get("layout_pattern")
+        if pattern in MEDIA_LAYOUT_PATTERNS and not slide.get("image_slot"):
+            errors.append(Issue(path, f"$.slides[{i}].image_slot", "IMAGE_SLOT_REQUIRED",
+                                f"layout_pattern {pattern!r} requires an image_slot", i + 1))
     numbers = {s["slide_number"] for s in slides}
     for i, number in enumerate(data["pilot_slides"]):
         if number not in numbers:

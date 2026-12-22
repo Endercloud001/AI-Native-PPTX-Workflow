@@ -819,6 +819,21 @@ def generate_assets(
 
     spec = _read_spec(spec_path)
     slots = _extract_slots(spec)
+    ai_slots: list[tuple[int, int, dict[str, Any]]] = []
+    skipped_slots: list[dict[str, Any]] = []
+    for index, slide_number, slot in slots:
+        mode = slot.get("acquisition_mode")
+        if mode is None or mode == "ai_generate":
+            ai_slots.append((index, slide_number, slot))
+        else:
+            skipped_slots.append(
+                {
+                    "slide_number": slide_number,
+                    "acquisition_mode": str(mode),
+                    "reason": "non_ai_acquisition_mode",
+                }
+            )
+    slots = ai_slots
     try:
         timeout_value = float(timeout)
     except (TypeError, ValueError):
@@ -848,6 +863,8 @@ def generate_assets(
         "generated": 0,
         "cached": 0,
         "degraded": 0,
+        "skipped_count": len(skipped_slots),
+        "skipped": skipped_slots,
         "assets": [],
     }
 
@@ -1004,6 +1021,8 @@ def generate_assets(
             slot = slide.get("image_slot")
             if not isinstance(slot, dict):
                 continue
+            if index not in result_by_index:
+                continue
             result = result_by_index.get(index)
             new_path = (
                 result.get("relative_path")
@@ -1102,7 +1121,8 @@ def _format_human_report(report: Mapping[str, Any]) -> str:
         + (f" ({report.get('model')})" if report.get("model") else ""),
         f"Slots: {len(report.get('assets') or [])} "
         f"(generated={report.get('generated', 0)}, "
-        f"cached={report.get('cached', 0)}, degraded={report.get('degraded', 0)})",
+        f"cached={report.get('cached', 0)}, degraded={report.get('degraded', 0)}, "
+        f"skipped={report.get('skipped_count', 0)})",
         f"Assets dir: {report.get('assets_dir')}",
     ]
     if report.get("manifest_path"):

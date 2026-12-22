@@ -255,7 +255,22 @@
               },
               "resolved_asset_path": {
                 "type": "string"
-              }
+              },
+                "acquisition_mode": {
+                  "type": "string",
+                  "enum": ["ai_generate", "web_photo", "template_asset"],
+                  "default": "ai_generate"
+                },
+                "source_url": {
+                  "type": "string"
+                },
+                "credit": {
+                  "type": "string"
+                },
+                "watermark_checked": {
+                  "type": "boolean",
+                  "default": false
+                }
             }
           },
           "speaker_notes": {
