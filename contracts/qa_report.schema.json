@@ -180,7 +180,9 @@
             "enum": [
               "FM-01",
               "FM-02",
-              "FM-06"
+              "FM-05",
+              "FM-06",
+              "UNUSED_TEMPLATE_REF_WARNING"
             ]
           },
           "message": {

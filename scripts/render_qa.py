@@ -243,7 +243,9 @@ def _collect_static_warnings(source, directory):
         from scripts import validate
     except ImportError:  # executed as a plain script: scripts/ is sys.path[0]
         import validate
-    return validate.collect_svg_static_warnings(slides)
+    spec_path = source / "03_spec.json"
+    return validate.collect_svg_static_warnings(
+        slides, spec=spec_path if spec_path.is_file() else None)
 
 
 def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080, timeout=120):

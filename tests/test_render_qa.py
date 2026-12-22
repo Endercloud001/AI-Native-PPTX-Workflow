@@ -654,3 +654,23 @@ def test_render_qa_populates_and_preserves_static_warnings(monkeypatch, tmp_path
     bare_report = qa.render_qa(pptx_path, out_dir=bare_out, renderer="powerpoint", width=320, height=180)
     assert bare_report["static_warnings"] == []
     assert validate.validate_qa(bare_out, allow_pending=True) == []
+
+
+# --- V3-2: TEMPLATE_GROUNDING ---------------------------------------------------
+
+
+def test_render_qa_static_warnings_include_unused_template_ref(tmp_path):
+    deck_dir = tmp_path / "tpl_deck"
+    slides = deck_dir / "04_slides"
+    slides.mkdir(parents=True)
+    (slides / "slide_01.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+        '<rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/></svg>', encoding="utf-8")
+    assert qa._collect_static_warnings(deck_dir, True) == []
+    spec = {"theme": {"source_type": "user_template", "template_dir": "brand"},
+            "slides": [{"slide_number": 1, "element_refs": ["elements/el_a.svg"]}]}
+    spec_path = deck_dir / "03_spec.json"
+    spec_path.write_text(json.dumps(spec), encoding="utf-8")
+    found = qa._collect_static_warnings(deck_dir, True)
+    assert [w["code"] for w in found] == ["UNUSED_TEMPLATE_REF_WARNING"]
+    assert found[0]["file"] == str(spec_path)

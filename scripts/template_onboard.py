@@ -337,6 +337,7 @@ def _extract_svg_inner_group_with_assets(
     copy_assets_to: Path | str | None = None,
     asset_href_prefix: str = "assets",
     embed_images: bool = False,
+    template_ref: str | None = None,
 ) -> tuple[str, list[dict[str, str]]]:
     if copy_assets_to is not None and embed_images:
         raise ValueError("Cannot use both copy_assets_to and embed_images")
@@ -411,12 +412,17 @@ def _extract_svg_inner_group_with_assets(
                     ),
                 )
 
+    if template_ref is None:
+        owner = path.parent.parent.name if path.parent.name == "elements" else path.parent.name
+        template_ref = f"{owner}/{path.stem}"
     children = list(root.iterchildren(ET.Element))
     if len(children) == 1 and _tag(children[0]).lower() == "g":
+        children[0].set("data-template-ref", template_ref)
         return ET.tostring(children[0], encoding="unicode"), copied_assets
     nsmap = dict(root.nsmap)
     nsmap.setdefault(None, "http://www.w3.org/2000/svg")
     wrapper = ET.Element(SVG + "g", nsmap=nsmap)
+    wrapper.set("data-template-ref", template_ref)
     wrapper.extend(children)
     return ET.tostring(wrapper, encoding="unicode"), copied_assets
 
@@ -1110,6 +1116,73 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def refresh_template_brand(name, templates_root=REPO_ROOT / "templates", *, installed_fonts=None) -> dict:
+    """Recompute ``missing_font_warnings`` in ``templates/<name>/brand.json`` only.
+
+    Never touches elements/, layouts/, assets/ or elements_index.json.
+    """
+    from scripts import ppt_master_runtime as runtime
+
+    root = Path(templates_root).expanduser().resolve()
+    raw_name = str(name).strip()
+    template_dir = (root / raw_name).resolve() if raw_name else root
+    if not raw_name or template_dir == root or not template_dir.is_relative_to(root) or not template_dir.is_dir():
+        raise ValueError(f"Template directory not found under {root}: {name!r}")
+    brand_path = template_dir / "brand.json"
+    if not brand_path.is_file():
+        raise FileNotFoundError(f"brand.json not found: {brand_path}")
+    brand = json.loads(brand_path.read_text(encoding="utf-8-sig"))
+    if not isinstance(brand, dict):
+        raise ValueError(f"brand.json must contain a JSON object: {brand_path}")
+
+    fonts = brand.get("fonts") if isinstance(brand.get("fonts"), dict) else {}
+    detected = brand.get("detected_fonts") if isinstance(brand.get("detected_fonts"), list) else []
+    names = [str(n) for n in dict.fromkeys([*detected, *fonts.values()]) if str(n).strip()]
+    installed = runtime.get_installed_windows_fonts() if installed_fonts is None else set(installed_fonts)
+    if installed_fonts is None and not installed:
+        missing = []  # font inventory unavailable (non-Windows): same convention as _font_warnings
+    else:
+        missing = [f"Missing font: {n}" for n in names if not runtime.font_is_installed(n, installed)]
+    previous = list(brand.get("missing_font_warnings") or [])
+    brand["missing_font_warnings"] = missing
+    _atomic_write_text(brand_path, json.dumps(brand, ensure_ascii=False, indent=2) + "\n")
+    return {
+        "ok": True,
+        "template_name": brand.get("template_name", template_dir.name),
+        "brand_path": str(brand_path),
+        "previous_warnings": previous,
+        "missing_font_warnings": missing,
+        "removed_warnings": [w for w in previous if w not in missing],
+    }
+
+
+def _main_refresh_brand(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="template_onboard.py refresh-brand",
+        description="Recompute missing_font_warnings in an onboarded template's brand.json.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("template_name", help="Template directory name under --templates-root")
+    parser.add_argument("--templates-root", type=Path, default=REPO_ROOT / "templates")
+    parser.add_argument("--json", action="store_true", help="Print structured JSON output")
+    args = parser.parse_args(argv)
+    try:
+        payload = refresh_template_brand(args.template_name, args.templates_root)
+    except (OSError, ValueError) as exc:
+        if args.json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, indent=2))
+        print(f"Brand refresh failed: {exc}", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"{payload['template_name']}: {len(payload['missing_font_warnings'])} missing font warning(s), "
+            f"{len(payload['removed_warnings'])} cleared -> {payload['brand_path']}"
+        )
+    return 0
+
+
 def _main_extract_element(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="template_onboard.py extract-element",
@@ -1298,7 +1371,8 @@ def _main_onboard(argv: list[str]) -> int:
             "[--output <path>] [--json] | "
             "template_onboard.py search [--templates-root <dir>] [--template <name>] "
             "[--kind background|decor] [--color <#RRGGBB>] [--image-hash <hash>] "
-            "[--limit <N>] [--json]"
+            "[--limit <N>] [--json] | "
+            "template_onboard.py refresh-brand <template-name> [--templates-root <dir>] [--json]"
         ),
     )
     parser.add_argument("input", type=Path)
@@ -1317,6 +1391,8 @@ def main(argv=None):
     args_list = list(sys.argv[1:] if argv is None else argv)
     if args_list and args_list[0] == "extract-element":
         return _main_extract_element(args_list[1:])
+    if args_list and args_list[0] == "refresh-brand":
+        return _main_refresh_brand(args_list[1:])
     if args_list and args_list[0] == "search":
         return _main_search(args_list[1:])
     return _main_onboard(args_list)
