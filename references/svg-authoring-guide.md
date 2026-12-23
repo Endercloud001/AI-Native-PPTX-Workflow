@@ -43,10 +43,15 @@ Use standard vector primitives that map 1:1 to editable PowerPoint shapes:
     ```powershell
     .\.venv\Scripts\python.exe scripts\template_onboard.py search [--template <name>] [--kind background|decor] [--color <#RRGGBB>] [--image-hash <hash>] [--limit <N>] [--json]
     ```
-  - Extract a prefixed `<g>` fragment and copy its referenced images into the deck's `04_slides/assets/` (so the deck stays offline-editable and buildable even after removing the source template):
+  - Extract a prefixed `<g>` fragment (automatically stamped with `data-template-ref`) and copy its referenced images into the deck's `04_slides/assets/` (so the deck stays offline-editable and buildable even after removing the source template):
     ```powershell
     .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<name>\elements\el_<hash12>.svg --prefix <prefix> [--copy-assets-to decks\<slug>\04_slides\assets [--asset-href-prefix assets] | --embed-images] [--output <path>] [--json]
     ```
+  - Refresh stale `missing_font_warnings` in `brand.json` after installing fonts on Windows:
+    ```powershell
+    .\.venv\Scripts\python.exe scripts\template_onboard.py refresh-brand <name> [--json]
+    ```
+  - **Full-canvas background textures**: When a slide places a full-canvas background `<image>` with `>= 2` native editable textboxes on top, `scripts/build_pptx.py` classifies it as `background_images` (`is_native_editable = True`). Never delete clean template background textures only to hand-draw hundreds of decorative gridlines!
   - When validating template SVGs directly (which reference sibling `../assets/`), pass `--asset-root templates\<name>` to `scripts\validate.py svg`.
 - Vector icons are available under `templates/icons/chunk-filled/*.svg` (compact, single-color vector paths that scale cleanly at any size).
 
@@ -70,9 +75,28 @@ When `03_spec.json` enables `motion` (or per-slide `transition` / `animation`), 
   - Use unique, descriptive IDs such as `<g id="content-1">`, `<g id="card-1">`, `<g id="card-2">`, `<g id="chart-1">`, `<g id="diagram-1">`.
   - Order top-level content groups top-to-bottom, left-to-right so `after-previous` / `on-click` entrance animations play naturally in reading order.
   - Never duplicate top-level `<g id="...">` values on the same slide.
-- **Strict vector boundary & readability discipline**:
+- **Strict vector boundary & projection density discipline**:
   - **NEVER hand-draw portraits, landscapes, or complex illustrations with raw SVG `<path>` primitives** — use real photography (`acquisition_mode: "web_photo"` via `scripts/fetch_media.py`) or AI image generation (`scripts/generate_assets.py`). Reserve SVG vectors for geometric cards, icons, charts, and diagrams.
   - **Always place `<text>` elements at the END of their parent `<g>`** (after background `<rect>`, `<line>`, or decorative shapes) so text is never occluded by fills (`FM-02`).
   - **Keep card inner padding `>= 16px`** on all sides to prevent border-text collisions (`FM-02` / `FM-05`).
-  - **Stay within `<= 28` `<text>` elements per slide** to maintain visual breathing room and crisp scannability (`FM-07`).
+  - **Healthy content-slide projection density band**:
+    - `<text>` elements: `12–26` per content slide (hard ceiling `<= 28` to preserve crisp projection scannability; `FM-06`).
+    - Decorative vectors: `<= 45` per slide (`> 40` bare `<line>` elements or `> 75` basic shapes triggers a non-blocking `FM-06` static warning).
+    - Whitespace budget: `25%–45%` open breathing room.
+    - Visible characters: `>= 40` visible characters on regular content slides (otherwise triggers a non-blocking `FM-05` underfill warning).
+
+## 7. Differentiated Motion Pairing & Verified Enums
+
+Avoid uniform fade-on-every-slide decks: `validate.py spec` emits `MONOTONOUS_MOTION_WARNING` on `>= 6`-slide decks with zero motion variety. Pair per-slide `transition`, `animation`, `animation_stagger`, and optional `group_animations` by page role:
+
+| Page Role | Recommended `transition` | Recommended `animation` | Rhythm / Notes |
+| :--- | :--- | :--- | :--- |
+| Cover / Section divider | `push` or `reveal` | `entrance_fly` | Strong chapter boundary cue |
+| Data / Timeline / Comparison | `wipe` or `fade` | `entrance_wipe` | Set `animation_stagger: 0.15` (and optional per-slide `group_animations` for staggered cards/bars) |
+| Quote / Key insight | `fade` | `entrance_fade` | Calm, editorial reveal |
+| Continuous transformation | `morph` | `none` or `entrance_fade` | **Prerequisite**: adjacent slides MUST share identical `!!key` group IDs (e.g. `<g id="!!hero">`) so PowerPoint Morph matches objects |
+
+**Verified `03_spec.json` Enums (strictly enforced by `contracts/spec.schema.json`)**:
+- `default_transition` / `slides[].transition`: `none`, `fade`, `push`, `wipe`, `cover`, `reveal`, `uncover`, `split`, `morph`
+- `default_animation` / `slides[].animation` / `group_animations.<id>.effect`: `none`, `auto`, `entrance_appear`, `entrance_fade`, `entrance_fly`, `entrance_wipe`, `entrance_zoom`, `entrance_split`, `entrance_peek`
 

@@ -32,7 +32,7 @@ Deck directory layout under `decks/<project-slug>/`:
    .\.venv\Scripts\python.exe scripts\ingest.py <inputs...> --deck decks\<slug>
    .\.venv\Scripts\python.exe scripts\ingest.py --url <url> --deck decks\<slug>
    ```
-2. If researching from a topic alone (or facts are insufficient), read `references/source-research-contract.md`, gather grounded notes with the active Harness's web capability, and register each note:
+2. If researching from a topic alone (or facts are insufficient), read `references/source-research-contract.md`, gather grounded notes with the active Harness's web capability, and register each note. For concrete/factual topics, even when `00_raw/` already contains a single document, default to supplementing `>= 1` external verification source (`S02`) unless the user explicitly scopes the deck to that file alone:
    ```powershell
    .\.venv\Scripts\python.exe scripts\ingest.py --research-note <note.md> --source-url <url> --deck decks\<slug>
    ```
@@ -43,7 +43,7 @@ Deck directory layout under `decks/<project-slug>/`:
 
 1. Read `contracts/outline.schema.json` and author `decks/<slug>/02_outline.json` grounded in `01_sources/SNN_*.md`:
    - Every slide has an action title (conclusion, not a generic noun label); non-structural slides cite real `source_refs`; avoid `>= 4` consecutive `high` density slides.
-   - Lock optional `visual_strategy` (`web_photo_count`, `ai_generate_count`, `vector_diagram_count`, `principles`) to plan real photography vs. AI imagery vs. pure vector charts/diagrams.
+   - Lock `visual_strategy` (`web_photo_count`, `ai_generate_count`, `vector_diagram_count`, `principles`): for concrete/factual topics, default to planning 2–3 real/AI media slides; pure-vector-only decks require explicit user opt-in at GATE 1.
 2. Validate at the boundary:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
@@ -54,14 +54,15 @@ Deck directory layout under `decks/<project-slug>/`:
 
 ## Stage 3 — Template, Spec, Dual-Track Media & GATE 2 (Mandatory Human Pause)
 
-1. If using a reference `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it first (produces deduplicated `elements/el_<hash12>.svg`, `elements_index.json`, and externalized `assets/img_<hash12>.<ext>`; external `< 12px` template text is logged in `brand.json` `small_font_warnings` without blocking import, while new slides still strictly fail `FM-01`). Search deduplicated assets and extract offline-portable `<g>` fragments with `--copy-assets-to` (or `--embed-images`):
+1. If using a reference `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it first (produces deduplicated `elements/el_<hash12>.svg`, `elements_index.json`, and externalized `assets/img_<hash12>.<ext>`; external `< 12px` template text is logged in `brand.json` `small_font_warnings` without blocking import, while new slides still strictly fail `FM-01`). Search deduplicated assets, extract offline-portable `<g>` fragments with `--copy-assets-to` (which stamps `data-template-ref`) or `--embed-images`, and refresh stale `brand.json` font warnings when needed:
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py <reference.pptx> --name <template-name>
    .\.venv\Scripts\python.exe scripts\template_onboard.py search [--template <template-name>] [--kind background|decor] [--color <#RRGGBB>] [--image-hash <hash>] [--limit <N>] [--json]
    .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\el_<hash12>.svg --prefix <prefix> [--copy-assets-to decks\<slug>\04_slides\assets [--asset-href-prefix assets] | --embed-images] [--output <path>] [--json]
+   .\.venv\Scripts\python.exe scripts\template_onboard.py refresh-brand <template-name> [--json]
    ```
-   When validating template SVGs that reference `../assets/` directly, pass `--asset-root templates\<template-name>` to `validate.py svg`.
-2. Read `contracts/spec.schema.json` and `references/svg-authoring-guide.md`, then author `decks/<slug>/03_spec.json` (locking `canvas`, `theme`, `pilot_slides`, optional `motion` with `default_transition` and `default_animation`, and per-slide `blocks`, `template_layout_ref`, `element_refs`, `image_slot`, and `speaker_notes`). Validate against Gate 1 + schema + templates (`--allow-unapproved` is test-only):
+   Paper-only `element_refs` declarations are forbidden: actually embed extracted `<g>` fragments (`data-template-ref`) or hash-matched template assets into slide SVGs, and visually inspect reused assets for leftover unrelated template labels. When validating template SVGs that reference `../assets/` directly, pass `--asset-root templates\<template-name>` to `validate.py svg`.
+2. Read `contracts/spec.schema.json` and `references/svg-authoring-guide.md`, then author `decks/<slug>/03_spec.json` (locking `canvas`, `theme`, `pilot_slides`, optional `motion` with `default_transition`, `default_animation`, `animation_stagger`, and per-slide `transition`/`animation`/`group_animations`, plus `blocks`, `template_layout_ref`, `element_refs`, `image_slot`, and `speaker_notes`). Validate against Gate 1 + schema + templates (`--allow-unapproved` is test-only):
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
    ```
@@ -86,7 +87,7 @@ Deck directory layout under `decks/<project-slug>/`:
 
 ## Stage 4 — Full Deck SVG Authoring & Single-Writer Assembly
 
-1. Author all remaining `decks/<slug>/04_slides/slide_NN.svg` files strictly following `03_spec.json` and `references/svg-authoring-guide.md` (keep top-level `<g id="bg|header|footer">` + 2–4 content groups `<g id="content-1|card-1">` when `motion` is active; read `references/orca-parallel-guide.md` for parallel chapter authoring).
+1. Author all remaining `decks/<slug>/04_slides/slide_NN.svg` files strictly following `03_spec.json` and `references/svg-authoring-guide.md` (follow projection density bounds and differentiated motion rhythm via `animation_stagger`, `group_animations`, and per-slide `transition`/`animation`; keep top-level `<g id="bg|header|footer">` + 2–4 content groups `<g id="content-1|card-1">` when `motion` is active; read `references/orca-parallel-guide.md` for parallel chapter authoring).
 2. Validate every slide SVG against `03_spec.json` (`viewBox`, safe local `<image>` paths & magic bytes, bounds/font `>= 12px` FM-01, contrast FM-04, no FM-08 rasterization), then assemble the full native editable `.pptx` (enforces Gate 2 `pilot_approved_by_user == true`; pass `--no-motion` for static layout debugging):
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
