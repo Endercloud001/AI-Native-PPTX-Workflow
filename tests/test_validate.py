@@ -1161,3 +1161,218 @@ def test_check_template_refs_rejects_templates_prefix(tmp_path, spec, value):
     issues = validate.check_template_refs(Path("spec.json"), spec, tmp_path)
     assert [i.code for i in issues] == ["TEMPLATE_DIR"]
     assert "relative to templates/" in issues[0].message
+
+
+# --- Issue #8 (V3-3): tspan font-size width, FM-05, FM-06, outline warnings ---
+
+
+def test_tspan_font_size_override_width_no_false_positive_fm01(tmp_path):
+    # Single-line <text> with large parent font-size and small <tspan> near right canvas edge
+    single_ok = write(tmp_path / "slide_01.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<text x="1500" y="120" font-size="64" fill="#0F172A">'
+        '98% <tspan font-size="14">uptime across all regions</tspan></text>'
+        # Enclosing card (width 320): small inline-style tspan fits neatly
+        '<rect x="100" y="200" width="320" height="120" fill="#F1F5F9"/>'
+        '<text x="120" y="270" font-size="48" fill="#0F172A">'
+        '42% <tspan style="font-size: 14px">year-over-year growth</tspan></text>'
+    ))
+    assert validate.validate_svg(single_ok) == []
+    assert [w for w in validate.collect_svg_static_warnings(single_ok) if w["code"] == "FM-01"] == []
+
+    # Multiline <text> with small-font second <tspan> near canvas edge and inside a card
+    multi_ok = write(tmp_path / "slide_02.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<text x="1600" y="120" font-size="56" fill="#0F172A">'
+        '<tspan x="1600">KPI</tspan>'
+        '<tspan x="1600" dy="36" font-size="14">Quarterly reliability metric</tspan></text>'
+        '<rect x="100" y="200" width="280" height="140" fill="#F1F5F9"/>'
+        '<text x="120" y="260" font-size="48" fill="#0F172A">'
+        '<tspan x="120">99%</tspan>'
+        '<tspan x="120" dy="32" style="font-size: 14px">uptime SLA target met</tspan></text>'
+    ))
+    assert validate.validate_svg(multi_ok) == []
+    assert [w for w in validate.collect_svg_static_warnings(multi_ok) if w["code"] == "FM-01"] == []
+
+    # Genuine overflow with large <tspan> is still caught
+    single_overflow = write(tmp_path / "slide_03.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<text x="1750" y="120" font-size="64" fill="#0F172A">'
+        '98% <tspan font-size="48">still overflows canvas edge</tspan></text>'
+    ))
+    assert any(i.code == "FM-01" for i in validate.validate_svg(single_overflow))
+
+    multi_card_overflow = write(tmp_path / "slide_04.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<rect x="100" y="200" width="200" height="140" fill="#F1F5F9"/>'
+        '<text x="120" y="260" font-size="48" fill="#0F172A">'
+        '<tspan x="120">99%</tspan>'
+        '<tspan x="120" dy="32" font-size="24">this second line is still way too wide</tspan></text>'
+    ))
+    assert validate.validate_svg(multi_card_overflow) == []
+    fm01 = [w for w in validate.collect_svg_static_warnings(multi_card_overflow) if w["code"] == "FM-01"]
+    assert len(fm01) == 1 and fm01[0]["slide_number"] == 4
+
+
+def test_collect_svg_static_warnings_fm05_underfill_and_exemptions(tmp_path):
+    slides_dir = tmp_path / "04_slides"
+    slides_dir.mkdir()
+    write_raster(slides_dir / "photo.png", "PNG")
+
+    sparse_svg = svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<text x="100" y="140" font-size="28" fill="#0F172A">Short heading only</text>'
+    )
+    rich_svg = svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<text x="100" y="140" font-size="24" fill="#0F172A">'
+        'This slide carries enough substantive text to exceed forty visible characters.</text>'
+    )
+    image_svg = svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        '<image x="100" y="100" width="600" height="400" href="photo.png"/>'
+        '<text x="100" y="560" font-size="24" fill="#0F172A">Caption</text>'
+    )
+
+    # 1: sparse content (triggers FM-05)
+    # 2: rich content (>= 40 chars, ok)
+    # 3: sparse text + <image> (ok)
+    # 4..7: exempt via layout_pattern / page_type (cover, TOC, section_divider, ending)
+    # 8..10: exempt via block kind (quote, svg_chart, svg_diagram)
+    slide_specs = [
+        dict(slide_number=1, output_svg="slide_01.svg", layout_pattern="grid",
+             blocks=[dict(block_id="b1", kind="bullets", content={})]),
+        dict(slide_number=2, output_svg="slide_02.svg", layout_pattern="grid",
+             blocks=[dict(block_id="b1", kind="bullets", content={})]),
+        dict(slide_number=3, output_svg="slide_03.svg", layout_pattern="split_media",
+             blocks=[dict(block_id="b1", kind="bullets", content={})]),
+        dict(slide_number=4, output_svg="slide_04.svg", layout_pattern="Cover", blocks=[]),
+        dict(slide_number=5, output_svg="slide_05.svg", layout_pattern="grid", page_type="toc", blocks=[]),
+        dict(slide_number=6, output_svg="slide_06.svg", layout_pattern="section_divider", blocks=[]),
+        dict(slide_number=7, output_svg="slide_07.svg", layout_pattern="ending", blocks=[]),
+        dict(slide_number=8, output_svg="slide_08.svg", layout_pattern="editorial",
+             blocks=[dict(block_id="q1", kind="quote", content={})]),
+        dict(slide_number=9, output_svg="slide_09.svg", layout_pattern="data",
+             blocks=[dict(block_id="c1", kind="svg_chart", content={})]),
+        dict(slide_number=10, output_svg="slide_10.svg", layout_pattern="diagram",
+             blocks=[dict(block_id="d1", kind="svg_diagram", content={})]),
+    ]
+    for s in slide_specs:
+        body = rich_svg if s["slide_number"] == 2 else (image_svg if s["slide_number"] == 3 else sparse_svg)
+        write(slides_dir / s["output_svg"], body)
+
+    spec_dict = dict(theme=dict(source_type="builtin_style"), slides=slide_specs)
+    spec_path = write(tmp_path / "03_spec.json", spec_dict)
+
+    assert validate.validate_svg(slides_dir) == []
+    for spec_arg in (spec_dict, spec_path):
+        warnings = validate.collect_svg_static_warnings(slides_dir, spec=spec_arg)
+        fm05 = [w for w in warnings if w["code"] == "FM-05"]
+        assert len(fm05) == 1
+        assert fm05[0]["slide_number"] == 1
+        assert fm05[0]["path"] == "/svg"
+
+
+def test_collect_svg_static_warnings_fm06_vector_overload(tmp_path):
+    # > 40 <line> elements triggers 1 FM-06
+    lines_only = write(tmp_path / "slide_01.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        + "".join(f'<line x1="100" y1="{40 + i * 20}" x2="1800" y2="{40 + i * 20}" stroke="#CBD5E1"/>'
+                  for i in range(41))
+    ))
+    fm06_lines = [w for w in validate.collect_svg_static_warnings(lines_only) if w["code"] == "FM-06"]
+    assert len(fm06_lines) == 1 and fm06_lines[0]["slide_number"] == 1
+
+    # > 75 basic shapes (individually below line/path limits) triggers 1 FM-06
+    shapes_only = write(tmp_path / "slide_02.svg", svg(
+        "".join(f'<rect x="{10 + i * 20}" y="100" width="10" height="10" fill="#94A3B8"/>' for i in range(26))
+        + "".join(f'<circle cx="{10 + i * 20}" cy="200" r="4" fill="#94A3B8"/>' for i in range(25))
+        + "".join(f'<polygon points="{10 + i * 20},300 {15 + i * 20},310 {5 + i * 20},310" fill="#94A3B8"/>'
+                  for i in range(25))
+    ))
+    fm06_shapes = [w for w in validate.collect_svg_static_warnings(shapes_only) if w["code"] == "FM-06"]
+    assert len(fm06_shapes) == 1 and fm06_shapes[0]["slide_number"] == 2
+
+    # Combined overload (> 40 lines AND > 60 paths AND > 75 basic shapes) emits AT MOST 1 vector FM-06
+    combined = write(tmp_path / "slide_03.svg", svg(
+        "".join(f'<line x1="100" y1="{10 + i * 10}" x2="500" y2="{10 + i * 10}" stroke="#CBD5E1"/>'
+                for i in range(45))
+        + "".join(f'<path d="M {1000 + i} 100 L {1005 + i} 105" stroke="#94A3B8" fill="none"/>'
+                  for i in range(65))
+    ))
+    fm06_combined = [w for w in validate.collect_svg_static_warnings(combined) if w["code"] == "FM-06"]
+    assert len(fm06_combined) == 1 and fm06_combined[0]["slide_number"] == 3
+
+    # Safe chart below all thresholds emits 0 FM-06
+    safe_chart = write(tmp_path / "slide_04.svg", svg(
+        '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
+        + "".join(f'<line x1="100" y1="{100 + i * 30}" x2="1000" y2="{100 + i * 30}" stroke="#E2E8F0"/>'
+                  for i in range(15))
+        + "".join(f'<rect x="{120 + i * 50}" y="400" width="30" height="100" fill="#2563EB"/>'
+                  for i in range(15))
+        + "".join(f'<circle cx="{135 + i * 50}" cy="380" r="5" fill="#0F172A"/>' for i in range(15))
+        + "".join(f'<path d="M {120 + i * 50} 380 L {140 + i * 50} 360" stroke="#0F172A" fill="none"/>'
+                  for i in range(10))
+    ))
+    assert [w for w in validate.collect_svg_static_warnings(safe_chart) if w["code"] == "FM-06"] == []
+
+
+def test_outline_warnings_six_plus_slides_single_source_and_zero_media(tmp_path, capsys, outline):
+    def make_outline(count, visual_strategy=None):
+        data = json.loads(json.dumps(outline))
+        data["target_slide_count"] = count
+        data["slides"] = [
+            dict(slide_number=i, page_type="cover" if i == 1 else "content", section="A",
+                 action_title=f"Slide {i} title", density="low", key_points=["Point"],
+                 source_refs=[] if i == 1 else ["S01"])
+            for i in range(1, count + 1)
+        ]
+        if visual_strategy is not None:
+            data["visual_strategy"] = visual_strategy
+        return data
+
+    deck_dir = tmp_path / "six_slide_deck"
+    sources = deck_dir / "01_sources"
+    raw_dir = deck_dir / "00_raw"
+    sources.mkdir(parents=True)
+    raw_dir.mkdir(parents=True)
+    write(sources / "manifest.json", {"sources": [{"id": "S01"}]})
+    write(raw_dir / "brief.md", "# Single raw source")
+
+    # >= 6 slides with 00_raw present and 1 source -> BOTH SINGLE_SOURCE_WARNING and ZERO_MEDIA_WARNING
+    outline_path = write(deck_dir / "02_outline.json", make_outline(6))
+    assert validate.validate_outline(outline_path) == []
+    codes = [w["code"] for w in validate.collect_outline_warnings(outline_path)]
+    assert codes == ["SINGLE_SOURCE_WARNING", "ZERO_MEDIA_WARNING"]
+
+    # CLI --json stays non-blocking (exit 0, ok=True) with both warnings
+    assert validate.main(["outline", str(outline_path), "--json"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["ok"] is True and payload["errors"] == []
+    assert [w["code"] for w in payload["warnings"]] == ["SINGLE_SOURCE_WARNING", "ZERO_MEDIA_WARNING"]
+    zero_warn = [w for w in payload["warnings"] if w["code"] == "ZERO_MEDIA_WARNING"][0]
+    assert zero_warn["path"] == "$.visual_strategy" and zero_warn["file"] == str(outline_path)
+
+    # Explicit 0/0 visual_strategy also triggers ZERO_MEDIA_WARNING
+    write(outline_path, make_outline(6, dict(web_photo_count=0, ai_generate_count=0, vector_diagram_count=4)))
+    assert "ZERO_MEDIA_WARNING" in [w["code"] for w in validate.collect_outline_warnings(outline_path)]
+
+    # Adding web_photo_count > 0 or ai_generate_count > 0 clears ZERO_MEDIA_WARNING
+    write(outline_path, make_outline(6, dict(web_photo_count=2, ai_generate_count=0)))
+    assert [w["code"] for w in validate.collect_outline_warnings(outline_path)] == ["SINGLE_SOURCE_WARNING"]
+    write(outline_path, make_outline(6, dict(web_photo_count=0, ai_generate_count=1)))
+    assert [w["code"] for w in validate.collect_outline_warnings(outline_path)] == ["SINGLE_SOURCE_WARNING"]
+
+    # Adding a 2nd source clears SINGLE_SOURCE_WARNING
+    write(sources / "manifest.json", {"sources": [{"id": "S01"}, {"id": "S02"}]})
+    assert validate.collect_outline_warnings(outline_path) == []
+
+    # ZERO_MEDIA_WARNING still fires even when 01_sources/manifest.json is absent
+    (sources / "manifest.json").unlink()
+    write(outline_path, make_outline(6))
+    assert [w["code"] for w in validate.collect_outline_warnings(outline_path)] == ["ZERO_MEDIA_WARNING"]
+
+    # < 6 slides (5 slides) with 00_raw present and no visual_strategy -> 0 warnings
+    write(sources / "manifest.json", {"sources": [{"id": "S01"}]})
+    write(outline_path, make_outline(5))
+    assert validate.collect_outline_warnings(outline_path) == []

@@ -477,6 +477,45 @@ def _canvas_size(root):
     return (w, h) if (x, y) == (0.0, 0.0) and w > 0 and h > 0 else None
 
 
+def _child_font_size(child, parent_size):
+    raw = _prop(child, "font-size")
+    if raw is not None:
+        parsed = _length(raw)
+        if parsed and parsed > 0:
+            return parsed
+    return parent_size
+
+
+def _single_line_width(node, parent_size, *, lower_bound):
+    raw_parts = []
+    if node.text:
+        raw_parts.append((node.text, parent_size))
+    for child in node:
+        c_size = _child_font_size(child, parent_size) if _local(child) == "tspan" else parent_size
+        c_text = "".join(child.itertext())
+        if c_text:
+            raw_parts.append((c_text, c_size))
+        if child.tail:
+            raw_parts.append((child.tail, parent_size))
+    normalized = []
+    prev_space = True
+    for text, seg_size in raw_parts:
+        collapsed = re.sub(r"\s+", " ", text)
+        if prev_space and collapsed.startswith(" "):
+            collapsed = collapsed[1:]
+        if not collapsed:
+            continue
+        prev_space = collapsed.endswith(" ")
+        normalized.append([collapsed, seg_size])
+    while normalized and normalized[-1][0].endswith(" "):
+        normalized[-1][0] = normalized[-1][0].rstrip(" ")
+        if not normalized[-1][0]:
+            normalized.pop()
+    if not normalized:
+        return None
+    return sum(_text_width(text, seg_size, lower_bound=lower_bound) for text, seg_size in normalized)
+
+
 def _text_info(item, *, lower_bound):
     """Resolve a text item to dict(lines=[(left, right)], y, size, anchor, content) or None."""
     node = item["node"]
@@ -503,30 +542,38 @@ def _text_info(item, *, lower_bound):
     anchor = (item.get("anchor") or "start").strip().lower()
     if anchor not in {"start", "middle", "end"}:
         return None
-    segments = []
+    lines = []
     if multiline:
+        segments = []
         if node.text and node.text.strip():
-            segments.append((x, node.text))
+            segments.append((x, node.text, size))
         for c in tspans:
             cx = _first_number(c.get("x")) if c.get("x") is not None else x
             if cx is None:
                 return None
-            segments.append((cx, "".join(c.itertext())))
+            segments.append((cx, "".join(c.itertext()), _child_font_size(c, size)))
+        for sx, content, seg_size in segments:
+            content = re.sub(r"\s+", " ", content).strip()
+            if not content:
+                continue
+            width = _text_width(content, seg_size, lower_bound=lower_bound)
+            sx += item["tx"]
+            if anchor == "start":
+                lines.append((sx, sx + width))
+            elif anchor == "middle":
+                lines.append((sx - width / 2, sx + width / 2))
+            else:
+                lines.append((sx - width, sx))
     else:
-        segments.append((x, "".join(node.itertext())))
-    lines = []
-    for sx, content in segments:
-        content = re.sub(r"\s+", " ", content).strip()
-        if not content:
-            continue
-        width = _text_width(content, size, lower_bound=lower_bound)
-        sx += item["tx"]
-        if anchor == "start":
-            lines.append((sx, sx + width))
-        elif anchor == "middle":
-            lines.append((sx - width / 2, sx + width / 2))
-        else:
-            lines.append((sx - width, sx))
+        width = _single_line_width(node, size, lower_bound=lower_bound)
+        if width is not None:
+            sx = x + item["tx"]
+            if anchor == "start":
+                lines.append((sx, sx + width))
+            elif anchor == "middle":
+                lines.append((sx - width / 2, sx + width / 2))
+            else:
+                lines.append((sx - width, sx))
     if not lines:
         return None
     return dict(lines=lines, x=x + item["tx"], y=y + item["ty"], size=size, anchor=anchor,
@@ -751,7 +798,58 @@ def _warning(path, page, item_node, tree, code, message):
             "path": "/svg" if not rel or rel == "." else "/svg/" + rel}
 
 
-def _static_warnings_for_file(file_path):
+FM05_MIN_CHARS = 40
+FM05_EXEMPT_BLOCK_KINDS = {"quote", "svg_chart", "svg_diagram"}
+_BASIC_SHAPES = {"line", "rect", "path", "circle", "polygon"}
+
+
+def _load_spec_dict(spec):
+    if isinstance(spec, dict):
+        return spec
+    if isinstance(spec, (str, Path)):
+        try:
+            loaded = json.loads(Path(spec).read_text(encoding="utf-8-sig"))
+            return loaded if isinstance(loaded, dict) else None
+        except (OSError, ValueError, RecursionError):
+            return None
+    return None
+
+
+def _match_slide_spec(spec_data, file_path, page):
+    if not isinstance(spec_data, dict):
+        return None
+    slides = spec_data.get("slides")
+    if not isinstance(slides, list):
+        return None
+    for entry in slides:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("output_svg") == file_path.name:
+            return entry
+        num = entry.get("slide_number")
+        if page is not None and not isinstance(num, bool) and num == page:
+            return entry
+    return None
+
+
+def _is_fm05_content_slide(slide_spec):
+    if not isinstance(slide_spec, dict):
+        return False
+    if not any(k in slide_spec for k in ("layout_pattern", "page_type", "blocks")):
+        return False
+    layout = str(slide_spec.get("layout_pattern") or "").strip().lower()
+    page_type = str(slide_spec.get("page_type") or "").strip().lower()
+    if layout in STRUCTURAL or page_type in STRUCTURAL:
+        return False
+    blocks = slide_spec.get("blocks")
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, dict) and str(block.get("kind") or "").strip().lower() in FM05_EXEMPT_BLOCK_KINDS:
+                return False
+    return True
+
+
+def _static_warnings_for_file(file_path, *, slide_spec=None):
     match = re.fullmatch(r"slide_(\d+)", file_path.stem, re.I)
     page = int(match[1]) if match else None
     try:
@@ -822,15 +920,38 @@ def _static_warnings_for_file(file_path):
                 file_path, page, item["node"], tree, "FM-01",
                 f"Possible card overflow: text {info['content'][:40]!r} extends ~{over:.0f}px "
                 "past its enclosing card"))
+    # FM-05: underfilled content slide (when spec identifies a non-exempt content slide).
+    if _is_fm05_content_slide(slide_spec):
+        visible_chars = sum(
+            len(re.sub(r"\s+", "", "".join(it["node"].itertext())))
+            for _, it in texts
+            if it["opacity"] is None or it["opacity"] > 0
+        )
+        image_count = sum(1 for it in items if it["tag"] == "image")
+        if visible_chars < FM05_MIN_CHARS and image_count == 0:
+            warnings.append(_warning(
+                file_path, page, root, tree, "FM-05",
+                f"Underfilled content slide: only {visible_chars} visible text characters "
+                f"(< {FM05_MIN_CHARS}) and no <image>; enrich content or add a visual"))
     # FM-06: density / vector overload.
     text_count = len(texts)
+    line_count = sum(1 for it in items if it["tag"] == "line")
     path_count = sum(1 for it in items if it["tag"] == "path")
+    basic_shape_count = sum(1 for it in items if it["tag"] in _BASIC_SHAPES)
     if text_count > 28:
         warnings.append(_warning(file_path, page, root, tree, "FM-06",
                                  f"Dense slide: {text_count} <text> nodes (> 28); consider splitting"))
+    vector_reasons = []
+    if line_count > 40:
+        vector_reasons.append(f"{line_count} <line> elements (> 40)")
     if path_count > 60:
-        warnings.append(_warning(file_path, page, root, tree, "FM-06",
-                                 f"Vector overload: {path_count} <path> elements (> 60); prefer a real chart"))
+        vector_reasons.append(f"{path_count} <path> elements (> 60)")
+    if basic_shape_count > 75:
+        vector_reasons.append(f"{basic_shape_count} basic shapes (> 75)")
+    if vector_reasons:
+        warnings.append(_warning(
+            file_path, page, root, tree, "FM-06",
+            f"Vector overload: {', '.join(vector_reasons)}; prefer a real chart or background asset"))
     return warnings
 
 
@@ -894,10 +1015,11 @@ def _template_grounding_warnings(files, spec, svg_dir, templates_root):
 
 
 def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templates") -> list[dict]:
-    """Non-blocking FM-01/FM-02/FM-06 heuristics for one SVG or a directory of SVGs.
+    """Non-blocking FM-01/FM-02/FM-05/FM-06 heuristics for one SVG or a directory of SVGs.
 
-    With ``spec`` (03_spec.json path or loaded dict) also reports
-    UNUSED_TEMPLATE_REF_WARNING when declared template element_refs were never reused.
+    With ``spec`` (03_spec.json path or loaded dict) also reports FM-05 underfill on
+    non-exempt content slides and UNUSED_TEMPLATE_REF_WARNING when declared template
+    element_refs were never reused.
     """
     path = Path(path)
     if path.is_dir():
@@ -906,9 +1028,13 @@ def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templ
         files = [path]
     else:
         raise FileNotFoundError(f"Expected an SVG file or directory at {path}")
+    spec_data = _load_spec_dict(spec)
     warnings = []
     for file_path in files:
-        warnings.extend(_static_warnings_for_file(file_path))
+        match = re.fullmatch(r"slide_(\d+)", file_path.stem, re.I)
+        page = int(match[1]) if match else None
+        slide_spec = _match_slide_spec(spec_data, file_path, page)
+        warnings.extend(_static_warnings_for_file(file_path, slide_spec=slide_spec))
     if spec is not None:
         svg_dir = path if path.is_dir() else path.parent
         warnings.extend(_template_grounding_warnings(files, spec, svg_dir, templates_root))
@@ -918,21 +1044,72 @@ def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templ
 def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
     """Non-blocking Stage 1 advice; never affects validate_outline()."""
     path = Path(path)
+    warnings = []
+    outline_data = None
+    try:
+        loaded = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(loaded, dict):
+            outline_data = loaded
+    except (OSError, ValueError, RecursionError):
+        outline_data = None
+
+    slide_count = 0
+    if outline_data is not None:
+        raw_count = outline_data.get("target_slide_count")
+        if isinstance(raw_count, int) and not isinstance(raw_count, bool):
+            slide_count = raw_count
+        else:
+            slides = outline_data.get("slides")
+            if isinstance(slides, list):
+                slide_count = len(slides)
+
     directory = Path(sources_dir) if sources_dir else path.parent / "01_sources"
     manifest = directory / "manifest.json"
     raw = path.parent / "00_raw"
     try:
-        data = json.loads(manifest.read_text(encoding="utf-8-sig"))
+        manifest_data = json.loads(manifest.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError, RecursionError):
-        return []
-    sources = data.get("sources") if isinstance(data, dict) else None
-    if not isinstance(sources, list) or len(sources) != 1:
-        return []
-    if raw.is_dir() and any(p.name != ".gitkeep" for p in raw.iterdir()):
-        return []
-    return [{"file": str(path), "path": "$", "code": "SINGLE_SOURCE_WARNING",
-             "message": "Only one source in 01_sources and no 00_raw drop-in inputs; "
-                        "cross-verify key facts against multiple independent sources"}]
+        manifest_data = None
+    sources = manifest_data.get("sources") if isinstance(manifest_data, dict) else None
+    if isinstance(sources, list) and len(sources) == 1:
+        has_raw = raw.is_dir() and any(p.name != ".gitkeep" for p in raw.iterdir())
+        if slide_count >= 6 or not has_raw:
+            warnings.append({
+                "file": str(path),
+                "path": "$",
+                "code": "SINGLE_SOURCE_WARNING",
+                "message": (
+                    "Only one source in 01_sources for a >=6-slide deck; "
+                    "supplement at least one independent external verification source (S02)"
+                    if (slide_count >= 6 and has_raw)
+                    else "Only one source in 01_sources and no 00_raw drop-in inputs; "
+                         "cross-verify key facts against multiple independent sources"
+                ),
+            })
+
+    if outline_data is not None and slide_count >= 6:
+        vs = outline_data.get("visual_strategy")
+        if not isinstance(vs, dict):
+            zero_media = True
+        else:
+            web_count = vs.get("web_photo_count", 0)
+            ai_count = vs.get("ai_generate_count", 0)
+            web_num = web_count if isinstance(web_count, int) and not isinstance(web_count, bool) else 0
+            ai_num = ai_count if isinstance(ai_count, int) and not isinstance(ai_count, bool) else 0
+            zero_media = (web_num == 0 and ai_num == 0)
+        if zero_media:
+            warnings.append({
+                "file": str(path),
+                "path": "$.visual_strategy",
+                "code": "ZERO_MEDIA_WARNING",
+                "message": (
+                    f"Deck has {slide_count} slides (>= 6) with 0 web_photo_count and 0 ai_generate_count "
+                    "in visual_strategy; plan 2-3 real/AI media slides unless the user explicitly requested "
+                    "a vector-only deck at Gate 1"
+                ),
+            })
+
+    return warnings
 
 
 def collect_spec_warnings(path) -> list[dict]:
