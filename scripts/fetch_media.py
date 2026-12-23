@@ -320,6 +320,12 @@ def _apply_to_spec(spec: dict[str, Any], items: list[dict[str, Any]], mode: str 
             }
             slide["image_slot"] = slot
             changed = True
+        previous_path = slot.get("resolved_asset_path")
+        if (item["source_type"] == "local" and previous_path != item["relative_path"]
+                and (previous_path or slot.get("acquisition_mode") == "web_photo")):
+            # Attribution and watermark review belong to the replaced image.
+            for key in ("source_url", "credit", "watermark_checked"):
+                slot.pop(key, None)
         updates: dict[str, Any] = {
             "resolved_asset_path": item["relative_path"],
             "acquisition_mode": mode or ("local_asset" if item["source_type"] == "local" else "web_photo"),

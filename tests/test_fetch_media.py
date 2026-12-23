@@ -467,6 +467,37 @@ def test_cli_local_json_update_spec(tmp_path):
     assert checked.returncode == 0, checked.stdout + checked.stderr
 
 
+@pytest.mark.parametrize("credit", [None, "New illustrator"])
+def test_local_replacement_drops_previous_web_provenance(tmp_path, credit):
+    deck = make_deck(tmp_path, {1: web_slot(
+        credit="Old photographer", watermark_checked=True,
+        resolved_asset_path="04_slides/assets/media_123456789abc.jpg",
+    )})
+    source = tmp_path / "replacement.png"
+    source.write_bytes(image_bytes("PNG"))
+    fetch_media.fetch_media(deck, slide=1, local=source, credit=credit, update_spec=True)
+    slot = read_spec(deck)["slides"][0]["image_slot"]
+    assert slot["acquisition_mode"] == "local_asset"
+    assert "source_url" not in slot and "watermark_checked" not in slot
+    assert slot.get("credit") == credit
+    assert slot["prompt"] == "real photo"
+    assert validate.validate_spec(deck / "03_spec.json") == []
+
+
+def test_reimport_same_local_asset_preserves_provenance(tmp_path):
+    source = tmp_path / "same.png"
+    source.write_bytes(image_bytes("PNG"))
+    digest = hashlib.sha256(source.read_bytes()).hexdigest()[:12]
+    original = web_slot(
+        acquisition_mode="local_asset", credit="Original credit", watermark_checked=True,
+        resolved_asset_path=f"04_slides/assets/media_{digest}.png",
+    )
+    deck = make_deck(tmp_path, {1: original})
+    report = fetch_media.fetch_media(deck, slide=1, local=source, update_spec=True)
+    assert report["spec_updated"] is False
+    assert read_spec(deck)["slides"][0]["image_slot"] == original
+
+
 @pytest.mark.parametrize("mode", ["local_asset", "web_photo", "ai_generate"])
 def test_cli_override_local_acquisition_mode(tmp_path, mode):
     deck = make_deck(tmp_path)
