@@ -425,13 +425,13 @@ def test_human_readable_output_in_dry_run_and_apply(tmp_path: Path) -> None:
 
 def test_real_repo_dry_run_exits_zero_and_deletes_nothing() -> None:
     monitored = [
-        REPO_ROOT / "decks" / "e2e-acceptance-demo" / "06_output" / "deck.pptx",
-        REPO_ROOT / "decks" / "e2e-acceptance-demo" / "06_output" / "pilot.pptx",
-        REPO_ROOT / "decks" / "e2e-acceptance-demo" / "06_output" / "deck_svg_backup.pptx",
-        REPO_ROOT / "decks" / "e2e-acceptance-demo" / "06_output" / "pilot_svg_backup.pptx",
+        REPO_ROOT / "decks" / ".gitkeep",
         REPO_ROOT / "templates" / "_inbox" / ".gitkeep",
+        REPO_ROOT / "contracts" / "spec.schema.json",
+        REPO_ROOT / "scripts" / "clean.py",
     ]
     existing_before = [p for p in monitored if p.exists()]
+    assert existing_before, "Expected permanent tracked repo files to exist"
 
     proc = _run_clean("--json")
     assert proc.returncode == 0, proc.stderr
@@ -472,8 +472,9 @@ def test_template_inbox_and_gitignore_rules() -> None:
 
     assert _is_ignored("templates/_inbox/company-template.pptx") is True
     assert _is_ignored("templates/_inbox/.gitkeep") is False
+    assert _is_ignored("decks/.gitkeep") is False
     assert _is_ignored("decks/demo-slug/00_raw/source-report.pdf") is True
-    assert _is_ignored("decks/demo-slug/00_raw/.gitkeep") is False
+    assert _is_ignored("decks/demo-slug/06_output/deck.pptx") is True
 
 
 def test_missing_root_exits_nonzero(tmp_path: Path) -> None:

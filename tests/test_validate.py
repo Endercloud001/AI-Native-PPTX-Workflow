@@ -785,7 +785,7 @@ def test_svg_image_magic_bytes_and_webp_rejection(tmp_path, capsys):
         assert check(capsys, 1, "svg", bad_slide) == [("IMAGE", "/svg/image/@href", idx)], href
 
 
-def test_svg_canvas_bounds_fm01_blocking(tmp_path, capsys):
+def test_svg_canvas_bounds_fm01_blocking(tmp_path, capsys, spec):
     cases = [
         ('<text x="-25" y="100" font-size="20" fill="#111111">Left out</text>', "x="),
         ('<text x="1940" y="100" font-size="20" fill="#111111">Right out</text>', "x="),
@@ -800,7 +800,7 @@ def test_svg_canvas_bounds_fm01_blocking(tmp_path, capsys):
         issues = validate.validate_svg(path)
         assert any(i.code == "FM-01" and snippet in i.message for i in issues), (body, issues)
 
-    # Conservative no-false-positive cases: near margin, complex transform, and demo deck
+    # Conservative no-false-positive cases: near margin, complex transform, and multi-slide spec match
     safe_svg = svg(
         '<rect x="0" y="0" width="1920" height="1080" fill="#FFFFFF"/>'
         '<text x="1820" y="1040" font-size="16" fill="#111111">Page 01</text>'
@@ -810,9 +810,18 @@ def test_svg_canvas_bounds_fm01_blocking(tmp_path, capsys):
     safe_path = write(tmp_path / "slide_99.svg", safe_svg)
     assert check(capsys, 0, "svg", safe_path) == []
 
-    demo_slides = validate.ROOT / "decks" / "e2e-acceptance-demo" / "04_slides"
-    demo_spec = validate.ROOT / "decks" / "e2e-acceptance-demo" / "03_spec.json"
-    assert validate.validate_svg(demo_slides, spec=demo_spec) == []
+    clean_slides = tmp_path / "clean_deck" / "04_slides"
+    clean_slides.mkdir(parents=True)
+    write(
+        clean_slides / "slide_01.svg",
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" width="1280" height="720">'
+        '<rect x="0" y="0" width="1280" height="720" fill="#F8FAFC"/>'
+        '<text x="72" y="96" font-size="32" fill="#0F172A">Quarterly Review</text>'
+        '</svg>',
+    )
+    spec["canvas"] = {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"}
+    clean_spec = write(tmp_path / "clean_deck" / "03_spec.json", spec)
+    assert validate.validate_svg(clean_slides, spec=clean_spec) == []
 
 
 def test_svg_low_contrast_fm04_blocking(tmp_path, capsys):
@@ -903,11 +912,18 @@ def test_collect_svg_static_warnings(tmp_path):
     fm06 = [w for w in w3 if w["code"] == "FM-06"]
     assert len(fm06) == 2 and all(w["slide_number"] == 3 for w in fm06)
 
-    # Demo deck: 0 FM-01 and 0 FM-02 warnings
-    demo_warnings = validate.collect_svg_static_warnings(
-        validate.ROOT / "decks" / "e2e-acceptance-demo" / "04_slides"
+    # Clean well-framed slide: 0 FM-01 and 0 FM-02 warnings
+    clean_slide = write(
+        tmp_path / "slide_04.svg",
+        svg(
+            '<rect x="0" y="0" width="1920" height="1080" fill="#F8FAFC"/>'
+            '<rect x="80" y="180" width="800" height="260" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>'
+            '<text x="112" y="250" font-size="28" fill="#0F172A">Clean card heading</text>'
+            '<text x="112" y="310" font-size="20" fill="#334155">Readable body copy fitting comfortably inside its card.</text>'
+        ),
     )
-    assert not any(w["code"] in {"FM-01", "FM-02"} for w in demo_warnings)
+    clean_warnings = validate.collect_svg_static_warnings(clean_slide)
+    assert not any(w["code"] in {"FM-01", "FM-02"} for w in clean_warnings)
 
 
 def test_outline_single_source_warning(tmp_path, capsys, outline):
