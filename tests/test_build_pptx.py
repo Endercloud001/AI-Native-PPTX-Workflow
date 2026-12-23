@@ -884,9 +884,9 @@ def test_animated_deck_optional_com_render_qa(tmp_path: Path) -> None:
         pytest.skip(f"Host renderer unavailable: {exc}")
 
     assert qa_report["slide_count"] == 3
-    assert Path(qa_report["contact_sheet_path"]).is_file()
+    assert (deck / "05_qa" / qa_report["contact_sheet_path"]).is_file()
     assert len(qa_report["pages"]) == 3
-    assert all(Path(page["png_path"]).is_file() for page in qa_report["pages"])
+    assert all((deck / "05_qa" / page["png_path"]).is_file() for page in qa_report["pages"])
 
 
 # --- V3-1: background texture vs full-page raster; differentiated native motion ---

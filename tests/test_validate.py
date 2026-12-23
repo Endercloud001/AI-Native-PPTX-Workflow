@@ -407,6 +407,8 @@ def qa_deck(tmp_path):
     qa_dir = deck_dir / "05_qa"
     pages_dir = qa_dir / "pages"
     pages_dir.mkdir(parents=True)
+    (deck_dir / "06_output").mkdir()
+    write(deck_dir / "06_output" / "deck.pptx", "pptx")
     png1 = write(pages_dir / "slide_01.png", "png1")
     png2 = write(pages_dir / "slide_02.png", "png2")
     sheet = write(qa_dir / "contact_sheet.png", "sheet")
@@ -447,6 +449,70 @@ def test_qa_valid_paths_and_statuses(capsys, qa_deck):
     report["reviewed_at"] = "2026-12-21T12:10:00+00:00"
     write(report_path, report)
     check(capsys, 0, "qa", deck_dir)
+
+
+@pytest.mark.parametrize("absolute", [True, False])
+def test_qa_rejects_existing_sibling_assets(tmp_path, capsys, qa_deck, absolute):
+    deck_dir, _, report_path, report = qa_deck
+    old = tmp_path / "demo-deck-old"
+    old.mkdir()
+
+    def sibling(name):
+        path = write(old / name, "old copy")
+        return str(path) if absolute else f"../../{old.name}/{name}"
+
+    report["pptx_path"] = sibling("deck.pptx")
+    report["contact_sheet_path"] = sibling("contact_sheet.png")
+    report["pages"][0]["png_path"] = sibling("slide_01.png")
+    write(report_path, report)
+    assert check(capsys, 1, "qa", deck_dir, "--allow-pending") == [
+        ("MISSING_FILE", "$.pptx_path", None),
+        ("MISSING_FILE", "$.contact_sheet_path", None),
+        ("MISSING_FILE", "$.pages[0].png_path", 1),
+    ]
+
+
+def test_qa_never_falls_back_to_cwd(tmp_path, monkeypatch, capsys, qa_deck):
+    _, _, report_path, report = qa_deck
+    monkeypatch.chdir(tmp_path)
+    write(tmp_path / "old.png", "old copy")
+    report["pages"][0]["png_path"] = "old.png"
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [("MISSING_FILE", "$.pages[0].png_path", 1)]
+
+
+def test_qa_custom_report_root_is_its_own_directory(capsys, qa_deck):
+    deck, qa_dir, _, report = qa_deck
+    custom = deck / "custom"
+    qa_dir.rename(custom)
+    report["pptx_path"] = "../06_output/deck.pptx"
+    report["contact_sheet_path"] = "contact_sheet.png"
+    for n, page in enumerate(report["pages"], 1):
+        page["png_path"] = f"pages/slide_{n:02d}.png"
+    write(custom / "qa_report.json", report)
+    assert check(capsys, 1, "qa", custom) == [("MISSING_FILE", "$.pptx_path", None)]
+
+
+def test_qa_rejects_symlink_to_sibling_asset(tmp_path, capsys, qa_deck):
+    _, qa_dir, report_path, report = qa_deck
+    old = write(tmp_path / "old.png", "old copy")
+    try:
+        (qa_dir / "link.png").symlink_to(old)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    report["pages"][0]["png_path"] = "link.png"
+    write(report_path, report)
+    assert check(capsys, 1, "qa", report_path) == [("MISSING_FILE", "$.pages[0].png_path", 1)]
+
+
+def test_qa_rejects_symlink_to_external_report(tmp_path, capsys, qa_deck):
+    deck, _, report_path, _ = qa_deck
+    old = report_path.rename(tmp_path / "old_report.json")
+    try:
+        report_path.symlink_to(old)
+    except OSError as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    assert check(capsys, 1, "qa", deck) == [("MISSING_FILE", "$", None)]
 
 
 def test_qa_final_gate_blocks_non_passed_unless_allow_pending(capsys, qa_deck):

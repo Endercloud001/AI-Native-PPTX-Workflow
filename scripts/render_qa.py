@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import filecmp
 import gc
+import hashlib
 import json
 import math
 import multiprocessing
+import os
 import re
 import shutil
 import subprocess
@@ -248,6 +251,27 @@ def _collect_static_warnings(source, directory):
         slides, spec=spec_path if spec_path.is_file() else None)
 
 
+def _report_pptx_path(deck, out, rendered_copy):
+    """Keep custom exports self-contained when the original is outside the QA root."""
+    allowed_root = out.parent if out.name == "05_qa" else out
+    if deck.resolve().is_relative_to(allowed_root):
+        return Path(os.path.relpath(deck, out)).as_posix()
+
+    digest = hashlib.sha256()
+    with rendered_copy.open("rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            digest.update(chunk)
+    snapshot = out / f"qa_input_{digest.hexdigest()[:16]}.pptx"
+    try:
+        with snapshot.open("xb") as target, rendered_copy.open("rb") as source:
+            shutil.copyfileobj(source, target)
+    except FileExistsError:
+        if (snapshot.is_symlink() or not snapshot.is_file()
+                or not filecmp.cmp(snapshot, rendered_copy, shallow=False)):
+            raise
+    return snapshot.name
+
+
 def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080, timeout=120):
     """Publish only after all pages have passed count, geometry and color checks."""
     source = Path(source).expanduser().resolve()
@@ -297,16 +321,16 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
                     raise RuntimeError(f"{path.name}: unexpected format or size {image.size}")
                 if not any(lo != hi for lo, hi in image.convert("RGB").getextrema()):
                     raise RuntimeError(f"{path.name}: blank slide")
-            records.append(dict(slide_number=n, png_path=str(out / "pages" / path.name),
+            records.append(dict(slide_number=n, png_path=f"pages/{path.name}",
                                 width=width, height=height, non_blank=True, issues=[]))
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine])
         report = dict(
-            schema_version="1.0", pptx_path=str(deck), renderer=ENGINES[engine],
+            schema_version="1.0", pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
             fallback_warning=None if engine == "powerpoint" else
             f"Rendered by {ENGINES[engine]}. Recheck fonts and line breaks in PowerPoint.",
             rendered_at=datetime.now(timezone.utc).isoformat(), slide_count=count, pages=records,
-            contact_sheet_path=str(out / sheet.name), p0_count=0, p1_count=0,
+            contact_sheet_path=sheet.name, p0_count=0, p1_count=0,
             status="pending_visual_review", checklist_ref="references/failure-modes-checklist.md",
             static_warnings=_collect_static_warnings(source, directory),
         )

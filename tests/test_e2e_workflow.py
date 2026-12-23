@@ -389,7 +389,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     assert qa_report["slide_count"] == 3
     assert len(qa_report["pages"]) == 3
     assert all(p["non_blank"] is True and p["width"] == 1920 and p["height"] == 1080 for p in qa_report["pages"])
-    contact_sheet = Path(qa_report["contact_sheet_path"])
+    contact_sheet = deck_dir / "05_qa" / qa_report["contact_sheet_path"]
     assert contact_sheet.is_file()
     with Image.open(contact_sheet) as img:
         assert img.width > 0 and img.height > 0

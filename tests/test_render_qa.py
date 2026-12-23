@@ -1,5 +1,6 @@
 """Stage 5 CLI contracts and live desktop integration."""
 import json
+import shutil
 import subprocess
 import sys
 from datetime import datetime
@@ -10,6 +11,7 @@ from PIL import Image, ImageDraw
 from pptx import Presentation
 
 from scripts import render_qa as qa
+from scripts import validate
 from scripts.ppt_master_runtime import convert_svgs_to_native_pptx
 
 
@@ -51,7 +53,7 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
     report = json.loads((out / "qa_report.json").read_text("utf-8"))
     assert report == json.loads(result.stdout)
     assert report["schema_version"] == "1.0"
-    assert report["pptx_path"] == str(deck)
+    assert report["pptx_path"] == "../06_output/deck.pptx"
     assert report["renderer"] in qa.ENGINES.values()
     assert bool(report["fallback_warning"]) == (report["renderer"] != "powerpoint_com")
     assert datetime.fromisoformat(report["rendered_at"]).tzinfo
@@ -62,15 +64,15 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
     assert len(list((out / "pages").glob("*.png"))) == 2
     for n, record in enumerate(report["pages"], 1):
         path = out / "pages" / f"slide_{n:02d}.png"
-        assert record == dict(slide_number=n, png_path=str(path), width=1920,
+        assert record == dict(slide_number=n, png_path=f"pages/{path.name}", width=1920,
                               height=1080, non_blank=True, issues=[])
         with Image.open(path) as image:
             assert image.format == "PNG" and image.size == (1920, 1080)
             assert image.convert("RGB").getcolors(2) is None
             red, _, blue = image.convert("RGB").getpixel((960, 540))
             assert (blue > red) == (n == 1)
-    assert report["contact_sheet_path"] == str(out / "contact_sheet.png")
-    with Image.open(report["contact_sheet_path"]) as sheet:
+    assert report["contact_sheet_path"] == "contact_sheet.png"
+    with Image.open(out / report["contact_sheet_path"]) as sheet:
         assert sheet.size == (1008, 366)
         sheet.verify()
 
@@ -80,6 +82,54 @@ def fake_export(source, pages, width, height, timeout):
         image = Image.new("RGB", (width, height), "white")
         ImageDraw.Draw(image).rectangle((0, 0, 30, 30), fill="black")
         image.save(pages / f"slide_{n:02d}.png")
+
+
+def test_reviewed_deck_survives_move(monkeypatch, deck, tmp_path):
+    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    original = tmp_path / "original"
+    original.mkdir()
+    shutil.move(deck.parent, original / "06_output")
+    report = qa.render_qa(original, renderer="libreoffice", width=320, height=180)
+    assert report["pptx_path"] == "../06_output/deck.pptx"
+    assert report["contact_sheet_path"] == "contact_sheet.png"
+    assert [p["png_path"] for p in report["pages"]] == ["pages/slide_01.png", "pages/slide_02.png"]
+    assert qa.main([str(original), "--record-review", "--status", "passed"]) == 0
+    moved = tmp_path / "迁移后 deck"
+    shutil.move(original, moved)
+    reviewed = json.loads((moved / "05_qa/qa_report.json").read_text("utf-8"))
+    for field in ("pptx_path", "contact_sheet_path", "pages"):
+        assert reviewed[field] == report[field]
+    result = subprocess.run([sys.executable, validate.__file__, "qa", str(moved), "--json"],
+                            capture_output=True, timeout=30)
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert json.loads(result.stdout)["ok"]
+
+
+def test_custom_out_keeps_external_pptx_in_scope(monkeypatch, deck, tmp_path):
+    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    out = tmp_path / "custom"
+    out.mkdir()
+    existing = out / deck.name
+    existing.write_bytes(b"unrelated")
+    report = qa.render_qa(deck, out_dir=out, renderer="libreoffice", width=320, height=180)
+    saved = out / report["pptx_path"]
+    assert saved.parent == out and not Path(report["pptx_path"]).is_absolute()
+    assert saved.read_bytes() == deck.read_bytes()
+    assert existing.read_bytes() == b"unrelated"
+    rerun = qa.render_qa(deck, out_dir=out, renderer="libreoffice", width=320, height=180)
+    assert rerun["pptx_path"] == report["pptx_path"]
+    deck.unlink()
+    assert validate.validate_qa(out, allow_pending=True) == []
+
+
+def test_custom_out_snapshot_does_not_overwrite_conflicting_file(deck, tmp_path):
+    out = tmp_path / "custom"
+    out.mkdir()
+    snapshot = out / qa._report_pptx_path(deck, out, deck)
+    snapshot.write_bytes(b"unrelated")
+    with pytest.raises(FileExistsError):
+        qa._report_pptx_path(deck, out, deck)
+    assert snapshot.read_bytes() == b"unrelated"
 
 
 @pytest.mark.parametrize("mode,available,expected", [
@@ -185,7 +235,7 @@ def test_libreoffice_pdf_to_numbered_png(monkeypatch, deck):
     report = qa.render_qa(deck, renderer="libreoffice", width=320, height=180)
     for n, record in enumerate(report["pages"], 1):
         path = deck.parent / "05_qa/pages" / f"slide_{n:02d}.png"
-        assert record["png_path"] == str(path)
+        assert record["png_path"] == f"pages/{path.name}"
         with Image.open(path) as image:
             assert image.getpixel((0, 0)) == (n, 0, 0)
 
@@ -612,8 +662,6 @@ def test_record_visual_review_deduplicates_issues_idempotently(tmp_path, capsys)
 
 
 def test_render_qa_populates_and_preserves_static_warnings(monkeypatch, tmp_path):
-    from scripts import validate
-
     deck_dir = tmp_path / "warn_deck"
     slides = deck_dir / "04_slides"
     slides.mkdir(parents=True)

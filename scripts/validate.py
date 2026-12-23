@@ -1354,10 +1354,13 @@ def validate_svg(path, *, spec=None, canvas=None, asset_root=None, allow_small_f
 
 
 def _qa_asset_exists(report_path, raw_path):
-    candidate = Path(raw_path)
-    if candidate.is_absolute():
-        return candidate.is_file()
-    return (report_path.parent / candidate).is_file() or candidate.is_file()
+    """Resolve only against the report, including legacy in-scope absolute paths."""
+    report = report_path.absolute()
+    directory = report.parent
+    standard = directory.name == "05_qa" and report.name == "qa_report.json"
+    allowed_root = (directory.parent if standard else directory).resolve()
+    candidate = _inside(allowed_root, directory / raw_path)
+    return candidate is not None and candidate.is_file()
 
 
 def validate_qa(path, *, allow_pending=False):
@@ -1375,6 +1378,8 @@ def validate_qa(path, *, allow_pending=False):
         report_path = path
     else:
         raise FileNotFoundError(f"Expected qa_report.json file or deck/05_qa directory at {path}")
+    if not _qa_asset_exists(report_path, report_path.name):
+        return [Issue(report_path, "$", "MISSING_FILE", "QA report missing or outside QA root")]
     errors = []
     data = _load(report_path, errors, "qa_report")
     if errors:
@@ -1387,16 +1392,17 @@ def validate_qa(path, *, allow_pending=False):
         if page["slide_number"] != i + 1:
             errors.append(Issue(report_path, f"$.pages[{i}].slide_number", "SEQUENCE",
                                 f"Expected {i + 1}, got {page['slide_number']}", i + 1))
-    if not _qa_asset_exists(report_path, data["contact_sheet_path"]):
-        errors.append(Issue(report_path, "$.contact_sheet_path", "MISSING_FILE",
-                            f"Contact sheet not found: {data['contact_sheet_path']}"))
+    for field in ("pptx_path", "contact_sheet_path"):
+        if not _qa_asset_exists(report_path, data[field]):
+            errors.append(Issue(report_path, f"$.{field}", "MISSING_FILE",
+                                f"File missing or outside QA root: {data[field]}"))
     actual_p0 = 0
     actual_p1 = 0
     has_blank = False
     for i, page in enumerate(pages):
         if not _qa_asset_exists(report_path, page["png_path"]):
             errors.append(Issue(report_path, f"$.pages[{i}].png_path", "MISSING_FILE",
-                                f"Page PNG not found: {page['png_path']}", i + 1))
+                                f"Page PNG missing or outside QA root: {page['png_path']}", i + 1))
         if page["non_blank"] is not True:
             has_blank = True
             errors.append(Issue(report_path, f"$.pages[{i}].non_blank", "BLANK_PAGE",
