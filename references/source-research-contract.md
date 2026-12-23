@@ -1,16 +1,23 @@
 # Stage 1 Source Research Contract (Harness-Agnostic)
 
-This reference defines how a Harness drops researched Markdown notes into `01_sources/` for
-**pure-topic inputs** (no local files, or not enough local evidence). It works the same for
-Codex, Antigravity, DeepSeek Harness (`dsh`), or any other agent. `scripts/ingest.py` never
-calls a search API, never needs an API key, and never depends on one search provider.
+Use sections 1 and 6 on every deck. For topic-only requests or gaps in evidence, also follow
+sections 2–5 to register web research. The Researcher gathers evidence and writes the anchor sheet.
+`scripts/ingest.py` assigns source IDs and has no search provider dependency.
 
 ## 1. Directory contract
 
 ```text
 decks/<project-slug>/01_sources/
 ├── manifest.json        # authoritative source index (written only by ingest.py)
-└── S01_<slug>.md        # one UTF-8 Markdown file per source, with YAML frontmatter
+├── S01_<slug>.md        # one UTF-8 Markdown file per source, with YAML frontmatter
+└── KEY_FACTS_ANCHOR.md  # Researcher's derived review sheet, outside the manifest
+```
+
+For local sources, pass the directory so PowerShell 5.1 never parses curly quotes in filenames.
+Keep research notes for registration outside `00_raw/` to avoid ingesting them twice.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
 ```
 
 Rules:
@@ -30,7 +37,7 @@ Rules:
 
 ### Step 1 — Research note (Harness-authored Markdown)
 
-Write a UTF-8 Markdown note (any working path; it is copied into `01_sources/` by the CLI):
+Write a UTF-8 Markdown note in the target deck's `.tmp/` directory. The CLI registers it in `01_sources/`.
 
 ```markdown
 # <Short descriptive title>
@@ -70,7 +77,7 @@ Equivalent forms:
 - In the default (ingest) mode, combine local files and one research note in a single run:
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\ingest.py docs\ deck_notes\ `
+.\.venv\Scripts\python.exe scripts\ingest.py "decks\<project-slug>\00_raw" `
   --research-note <path\to\note.md> --source-url https://example.com/report `
   --out decks\<project-slug>\01_sources
 ```
@@ -105,9 +112,8 @@ duplicate); an updated note for the same URL updates the existing `SNN` in place
 
 ## 3. Citation rules
 
-- In `02_outline.json` (`source_refs`), `03_spec.json`, speaker notes, and prose use the
-  bracket form `[S01]`, `[S02]`, ... matching the `id` in `manifest.json` exactly
-  (`^S[0-9]{2,}$`).
+- Use bare IDs in `02_outline.json`, e.g. `"source_refs": ["S01"]`. In prose and
+  speaker notes cite `[S01]`, `[S02]`, ... using the same manifest IDs.
 - Every cited ID must exist in `manifest.json`; every `manifest.json` research entry must
   carry its `source_url`. Never cite an unregistered source or invent an ID.
 - Prefer citing the specific location inside the source when available: PDF sources have
@@ -146,3 +152,37 @@ Constraints for the slot:
   write, and `manifest.json` is replaced atomically.
 - A malformed existing `manifest.json` is reported and left untouched; fix or remove it
   before re-running.
+
+## 6. Required `01_sources/KEY_FACTS_ANCHOR.md`
+
+After ingestion, write this UTF-8 sheet by hand for **every deck**, including local-only
+work. Never feed it to `ingest.py`, assign it an SNN or cite it in `source_refs`.
+Select **5–10** distinct, indispensable quantitative findings or literature claims.
+Retain units, denominator, period, population and uncertainty where applicable.
+For a literature claim, preserve the authors' scope and the exact finding. If evidence
+is thin, verify primary sources within the user's scope and report remaining gaps to
+the Coordinator. Never invent numbers or split one claim into filler rows to reach five.
+
+```markdown
+# Key facts — <deck title>
+
+## Must retain (5–10 rows)
+| ID | Exact value or finding | Unit, scope, period, qualifications | Source and locator | Intended section |
+| --- | --- | --- | --- | --- |
+| K01 | <value and metric> | <unit, denominator, population, dates> | [S01] p. <page>, table <n> | <section> |
+| K02 | <literature finding> | <study scope and limits> | [S02] section <heading> | <section> |
+
+## Metaphors and terminology
+| Term in the source | Actual subject and evidence | Search for or depict | Avoid |
+| --- | --- | --- | --- |
+| 养龙虾 | OpenClaw [S01] <section> | OpenClaw product UI or official screenshot | Real lobsters, aquariums, seafood |
+```
+
+Replace all examples, IDs and locators with verified entries. If there are no ambiguous
+terms, keep the second heading and say so. Confirm the subject in context before searching
+for imagery. Provide first-party screenshot URLs and attribution to the Art Director.
+
+At Stage 2 the Coordinator maps every K-ID to an outline slide with the matching source ID.
+At Stage 3 carry each claim and its value into the target slide's `blocks[].content` so
+the Critic can check planned coverage from the spec alone. Refresh the sheet and recheck
+that mapping whenever source facts change.

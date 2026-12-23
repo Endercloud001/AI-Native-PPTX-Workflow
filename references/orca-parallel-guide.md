@@ -1,111 +1,130 @@
-# Orca Parallel Worktrees, Antigravity `/swarm` & Cross-Harness Handoff Guide
+# One Harness, one Coordinator and four Subagent roles
 
-Load this reference when splitting Stage 4 slide authoring across multiple Orca worktrees, coordinating parallel chapter workers with Antigravity `/swarm`, or handing off between different Coding Harnesses (Codex, Antigravity, DeepSeek Harness).
+Run all five stages in one Harness by default. The Coordinator owns the active
+`decks/<slug>/` and dispatches bounded tasks to Researcher, Art Director, Independent
+Critic and Slide Author Subagents. Use only the target deck, the selected templates and
+the repository's workflow files. Never inspect sibling decks.
 
-## 1. Shared Paths (`orca.yaml`)
+## Ownership and handoffs
 
-The repository root `orca.yaml` shares three paths across Orca Git worktrees so parallel workers never reinstall dependencies or copy templates:
+| Role | Inputs | Exclusive writes and return value |
+| --- | --- | --- |
+| **Coordinator** (main session) | User brief, role outputs and approval replies | Sole user contact and sole writer of `02_outline.json` and `03_spec.json`, including approval flags. Alone runs `build_pptx.py` and `render_qa.py`, including `--record-review`. Owns `05_qa/` and `06_output/`. |
+| **Researcher** (Stage 1) | Brief, local `00_raw/`, approved source scope | Runs `ingest.py` and writes `01_sources/KEY_FACTS_ANCHOR.md`. Returns source IDs, 5–10 essential findings, terminology and evidence gaps. |
+| **Art Director** (Stage 3) | Approved outline, anchors, template, Coordinator's spec | Stages assets and authors only the 2–3 representative `pilot_slides` SVGs (one for a one-slide deck). Returns semantic colors, font stack, template fragments, media records and pilot validation results. |
+| **Independent Critic** (before Gate 2 and at Stage 5) | Only the four inputs in the review brief below | **Read-only**. Reports findings to the Coordinator by message. Never edits files or runs build, render or review write-back. |
+| **Slide Authors** (Stage 4) | Locked spec, approved pilots, assets, assigned page ranges | Each writes only its assigned `04_slides/slide_NN.svg` files. Returns changed files and validation output. |
 
-```yaml
-worktreeSharedPaths:
-  - .venv
-  - templates
-  - .cache
+### Stages 1–2 · Ground the outline
+
+For local inputs the Researcher passes the **directory** to avoid PowerShell splitting quoted filenames.
+Where in scope, verify primary literature and locate authentic product screenshots.
+Follow `references/source-research-contract.md` for URL registration and the anchor sheet.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
 ```
 
-## 2. Cross-Harness Handoff (Zero State Drift)
+The Coordinator maps each anchor to a slide, validates the outline and presents Gate 1.
+End the turn and wait for explicit human approval before setting `approved_by_user`.
+At both human gates, finish worker tasks before pausing. No polling or timers.
 
-Disk files inside `decks/<slug>/` are the single source of truth. Any Harness can pick up at any stage boundary:
+### Stage 3 · Build the pilot
 
-- **Cost-optimized split**:
-  1. Run **Stages 1–2** (`ingest.py` -> `02_outline.json` -> `validate.py outline` -> Gate 1 `approved_by_user: true`) in a text-focused Harness such as DeepSeek Harness.
-  2. Hand off `decks/<slug>/` to a multimodal Harness (Antigravity or Codex) for **Stages 3–5** (pilot visual lock, full SVG authoring, real-host `render_qa.py` visual inspection, and `validate.py qa`).
-- **Single-Harness end-to-end**:
-  - Run all 5 stages directly in any multimodal Harness (`skills/ppt-workflow/SKILL.md` is the canonical SSOT; Antigravity auto-discovers `.agents/skills/ppt-workflow/SKILL.md` and `AGENTS.md`).
+1. The Art Director proposes semantic color assignments (e.g. red always means risk),
+   Windows fonts and representative pages. The Coordinator records these in `theme.palette`,
+   `theme.fonts` and `pilot_slides`, includes the planned facts in `blocks[].content` and
+   validates the spec against the approved outline.
+2. For a template, search and extract actual fragments. Preserve `data-template-ref` and
+   return the prefixed markup along with its deck-local asset paths. For screenshots or
+   custom illustrations, the Art Director stages the media and returns the JSON report.
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\template_onboard.py search --template <name> --kind background --json
+   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element "templates\<name>\elements\el_<hash12>.svg" --prefix s03 --copy-assets-to "decks\<slug>\04_slides\assets" --asset-href-prefix assets --json
+   .\.venv\Scripts\python.exe scripts\fetch_media.py "decks\<slug>" --slide 3 --local "<image-path>" --credit "<credit>" --json
+   ```
+3. Serialize asset imports. Even without `--update-spec`, `fetch_media.py` writes the
+   media manifest. Only the Coordinator may use `--update-spec` with `fetch_media.py`
+   or `generate_assets.py`. The Coordinator applies staged paths, attribution and modes
+   (`local_asset` for local files by default), checks for stale credits and revalidates
+   the spec. Release the assets to authors as read-only.
+4. The Art Director authors pilot SVGs per `references/svg-authoring-guide.md` and checks
+   each with `validate.py svg`. The Coordinator builds and renders the pilot explicitly.
+   Passing the deck directory to the renderer selects the full `deck.pptx`.
+   ```powershell
+   .\.venv\Scripts\python.exe scripts\build_pptx.py "decks\<slug>" --pilot --json
+   .\.venv\Scripts\python.exe scripts\render_qa.py "decks\<slug>\06_output\pilot.pptx" --out-dir "decks\<slug>\05_qa" --renderer auto --json
+   ```
 
-### 2.1 Heterogeneous Multi-Model Division of Labor (Empirically Validated)
+### Pre-Gate Critic Pass · Before Gate 2 and again at Stage 5
 
-For production decks (`>= 8` slides), pairing models by strength maximizes visual quality while keeping token cost and latency low:
+Start a fresh, read-only context for **each pass**. Disable history inheritance.
+Share no draft discussion, author rationale, prior findings or chat transcript.
+Give the Critic this brief with only the following inputs.
 
-| Stage | Recommended Model Role | Responsibility & Guardrails |
-| :--- | :--- | :--- |
-| **Stages 1–3** (Research + Media + Spec + Pilot) | Primary high-multimodal / web-capable model (e.g., Gemini Carbon) | Web research grounding (`S02+`), real/AI media curation (`fetch_media.py` / `generate_assets.py`), `02_outline.json`, `03_spec.json`, and pilot SVGs. **Guardrail**: constrain every content slide to `<text> <= 26` to avoid poster-style over-density. |
-| **Stage 4** (`/swarm` Chapter Authoring) | Fast coding / SVG model (e.g., DeepSeek) | Parallel authoring of disjoint slide ranges in isolated worktrees/shares. **Coordinator Prep**: pre-extract verified template `<g>` snippets via `template_onboard.py extract-element --copy-assets-to decks\<slug>\04_slides\assets --asset-href-prefix assets` and paste/reference them directly in worker briefs so template reuse (`data-template-ref`) is actually grounded rather than paper-only. |
-| **Stage 5** (Independent Visual QA) | Read-only multimodal `@verifier` | Slide-by-slide PNG inspection against `references/failure-modes-checklist.md` (100% slide-by-slide when total slides `<= 12`), recording structured findings via `render_qa.py --record-review` and verifying `validate.py qa`. |
+> Read `01_sources/KEY_FACTS_ANCHOR.md`, `03_spec.json`,
+> `references/failure-modes-checklist.md` and the current rendered PNGs
+> (`05_qa/contact_sheet.png` and `05_qa/pages/slide_NN.png`). Apply all five red lines.
+> Return the reviewed pages, each check's result, anchor-to-page coverage and any
+> defects by slide, with visible evidence and a specific fix. Flag unreadable evidence.
+> Reply only to the Coordinator. Do not open other files or write anything.
 
-## 3. Parallel Chapter Authoring in Orca Worktrees
+- **Pilot** — PNG positions follow the sorted unique `pilot_slides`. For `[1, 7, 9]`,
+  `slide_02.png` represents slide 7. Check the pilot claims on screen and all remaining
+  anchors in the spec. The Coordinator completes one internal correction round before
+  Gate 2. If issues exist, return them to the owner, revalidate, rebuild and re-render,
+  then obtain a fresh review. A clean first pass requires no cosmetic changes.
+  Resolve red lines before showing the latest pilot PNGs to the user. End the turn,
+  wait for explicit approval, then set `pilot_approved_by_user`.
+- **Final** — Review the actual full-deck PNGs and require visible coverage of every
+  anchor. The Coordinator separately checks `static_warnings` and performs visual QA.
+  Only the Coordinator records valid FM issues and summarizes semantic findings via
+  `render_qa.py --record-review`. Use `--status needs_fix` while any red line remains.
+  Repeat inspection on new renders. After at most two automated repair rounds, report
+  unresolved issues instead of marking a defective deck passed. Delivery requires
+  `validate.py qa` to pass with `status == "passed"` and `p0_count == 0`.
 
-Because every slide is an independent file (`decks/<slug>/04_slides/slide_NN.svg`) and all global tokens are frozen in `03_spec.json`:
+### Stage 4 · Parallel slide production after both approvals
 
-1. **Coordinator (main worktree)**:
-   - Complete Stages 1–3 through Gate 2 (`approved_by_user: true` in `02_outline.json` and `pilot_approved_by_user: true` in `03_spec.json`).
-   - Commit `decks/<slug>/02_outline.json`, `03_spec.json`, and approved pilot SVGs so child worktrees branch from a locked spec.
-2. **Parallel Chapter Workers (child worktrees)**:
-   - Partition remaining slide ranges disjointly (e.g., Worker A owns `slide_03.svg`–`slide_06.svg`, Worker B owns `slide_07.svg`–`slide_10.svg`).
-   - Each worker MUST NOT edit `02_outline.json`, `03_spec.json`, or slides outside its assigned range, and MUST validate its own SVGs against the locked spec before finishing:
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides\slide_03.svg --spec decks\<slug>\03_spec.json
-     ```
-3. **Single-Writer Assembly & Visual QA (main worktree)**:
-   - Merge worker branches back into the main worktree (zero file merge conflicts by construction).
-   - Run single-writer assembly, real-host rendering, multimodal inspection, structured review write-back, and QA contract validation:
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
-     .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --json
-     .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
-     .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --summary "..." --status passed --json
-     .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json
-     ```
+The Coordinator partitions the remaining pages into disjoint ranges, excluding pilots.
+For pilots 1 and 6, assign 2–5 to A and 7–10 to B. Send each author the exact deck
+path, range, locked spec, approved pilot SVGs, extracted fragments and authoring guide.
+Each inherits the pilot's spacing, colors, fonts and the spec's per-slide motion.
+Report missing assets or spec conflicts to the Coordinator. Validate each owned file.
 
-## 4. Antigravity `/swarm` Parallel Chapter Authoring
+```powershell
+.\.venv\Scripts\python.exe scripts\validate.py svg "decks\<slug>\04_slides\slide_03.svg" --spec "decks\<slug>\03_spec.json"
+```
 
-For medium-to-large decks (`>= 8` slides) in Antigravity, use `/swarm` after **Gate 2** locks `03_spec.json` to parallelize Stage 4 SVG authoring with an independent verification gate.
+The Coordinator checks ownership and full page coverage, validates the complete SVG
+directory, then assembles and renders once. Run the final Critic pass above before delivery.
 
-### 4.1 Preconditions (Coordinator Only — Never Parallelize Before Gate 2)
+## Harness capability map and fallback
 
-Before spawning `/swarm` workers, the **Coordinator** MUST finish Stages 1–3 sequentially on the main worktree:
-1. Gate 1 locked: `02_outline.json` has `"approved_by_user": true` and passes `validate.py outline`.
-2. Gate 2 locked: `03_spec.json` has `"pilot_approved_by_user": true`, passes `validate.py spec --outline --check-templates`, and pilot PNGs have been explicitly approved by the user.
-3. Commit the locked `01_sources/`, `02_outline.json`, `03_spec.json`, and approved pilot SVGs so every worker starts from an identical baseline.
+Use the available mechanism in the active installation. Check for isolated contexts,
+read-only access and image viewing before assigning the Critic.
 
-### 4.2 Swarm Roster & Strict Ownership
+| Harness | Role dispatch | Parallel authoring |
+| --- | --- | --- |
+| Codex | Subagents | One author per disjoint range |
+| Antigravity | `invoke_subagent` | `/swarm` after Gate 2 |
+| DeepSeek Harness | Subagents | Assign ranges when concurrency is available |
+| Claude Code | `Agent` | Separate author tasks with explicit file ownership |
 
-| Role | Roster Example | Workspace Mode | Owns | Forbidden |
-| :--- | :--- | :--- | :--- | :--- |
-| **Coordinator** | `coordinator` | Main worktree | Stages 1–3, Gate 1/2 user approval, chapter dispatch, branch merge, single-writer `build_pptx.py`, final delivery | — |
-| **Chapter SVG Workers** | `chapter-1`, `chapter-2`, ... | Isolated worktree / `share` | Disjoint slide range (e.g., `slide_03.svg`–`slide_06.svg`), optional `template_onboard.py extract-element` reuse | Editing `02_outline.json`, `03_spec.json`, `06_output/`, `scripts/`, or slides outside assigned range |
-| **Independent Verifier** | `verifier` | Read-only (`inherit`) | Static SVG verification (`validate.py svg --spec`), post-merge multimodal visual QA, `render_qa.py --record-review`, `validate.py qa` | Editing any `slide_NN.svg` or code file (reports defects back to the owning chapter worker) |
+**No Subagents** — Run Researcher, Coordinator, Art Director and author tasks sequentially,
+retaining the same files and gates. Open a clean read-only session for each Critic pass
+with just the review brief and four inputs. If isolation is unavailable, perform a separate
+checklist pass and disclose it as same-context self-review. If the session cannot view
+PNGs, obtain visual review in an image-capable session before proceeding. Never substitute
+an exit code for image inspection or either human approval.
 
-### 4.3 Execution & Board Handoff Protocol
+## Optional appendix · Orca worktrees and cross-Harness handoff
 
-1. **Dispatch**: Coordinator assigns each chapter worker a disjoint slide range, exact worktree/branch path, `03_spec.json` path, and `references/svg-authoring-guide.md`.
-2. **Author & Self-Validate (Chapter Workers in Parallel)**:
-   - If reusing user template graphics, embed the Coordinator's pre-extracted `<g>` snippets or extract clean prefixed `<g>` fragments deterministically (stamps `data-template-ref` and copies referenced images):
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<name>\elements\<file>.svg --prefix s03 --copy-assets-to decks\<slug>\04_slides\assets --asset-href-prefix assets --json
-     ```
-   - Validate every owned slide SVG against `03_spec.json` (`viewBox` == `spec.canvas`, local `<image>` path confinement, `>= 12px` font size `FM-01`, zero `FM-08` rasterization):
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides\slide_03.svg --spec decks\<slug>\03_spec.json
-     ```
-   - Commit only owned `slide_NN.svg` files and post `@verifier [done]` with worktree/branch/commit SHA, slide list, and `validate.py svg --spec` output.
-3. **Pre-Merge Gate (`@verifier`)**:
-   - Verifies file ownership boundaries (zero edits outside assigned slide range) and re-runs `validate.py svg <slide> --spec decks\<slug>\03_spec.json`.
-   - Posts `@<chapter-worker> [changes-requested]` on any violation, or `@coordinator [pass]` when clean.
-4. **Single-Writer Assembly & Stage 5 Visual QA (Coordinator + `@verifier`)**:
-   - Coordinator merges all passed chapter branches into the main worktree and runs single-writer build + real-host rendering:
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
-     .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --json
-     .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
-     ```
-   - `@verifier` inspects `05_qa/contact_sheet.png` and dense/suspect `05_qa/pages/slide_NN.png` against `references/failure-modes-checklist.md`, then atomically records findings into `05_qa/qa_report.json`:
-     ```powershell
-     # If defects found (automatically sets status to needs_fix when P0 > 0):
-     .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --issue 4:FM-01:"Subtitle overflows card right edge" --summary "Slide 4 needs text trim" --json
-     # After targeted fix and clean re-render:
-     .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --clear-slide 4 --summary "All slides pass visual QA with zero P0 issues" --status passed --json
-     .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json
-     ```
-   - If P0 defects are recorded, `@verifier` returns ONLY the failing slide numbers and `FM-XX` codes to the owning chapter worker (fix order: **content density -> layout structure -> decorative polish**, max **2 automated revision rounds**).
-   - Delivery completes only when `validate.py qa decks\<slug> --json` exits `0` (`p0_count == 0`, `status == "passed"`).
+- Orca's `orca.yaml` shares `.venv`, `templates` and `.cache`. Decks are ignored by Git.
+  In separate worktrees, stage a snapshot of the approved target deck's required inputs
+  at the same relative path. Return only assigned SVGs and validation output. A branch
+  alone will not transfer ignored deck files.
+- To switch Harnesses, finish pending writes and transfer the target deck at a stage
+  boundary. For example, use a research session through Gate 1 and an image-capable
+  session for Stages 3–5. Transfer Coordinator ownership once, verify the approval flags
+  and revalidate the inputs. Keep the Critic's four-input boundary across the handoff.
