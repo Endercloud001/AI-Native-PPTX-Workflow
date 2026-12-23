@@ -44,13 +44,13 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ## 2. 端到端 5 阶段实操步骤
 
-完整任务遵循 **Stage 1 → Gate 1 → Stage 3 → Gate 2 → Stage 4 → Stage 5**，中间产物全部落盘为可读文件，随时可中断续做或跨 Harness 接力。
+在一个支持子代理的环境里即可完成五个阶段。主控负责两次人工确认，独占大纲、规格、组装和 QA 写权，研究员、美术指导、独立审稿人和分章作者各自交付约定产物。无子代理时按角色顺序执行，仍需在 Stage 2 和 Stage 3 分别等待人工批准。详见 [协作与交接指南](../references/orca-parallel-guide.md)。
 
 ### Stage 1：准备与吸收资料
 
 - **有本地文件**：先创建 `decks/<slug>/00_raw/` 并放入资料，Agent 会调用 `ingest.py` 将其幂等转换为编号 UTF-8 Markdown：
   ```powershell
-  .\.venv\Scripts\python.exe scripts\ingest.py decks\<slug>\00_raw --deck decks\<slug>
+  .\.venv\Scripts\python.exe scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
   ```
 - **有网页链接**：
   ```powershell
@@ -60,7 +60,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
   ```powershell
   .\.venv\Scripts\python.exe scripts\ingest.py --research-note note.md --source-url https://example.com/source --deck decks\<slug>
   ```
-- **产物检查**：`decks/<slug>/01_sources/` 下会生成 `S01_*.md`、`S02_*.md` 与 `manifest.json`。
+- **产物检查**：`decks/<slug>/01_sources/` 下会生成 `S01_*.md`、`S02_*.md` 与 `manifest.json`。研究员另写 `01_sources/KEY_FACTS_ANCHOR.md`，逐条标明 5–10 个核心数据或文献出处，列出容易误读的术语。PowerShell 5.1 可能把文件名中的中文弯引号当成参数边界，本地资料统一传 `00_raw` 目录。
 
 ### Stage 2：生成大纲并过 Gate 1（人工锁结构）
 
@@ -82,8 +82,9 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py templates\_inbox\company.pptx --name corp-main
    .\.venv\Scripts\python.exe scripts\template_onboard.py search --template corp-main --kind decor --limit 10 --json
-   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\corp-main\elements\el_<hash12>.svg --prefix s01 --copy-assets-to decks\<slug>\04_slides\assets --json
+   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\corp-main\elements\el_<hash12>.svg --prefix s01 --copy-assets-to decks\<slug>\04_slides\assets --output decks\<slug>\s01-fragment.svg --json
    ```
+   - 旧模板内嵌的 Base64 图片会随 `--copy-assets-to` 解包去重。指定 `--output` 后，JSON 只列文件路径、`markup_bytes`、`copied_assets` 等元数据。需要从 stdout 取得 `markup` 时省略 `--output`。
    - `search` 还支持 `--color <#RRGGBB>` 与 `--image-hash <hash>`；`extract-element` 默认将重写前缀设为 `assets`（可通过 `--asset-href-prefix` 覆盖，或改用 `--embed-images`）。
    - 若需手动校验引用 `../assets/` 的模板 SVG，为 `validate.py svg` 传入 `--asset-root templates\<template-name>`：
      ```powershell
@@ -94,7 +95,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      ```powershell
      .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
      ```
-   - **Track B（`web_photo` 真实摄影 / 本地与 MCP 生成图片接入）**：纪实、人物、产品实拍等真实场景统一使用 `scripts/fetch_media.py` 下载或接入本地图片；宿主图像生成 MCP 产出的本地图片也用 `--local` 纳入同一内容寻址目录 `04_slides/assets/media_<hash12>.<ext>`：
+   - **Track B（`web_photo` 网络照片 / `local_asset` 本地素材）**：纪实、人物、产品实拍等真实场景统一使用 `scripts/fetch_media.py` 下载或接入本地图片；宿主图像生成 MCP 产出的本地图片也用 `--local` 纳入同一内容寻址目录 `04_slides/assets/media_<hash12>.<ext>`：
      ```powershell
      # 1) 单页拉取在线照片并原子回写 03_spec.json（自动检查 Pillow 魔数与水印风险域名）
      .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --slide 1 --url https://upload.wikimedia.org/... --credit "Wikimedia Commons" --update-spec --json
@@ -105,6 +106,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      # 3) 按 03_spec.json 批量拉取所有 acquisition_mode == "web_photo" 且含 source_url 的槽位
      .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --from-spec --update-spec --json
      ```
+   - 只有主控执行 `--update-spec`。`--local` 默认写入 `local_asset`，`generate_assets.py` 跳过该槽位。可用 `--mode local_asset`、`--mode web_photo` 或 `--mode ai_generate` 显式指定采集方式。
    - **Track A（`ai_generate` 环境变量直连生图）**：若未通过宿主 MCP 生成、而是配置了生图 API Key，则运行 `generate_assets.py`（未配置 Key 时退出码 `0` 优雅降级为 `vector_only`，纯矢量仅用于数据图表与架构流程图）：
      ```powershell
      .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
@@ -114,7 +116,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      ```json
      "motion": {
        "default_transition": "fade",
-       "default_animation": "fade_in"
+       "default_animation": "entrance_fade"
      }
      ```
    - 启用 `motion` 时，逐页 SVG 需将静态背景/页眉/页脚归入顶层 `<g id="bg">` / `<g id="header">` / `<g id="footer">`，并将正文内容按 2–4 个逻辑区块分组为 `<g id="content-1">` / `<g id="card-1">` 等。
@@ -128,19 +130,20 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    # .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot --no-motion --json
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
    ```
+   独立审稿人在全新上下文中只读核心锚点表、规格、检查清单和样页 PNG。主控根据审稿单修正并重新渲染，再把样页交给用户。样页未涉及的数据留到全稿逐条核对。
 5. **Gate 2 人工确认清单**：查看渲染出的 `decks/<slug>/05_qa/pages/slide_01.png`、`slide_02.png` 与 `contact_sheet.png`，重点确认：
    - 主色/辅色、字体阶梯与留白比例是否符合预期；
    - 标题、正文、卡片与页脚的对齐与对比度是否清晰；
    - 若复用企业模板，页眉/装饰元素与品牌色调是否还原准确。
 6. 你明确批准后，Agent 将 `03_spec.json` 中的 `"pilot_approved_by_user"` 设为 `true`（未批准时，全量 `build_pptx.py` 会硬拦截）。
 
-### Stage 4：全量出页、Antigravity `/swarm` 并行加速与单写者组装
+### Stage 4：按页码分工，主控统一组装
 
-- **中小型文稿（`< 8` 页）**：直接由当前 Agent 按 `03_spec.json` 依次编写剩余 `decks/<slug>/04_slides/slide_NN.svg`。
-- **中大型文稿（`>= 8` 页）用 `/swarm` 并行加速**：  
-  在 Antigravity 中，**务必等 Gate 2 锁定并提交 `02_outline.json`、`03_spec.json` 与样页 SVG 后**再启动 `/swarm`：
+- **顺序出页**：直接由当前 Agent 按 `03_spec.json` 依次编写剩余 `decks/<slug>/04_slides/slide_NN.svg`。
+- **并行出页**
+  Gate 2 通过后，主控将锁定的规格、样页和素材交给分章作者。可用当前环境的子代理，或在 Antigravity 中使用 `/swarm`。
   1. **Coordinator** 将剩余页码划分为互不重叠的章节区间（如 `chapter-1` 负责 `slide_03`–`slide_06`，`chapter-2` 负责 `slide_07`–`slide_10`），各 Worker 在独立 worktree/`share` 中并行编写并自检 `validate.py svg <slide> --spec decks\<slug>\03_spec.json`。
-  2. **独立 Verifier** 逐分支检查文件边界与 SVG 校验结果，零冲突合并回主工作区。
+  2. **主控**逐批检查页码边界与 SVG 校验结果，只接收分配范围内的文件。
   3. **单写者组装**：由 Coordinator 统一执行全量校验与 `.pptx` 组装（完整协议见 `references/orca-parallel-guide.md`）：
      ```powershell
      .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
@@ -155,8 +158,10 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
    ```
    输出逐页 16:9 PNG（`05_qa/pages/slide_NN.png`）、总览拼图（`05_qa/contact_sheet.png`）与初始报告（`05_qa/qa_report.json`，初始状态为 `pending_visual_review`，并自动填入 `static_warnings` 静态预警列表）。
-2. **核查 `static_warnings` + 多模态看图巡检与定点返工**：
-   - 先检查 `05_qa/qa_report.json` 中的 `static_warnings`（如边界溢界、对比度偏低、水印风险域名或单源警告等），再结合 `05_qa/contact_sheet.png` 对每一页被标记的或高密度的 `05_qa/pages/slide_NN.png` 进行逐页多模态放大核验。
+   报告中的路径从报告所在目录解析，例如 `pages/slide_01.png` 和 `../06_output/deck.pptx`。归档时移动整个 deck。旧报告若仍指向原目录，即使旧副本存在也会报 `MISSING_FILE`，应在新位置重渲染并重新审阅。自定义 `--out-dir` 的允许范围通常是输出目录本身，名为 `05_qa` 时扩至其父目录。范围外的 PPTX 会在输出目录保存 `qa_input_<hash>.pptx` 副本，内容改变后旧副本仍保留。
+2. **独立终审与定点返工**
+   - 先检查 `05_qa/qa_report.json` 中的 `static_warnings`（如 `TEMPLATE_NAME_LEAK_WARNING`），再结合 `05_qa/contact_sheet.png` 对每一页被标记的或高密度的 `05_qa/pages/slide_NN.png` 进行逐页多模态放大核验。
+   - 再由新的只读审稿人核对全稿配图、语义色、图表单位和量级、卡片文案、模板名及核心锚点覆盖。主控记录问题和复查结果。
    - 对照 `references/failure-modes-checklist.md` 的 8 类失败模式（`FM-01`–`FM-08`），发现问题时必须遵守修复铁律：**先删减内容密度 → 再调版式结构 → 最后微调装饰**，严禁把字号缩到 `12px`/`12pt` 以下掩盖溢出；仅修改缺陷页 SVG 后重跑校验、组装与渲染（最多 2 轮自动返工）。
 3. **原子记录巡检结果（支持幂等去重）**：
    ```powershell
@@ -214,7 +219,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ### Q3：没有 AI 生图 API Key 会阻塞流程吗？如何配置生图环境变量？
 
-**不会阻塞**。`scripts/generate_assets.py` 默认面向零配置离线可用：未设置 Key、网络超时或接口返回非 2xx 时，命令依然退出 `0`，在报告中返回 `status: "degraded_to_vector_only"` 与 `fallback_mode: "vector_only"`，所有 `image_slot` 页面自动以纯矢量图形呈现。
+**不会阻塞**。`scripts/generate_assets.py` 默认面向零配置离线可用：未设置 Key、网络超时或接口返回非 2xx 时，命令依然退出 `0`，在报告中返回 `status: "degraded_to_vector_only"` 与 `fallback_mode: "vector_only"`，降级只涉及待生成的槽位，已入库的 `local_asset` 保持原样。
 
 如需启用 AI 配图，请**仅在当前 PowerShell 会话环境变量中配置**（严禁写入 `03_spec.json`、代码或提交到 Git）：
 
@@ -248,4 +253,6 @@ $env:GEMINI_API_KEY = "<your-key>"
 | `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 完成 Gate 1 审阅并确认后再设为 `true`（生产流程禁止使用 `--allow-unapproved`） |
 | `build_pptx.py` 全量组装被拒 | `03_spec.json` 中 `"pilot_approved_by_user"` 不为 `true` | 先运行 `--pilot` 渲染样页完成 Gate 2 确认后再设为 `true` |
 | `validate.py qa` 退出非 0 | `qa_report.json` 仍为 `pending_visual_review` 或 `needs_fix`，或仍有 `p0_count > 0` | 看图验收并通过 `render_qa.py --record-review --status passed` 闭环；中间态校验请显式加 `--allow-pending` |
+| 正文页触发 `SHORT_SPEAKER_NOTES_WARNING` | 备注缺失或不足 25 个有效字符 | 补充讲解所需的数字口径或上下文 |
+| `validate.py svg` 拦截径向渐变 | 焦点越界、半径非正或色标少于两个 | 按转换器返回的诊断修改 `<radialGradient>`，再跑 SVG 校验 |
 | `validate.py svg --spec` 拦截 | SVG `viewBox` 与 `03_spec.json` `canvas` 不一致、`<image>` 路径越界、字号 `< 12px` 或含禁用滤镜 | 按报错路径与错误码修正对应 `04_slides/slide_NN.svg` 后重检；若是在单独校验引用 `../assets/` 的模板 SVG，需补充 `--asset-root templates\<name>` |
