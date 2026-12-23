@@ -5,6 +5,7 @@ position even when the declared number is wrong. I/O errors propagate to main.
 """
 import argparse
 from dataclasses import asdict, dataclass
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -131,6 +132,10 @@ def check_template_refs(path, spec, templates_root):
     """Resolve template_dir under templates_root and all files under template_dir."""
     root = Path(templates_root).resolve()
     name = spec["theme"].get("template_dir", "").strip()
+    if name.lower().startswith(("templates/", "templates\\")):
+        return [Issue(path, "$.theme.template_dir", "TEMPLATE_DIR",
+                      "template_dir must be only the directory name relative to templates/ "
+                      f"(e.g. '拉特兰数理风'), not a path starting with 'templates/': {name!r}")]
     directory = _inside(root, name)
     if not directory or not directory.is_dir():
         return [Issue(path, "$.theme.template_dir", "TEMPLATE_DIR",
@@ -829,8 +834,71 @@ def _static_warnings_for_file(file_path):
     return warnings
 
 
-def collect_svg_static_warnings(path) -> list[dict]:
-    """Non-blocking FM-01/FM-02/FM-06 heuristics for one SVG or a directory of SVGs."""
+def _sha256_file(path):
+    digest = hashlib.sha256()
+    try:
+        with Path(path).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _svg_has_template_ref(file_path):
+    try:
+        tree = etree.parse(str(file_path), etree.XMLParser(resolve_entities=False, no_network=True))
+        return bool(tree.xpath("//@data-template-ref"))
+    except (OSError, etree.XMLSyntaxError):
+        try:
+            return b"data-template-ref" in Path(file_path).read_bytes()
+        except OSError:
+            return False
+
+
+def _template_grounding_warnings(files, spec, svg_dir, templates_root):
+    """UNUSED_TEMPLATE_REF_WARNING when a user_template deck never reuses template elements."""
+    spec_label = str(svg_dir)
+    if isinstance(spec, (str, Path)):
+        spec_label = str(spec)
+        try:
+            spec = json.loads(Path(spec).read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError, RecursionError):
+            return []
+    if not files or not isinstance(spec, dict):
+        return []
+    theme = spec.get("theme")
+    slides = spec.get("slides")
+    if not isinstance(theme, dict) or theme.get("source_type") != "user_template":
+        return []
+    if not isinstance(slides, list) or not any(
+            isinstance(s, dict) and s.get("element_refs") for s in slides):
+        return []
+    if any(_svg_has_template_ref(f) for f in files):
+        return []
+    template_dir = str(theme.get("template_dir", "")).strip()
+    root = Path(templates_root).resolve()
+    directory = _inside(root, template_dir) if template_dir else None
+    deck_assets = Path(svg_dir) / "assets"
+    if directory is not None and (directory / "assets").is_dir() and deck_assets.is_dir():
+        template_hashes = {_sha256_file(p) for p in (directory / "assets").rglob("*") if p.is_file()}
+        template_hashes.discard(None)
+        for asset in deck_assets.rglob("*"):
+            if asset.is_file() and _sha256_file(asset) in template_hashes:
+                return []
+    return [{"slide_number": None, "file": spec_label, "code": "UNUSED_TEMPLATE_REF_WARNING",
+             "path": "$.slides",
+             "message": "Spec declares element_refs for a user_template theme, but no slide SVG carries "
+                        "data-template-ref and no 04_slides/assets file matches the template assets; "
+                        "reuse template elements via template_onboard.py extract-element"}]
+
+
+def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templates") -> list[dict]:
+    """Non-blocking FM-01/FM-02/FM-06 heuristics for one SVG or a directory of SVGs.
+
+    With ``spec`` (03_spec.json path or loaded dict) also reports
+    UNUSED_TEMPLATE_REF_WARNING when declared template element_refs were never reused.
+    """
     path = Path(path)
     if path.is_dir():
         files = sorted(p for p in path.iterdir() if p.suffix.lower() == ".svg" and p.is_file())
@@ -841,6 +909,9 @@ def collect_svg_static_warnings(path) -> list[dict]:
     warnings = []
     for file_path in files:
         warnings.extend(_static_warnings_for_file(file_path))
+    if spec is not None:
+        svg_dir = path if path.is_dir() else path.parent
+        warnings.extend(_template_grounding_warnings(files, spec, svg_dir, templates_root))
     return warnings
 
 

@@ -1090,3 +1090,74 @@ def test_monotonous_motion_warning_suppressed_by_variety_or_small_decks(tmp_path
     del legacy["motion"]
     assert validate.collect_spec_warnings(write(tmp_path / "f.json", legacy)) == []
     assert validate.collect_spec_warnings(write(tmp_path / "g.json", "not json")) == []
+
+
+# --- V3-2: TEMPLATE_GROUNDING ---------------------------------------------------
+
+
+def _grounding_spec(template_dir="brand", with_refs=True):
+    slides = [dict(slide_number=1, output_svg="slide_01.svg")]
+    if with_refs:
+        slides[0]["element_refs"] = ["elements/el_abc.svg"]
+    return dict(theme=dict(source_type="user_template", template_dir=template_dir), slides=slides)
+
+
+def _plain_svg(extra=""):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
+            f'<rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>{extra}</svg>')
+
+
+def test_grounding_warns_when_template_refs_unused(tmp_path):
+    slides = tmp_path / "04_slides"
+    slides.mkdir()
+    write(slides / "slide_01.svg", _plain_svg())
+    spec_path = write(tmp_path / "03_spec.json", _grounding_spec())
+    for spec in (spec_path, str(spec_path), _grounding_spec()):
+        found = validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path)
+        assert [w["code"] for w in found] == ["UNUSED_TEMPLATE_REF_WARNING"]
+        assert found[0]["slide_number"] is None and found[0]["path"] == "$.slides"
+    # backward compatible without spec
+    assert validate.collect_svg_static_warnings(slides) == []
+
+
+def test_grounding_quiet_with_ref_attr_asset_match_or_no_refs(tmp_path):
+    slides = tmp_path / "04_slides"
+    slides.mkdir()
+    svg_path = write(slides / "slide_01.svg", _plain_svg())
+    spec = _grounding_spec()
+    assert validate.collect_svg_static_warnings(
+        slides, spec=_grounding_spec(with_refs=False), templates_root=tmp_path) == []
+    other = _grounding_spec()
+    other["theme"]["source_type"] = "builtin_style"
+    assert validate.collect_svg_static_warnings(slides, spec=other, templates_root=tmp_path) == []
+    # asset hash match
+    (tmp_path / "brand" / "assets").mkdir(parents=True)
+    write_raster(tmp_path / "brand" / "assets" / "img_1.png")
+    (slides / "assets").mkdir()
+    write_raster(slides / "assets" / "copied.png")
+    assert validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path) == []
+    (slides / "assets" / "copied.png").unlink()
+    assert len(validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path)) == 1
+    # data-template-ref on any element
+    write(svg_path, _plain_svg('<g><g data-template-ref="brand/el_abc"/></g>'))
+    assert validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path) == []
+
+
+def test_grounding_warning_is_accepted_by_qa_schema(capsys, qa_deck):
+    deck_dir, _, report_path, data = qa_deck
+    data["static_warnings"] = [
+        {"slide_number": None, "file": "03_spec.json", "code": "UNUSED_TEMPLATE_REF_WARNING",
+         "message": "x", "path": "$.slides"},
+        {"slide_number": 1, "code": "FM-05", "message": "sparse"},
+    ]
+    write(report_path, data)
+    assert check(capsys, 0, "qa", deck_dir) == []
+
+
+@pytest.mark.parametrize("value", ["templates/brand", "Templates\\brand"])
+def test_check_template_refs_rejects_templates_prefix(tmp_path, spec, value):
+    spec["theme"].update(source_type="user_template", template_dir=value)
+    (tmp_path / "brand").mkdir()
+    issues = validate.check_template_refs(Path("spec.json"), spec, tmp_path)
+    assert [i.code for i in issues] == ["TEMPLATE_DIR"]
+    assert "relative to templates/" in issues[0].message

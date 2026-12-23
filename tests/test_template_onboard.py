@@ -785,3 +785,69 @@ def test_font_warnings_family_prefix_and_word_boundary():
         installed=installed,
     )
     assert warnings == ["Missing font: Arial", "Missing font: MissingCustomFont"]
+
+
+# --- V3-2: TEMPLATE_GROUNDING ---------------------------------------------------
+
+
+def test_extract_element_attaches_template_ref_and_keeps_external_assets(template, tmp_path):
+    elements = sorted((template / "elements").glob("el_*.svg"))
+    assert elements
+    for element in elements:
+        markup = extract_svg_inner_group(element, prefix="p")
+        root = LET.fromstring(markup.encode("utf-8"))
+        assert root.get("data-template-ref") == f"{template.name}/{element.stem}"
+        assert "data:image" not in markup
+    loose = tmp_path / "loose" / "thing.svg"
+    loose.parent.mkdir()
+    loose.write_text('<svg xmlns="http://www.w3.org/2000/svg"><g><rect width="1" height="1"/></g></svg>',
+                     encoding="utf-8")
+    payload = json.loads(cli("template_onboard.py", "extract-element", loose, "--json").stdout)
+    assert 'data-template-ref="loose/thing"' in payload["markup"]
+    wrapped = tmp_path / "loose" / "two.svg"
+    wrapped.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect/><rect/></svg>', encoding="utf-8")
+    assert 'data-template-ref="loose/two"' in extract_svg_inner_group(wrapped)
+
+
+def _tree_snapshot(directory):
+    return {
+        p.relative_to(directory).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+        for p in sorted(directory.rglob("*")) if p.is_file() and p.name != "brand.json"
+    }
+
+
+def test_refresh_brand_recomputes_font_warnings_only(template, tmp_path):
+    from scripts.template_onboard import refresh_template_brand
+
+    brand_path = template / "brand.json"
+    brand = json.loads(brand_path.read_text(encoding="utf-8"))
+    brand["missing_font_warnings"] = ["Missing font: Stale"]
+    names = list(dict.fromkeys([*brand["detected_fonts"], *brand["fonts"].values()]))
+    brand_path.write_text(json.dumps(brand, ensure_ascii=False), encoding="utf-8")
+    before = _tree_snapshot(template)
+
+    result = refresh_template_brand("brand", tmp_path, installed_fonts=[n for n in names if n != "Consolas"])
+    assert result["ok"] is True and result["template_name"] == brand["template_name"]
+    assert result["brand_path"] == str(brand_path.resolve())
+    assert result["previous_warnings"] == ["Missing font: Stale"]
+    assert result["missing_font_warnings"] == (["Missing font: Consolas"] if "Consolas" in names else [])
+    assert result["removed_warnings"] == ["Missing font: Stale"]
+    assert json.loads(brand_path.read_text(encoding="utf-8"))["missing_font_warnings"] == \
+        result["missing_font_warnings"]
+    assert _tree_snapshot(template) == before
+
+    everything = refresh_template_brand("brand", tmp_path, installed_fonts=names)
+    assert everything["missing_font_warnings"] == []
+    with pytest.raises(ValueError):
+        refresh_template_brand("../brand", tmp_path, installed_fonts=names)
+    with pytest.raises(ValueError):
+        refresh_template_brand("nope", tmp_path, installed_fonts=names)
+
+
+def test_refresh_brand_cli_json(template, tmp_path):
+    payload = json.loads(cli("template_onboard.py", "refresh-brand", "brand", "--templates-root",
+                             tmp_path, "--json").stdout)
+    assert payload["ok"] is True
+    assert set(payload) >= {"template_name", "brand_path", "previous_warnings",
+                            "missing_font_warnings", "removed_warnings"}
+    cli("template_onboard.py", "refresh-brand", "missing", "--templates-root", tmp_path, "--json", status=1)
