@@ -5,7 +5,7 @@ Track A (``image_slot.acquisition_mode == "ai_generate"``) is handled by
 
 * remote ``http(s)`` photos (``--url`` or ``--from-spec`` with
   ``acquisition_mode == "web_photo"`` + ``source_url``), or
-* local files (``--local``).
+* local files (``--local`` defaults to ``local_asset``).
 
 Every image is validated/normalized with Pillow into a standard PNG or JPEG,
 stored content-addressed under ``<deck>/04_slides/assets/media_<hash12>.<ext>``
@@ -57,6 +57,7 @@ MAX_DOWNLOAD_BYTES = 15 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
 ALLOWED_SCHEMES = {"http", "https"}
 EXTENSIONS = ("png", "jpg")
+ACQUISITION_MODES = ("local_asset", "web_photo", "ai_generate")
 ASPECT_CHOICES = {"16:9": 16 / 9, "4:3": 4 / 3, "1:1": 1.0, "3:4": 3 / 4}
 
 WATERMARK_RISK_DOMAINS = (
@@ -304,7 +305,7 @@ def _nearest_aspect(width: int, height: int) -> str:
     return min(ASPECT_CHOICES, key=lambda name: abs(ASPECT_CHOICES[name] - ratio))
 
 
-def _apply_to_spec(spec: dict[str, Any], items: list[dict[str, Any]]) -> bool:
+def _apply_to_spec(spec: dict[str, Any], items: list[dict[str, Any]], mode: str | None = None) -> bool:
     changed = False
     for item in items:
         slide = _slide_entry(spec, item["slide_number"])
@@ -321,7 +322,7 @@ def _apply_to_spec(spec: dict[str, Any], items: list[dict[str, Any]]) -> bool:
             changed = True
         updates: dict[str, Any] = {
             "resolved_asset_path": item["relative_path"],
-            "acquisition_mode": "web_photo",
+            "acquisition_mode": mode or ("local_asset" if item["source_type"] == "local" else "web_photo"),
         }
         if item["source_type"] == "web_photo":
             updates["source_url"] = item["source"]
@@ -435,6 +436,7 @@ def fetch_media(
     url: str | None = None,
     local: str | Path | None = None,
     from_spec: bool = False,
+    mode: str | None = None,
     credit: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
     min_width: int = DEFAULT_MIN_WIDTH,
@@ -449,6 +451,8 @@ def fetch_media(
         raise FetchMediaError("Choose exactly one of --url, --local or --from-spec")
     if not from_spec and slide is None:
         raise FetchMediaError("--slide is required with --url/--local")
+    if mode is not None and mode not in ACQUISITION_MODES:
+        raise FetchMediaError(f"Invalid acquisition mode: {mode}")
     timeout_value = _timeout_value(timeout)
     assets_dir = deck / SLIDES_DIRNAME / ASSETS_DIRNAME
     spec_path = deck / SPEC_FILENAME
@@ -505,7 +509,7 @@ def fetch_media(
         _write_manifest(assets_dir / MANIFEST_FILENAME, items)
         if update_spec:
             assert spec is not None
-            if _apply_to_spec(spec, items):
+            if _apply_to_spec(spec, items, mode):
                 _write_spec_atomic(spec_path, spec)
                 report["spec_updated"] = True
     report["media"] = items
@@ -532,6 +536,9 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--from-spec", action="store_true",
                         help="Fetch every image_slot with acquisition_mode=web_photo and source_url")
     parser.add_argument("--credit", help="Attribution / license credit string")
+    parser.add_argument("--mode", choices=ACQUISITION_MODES,
+                        help="Override acquisition_mode written by --update-spec "
+                             "(default: local_asset for --local, web_photo for downloads)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                         help="HTTP timeout in seconds (default 30)")
     parser.add_argument("--min-width", type=int, default=DEFAULT_MIN_WIDTH,
@@ -580,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = fetch_media(
             args.deck_dir, slide=args.slide, url=args.url, local=args.local,
-            from_spec=args.from_spec, credit=args.credit, timeout=args.timeout,
+            from_spec=args.from_spec, mode=args.mode, credit=args.credit, timeout=args.timeout,
             min_width=args.min_width, update_spec=args.update_spec,
         )
     except (FetchMediaError, OSError) as exc:

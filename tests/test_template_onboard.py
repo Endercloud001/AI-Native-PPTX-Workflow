@@ -1,4 +1,5 @@
 """Behavior tests for the PowerPoint template library and native reuse loop."""
+import base64
 import hashlib
 import json
 import os
@@ -290,12 +291,63 @@ def test_extract_element_cli_outputs_prefixed_group_and_supports_output_and_json
     assert payload["prefix"] == "slide03"
     assert payload["output_path"] == str(out_file.resolve())
     assert payload["copied_assets"] == []
-    assert payload["markup"].strip() == fragment
+    assert "markup" not in payload
+    assert payload["markup_bytes"] == out_file.stat().st_size
     assert out_file.read_text(encoding="utf-8").strip() == fragment
 
     # Invalid input / empty prefix fails cleanly with non-zero exit code.
     cli("template_onboard.py", "extract-element", tmp_path / "missing.svg", "--prefix", "p1", status=1)
     cli("template_onboard.py", "extract-element", rich_svg, "--prefix", "   ", status=1)
+
+
+def test_extract_legacy_inline_images_and_compact_json(tmp_path):
+    png = tmp_path / "mark.png"
+    Image.new("RGB", (100, 80), "orange").save(png, compress_level=0)
+    raw = png.read_bytes()
+    data = base64.encodebytes(raw).decode("ascii")
+    assert len(data) > 4096
+    element = tmp_path / "legacy.svg"
+    element.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+        f'<g><image href="data:image/png;base64,{data}"/>'
+        f'<image xlink:href="data:image/png;base64,{data}"/><text>旧版</text></g></svg>',
+        encoding="utf-8",
+    )
+    dest = tmp_path / "custom" / "images"
+    output = tmp_path / "snippet.svg"
+    result = cli("template_onboard.py", "extract-element", element, "--copy-assets-to", dest,
+                 "--asset-href-prefix", r"media\logo", "--output", output, "--json")
+    assert len(result.stdout.encode("utf-8")) < 4096
+    payload = json.loads(result.stdout)
+    assert "markup" not in payload
+    assert payload["output_path"] == str(output.resolve())
+    assert payload["markup_bytes"] == output.stat().st_size
+    filename = f"img_{hashlib.sha256(raw).hexdigest()[:12]}.png"
+    assert list(dest.iterdir()) == [dest / filename]
+    assert (dest / filename).read_bytes() == raw
+    copied, = payload["copied_assets"]
+    assert Path(copied["dest"]) == dest / filename
+    assert copied["href"] == f"media/logo/{filename}"
+    markup = output.read_text(encoding="utf-8")
+    assert "data:image" not in markup
+    assert markup.count(f'href="{copied["href"]}"') == 2
+
+    # Without a copy destination inline data remains usable, even in a large fragment.
+    result = cli("template_onboard.py", "extract-element", element, "--output", output, "--json")
+    assert len(result.stdout.encode("utf-8")) < 4096
+    assert "data:image/png;base64," in output.read_text(encoding="utf-8")
+    assert json.loads(result.stdout)["markup_bytes"] == output.stat().st_size
+
+
+def test_extract_invalid_inline_base64_fails_without_writing_asset(tmp_path):
+    element = tmp_path / "broken.svg"
+    element.write_text('<svg><image href="data:image/png;base64,!!!!"/></svg>', encoding="utf-8")
+    dest = tmp_path / "images"
+    result = cli("template_onboard.py", "extract-element", element, "--copy-assets-to", dest,
+                 "--json", status=1)
+    assert json.loads(result.stdout)["ok"] is False
+    assert not list(dest.glob("img_*"))
+    assert "data:image" not in result.stdout + result.stderr
 
 
 def test_p1_dedup_externalize_and_huge_image(tmp_path):

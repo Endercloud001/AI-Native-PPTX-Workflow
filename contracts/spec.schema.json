@@ -296,7 +296,7 @@
               },
                 "acquisition_mode": {
                   "type": "string",
-                  "enum": ["ai_generate", "web_photo", "template_asset"],
+                  "enum": ["ai_generate", "web_photo", "template_asset", "local_asset"],
                   "default": "ai_generate"
                 },
                 "source_url": {

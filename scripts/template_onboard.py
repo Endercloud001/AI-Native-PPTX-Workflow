@@ -103,16 +103,18 @@ def _store_asset(
     suffix: str,
     digest: str,
     hash_to_relpath: dict[str, str],
+    *,
+    prefix: str = "assets/",
 ) -> str:
     if digest in hash_to_relpath:
         return hash_to_relpath[digest]
     ext = suffix.lower()
     if not ext.startswith("."):
         ext = "." + ext
-    relpath = f"assets/img_{digest[:12]}{ext}"
+    relpath = f"{prefix}img_{digest[:12]}{ext}"
     dest = out / relpath
     if dest.exists() and dest.read_bytes() != data:
-        relpath = f"assets/img_{digest[:16]}{ext}"
+        relpath = f"{prefix}img_{digest[:16]}{ext}"
         dest = out / relpath
     if not dest.exists():
         dest.write_bytes(data)
@@ -131,6 +133,17 @@ def _suffix_from_mime(mime: str) -> str:
     return ".png"
 
 
+def _store_inline_image(
+    match: re.Match[str], out: Path, hash_to_relpath: dict[str, str], *, prefix: str = "assets/",
+) -> str:
+    mime, payload = match.groups()
+    raw = base64.b64decode(re.sub(r"\s+", "", payload), validate=True)
+    if not raw:
+        raise ValueError("Empty inline image")
+    digest = hashlib.sha256(raw).hexdigest()
+    return _store_asset(out, raw, _suffix_from_mime(mime), digest, hash_to_relpath, prefix=prefix)
+
+
 def _externalize_images(root, out: Path, hash_to_relpath: dict[str, str]) -> None:
     """Decode inline data:image/*;base64 payloads to deduplicated assets/ files."""
     for node in root.iter(ET.Element):
@@ -140,10 +153,7 @@ def _externalize_images(root, out: Path, hash_to_relpath: dict[str, str]) -> Non
             match = _DATA_IMG_RE.match(value.strip())
             if not match:
                 continue
-            mime, payload = match.group(1), match.group(2)
-            raw = base64.b64decode(re.sub(r"\s+", "", payload))
-            digest = hashlib.sha256(raw).hexdigest()
-            relpath = _store_asset(out, raw, _suffix_from_mime(mime), digest, hash_to_relpath)
+            relpath = _store_inline_image(match, out, hash_to_relpath)
             node.set(key, f"../{relpath}")
 
 
@@ -330,6 +340,31 @@ def _normalize_href_prefix(prefix: str) -> str:
     return cleaned
 
 
+def _copy_image_asset(
+    path: Path, href: str, dest_dir: Path, inline_assets: dict[str, str],
+) -> tuple[Path, Path] | None:
+    """Use the source SVG as provenance for inline data, never the Base64 payload."""
+    if href[:5].lower() == "data:":
+        match = _DATA_IMG_RE.match(href)
+        if not match:
+            return None
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        filename = _store_inline_image(match, dest_dir, inline_assets, prefix="")
+        return path, dest_dir / filename
+
+    source = _resolve_local_image_source(path, href)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / source.name
+    if dest.exists():
+        raw = source.read_bytes()
+        if dest.read_bytes() != raw:
+            digest8 = hashlib.sha256(raw).hexdigest()[:8]
+            dest = dest_dir / f"{source.stem}_{digest8}{source.suffix}"
+    if not dest.exists():
+        shutil.copy2(source, dest)
+    return source, dest
+
+
 def _extract_svg_inner_group_with_assets(
     path: Path,
     prefix: str | None = None,
@@ -359,6 +394,7 @@ def _extract_svg_inner_group_with_assets(
 
     copied_assets: list[dict[str, str]] = []
     copied_seen: set[tuple[str, str, str]] = set()
+    inline_assets: dict[str, str] = {}
     ids = {n.get("id"): f"{resolved_prefix}-{n.get('id')}" for n in root.iter() if n.get("id")}
 
     for node in root.iter(ET.Element):
@@ -371,20 +407,12 @@ def _extract_svg_inner_group_with_assets(
                 stripped = value.strip()
                 if stripped.startswith("#") and stripped[1:] in ids:
                     node.set(key, "#" + ids[stripped[1:]])
-                elif is_image and stripped and not stripped.startswith("#") and not stripped.lower().startswith("data:"):
+                elif is_image and stripped and not stripped.startswith("#"):
                     if dest_dir is not None:
-                        src_img = _resolve_local_image_source(path, stripped)
-                        dest_dir.mkdir(parents=True, exist_ok=True)
-                        src_bytes = src_img.read_bytes()
-                        dest_file = dest_dir / src_img.name
-                        if dest_file.exists():
-                            if dest_file.read_bytes() != src_bytes:
-                                digest8 = hashlib.sha256(src_bytes).hexdigest()[:8]
-                                dest_file = dest_dir / f"{src_img.stem}_{digest8}{src_img.suffix}"
-                                if not dest_file.exists():
-                                    shutil.copy2(src_img, dest_file)
-                        else:
-                            shutil.copy2(src_img, dest_file)
+                        copied = _copy_image_asset(path, stripped, dest_dir, inline_assets)
+                        if copied is None:
+                            continue
+                        src_img, dest_file = copied
                         new_href = f"{norm_prefix}/{dest_file.name}" if norm_prefix else dest_file.name
                         node.set(key, new_href)
                         record_key = (str(src_img), str(dest_file), new_href)
@@ -397,7 +425,7 @@ def _extract_svg_inner_group_with_assets(
                                     "href": new_href,
                                 }
                             )
-                    elif embed_images:
+                    elif embed_images and stripped[:5].lower() != "data:":
                         src_img = _resolve_local_image_source(path, stripped)
                         raw = src_img.read_bytes()
                         mime = _EXT_TO_MIME.get(src_img.suffix.lower(), "application/octet-stream")
@@ -1206,7 +1234,7 @@ def _main_extract_element(argv: list[str]) -> int:
         "--copy-assets-to",
         type=Path,
         default=None,
-        help="Copy referenced local images into this directory and rewrite hrefs for offline portability",
+        help="Copy local and inline Base64 images into this directory and rewrite hrefs",
     )
     asset_mode.add_argument(
         "--embed-images",
@@ -1240,6 +1268,7 @@ def _main_extract_element(argv: list[str]) -> int:
         if args.output is not None:
             output_path = args.output.expanduser().resolve()
             _atomic_write_text(output_path, markup + "\n")
+            markup_bytes = output_path.stat().st_size
     except (OSError, ValueError, ET.XMLSyntaxError) as exc:
         if args.json:
             print(
@@ -1253,20 +1282,18 @@ def _main_extract_element(argv: list[str]) -> int:
         return 1
 
     if args.json:
-        print(
-            json.dumps(
-                {
-                    "ok": True,
-                    "source_svg": str(source_path),
-                    "prefix": effective_prefix,
-                    "output_path": str(output_path) if output_path is not None else None,
-                    "copied_assets": copied_assets,
-                    "markup": markup,
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        report = {
+            "ok": True,
+            "source_svg": str(source_path),
+            "prefix": effective_prefix,
+            "output_path": str(output_path) if output_path is not None else None,
+            "copied_assets": copied_assets,
+        }
+        if output_path is None:
+            report["markup"] = markup
+        else:
+            report["markup_bytes"] = markup_bytes
+        print(json.dumps(report, ensure_ascii=False, indent=2))
     elif output_path is not None:
         print(output_path)
     else:

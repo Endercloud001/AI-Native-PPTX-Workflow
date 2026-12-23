@@ -455,7 +455,28 @@ def test_cli_local_json_update_spec(tmp_path):
     item = payload["media"][0]
     assert payload["ok"] is True and payload["spec_updated"] is True
     assert item["svg_href"] == item["relative_path"].removeprefix("04_slides/")
-    assert read_spec(deck)["slides"][0]["image_slot"]["resolved_asset_path"] == item["relative_path"]
+    slot = read_spec(deck)["slides"][0]["image_slot"]
+    assert slot["resolved_asset_path"] == item["relative_path"]
+    assert slot["acquisition_mode"] == "local_asset"
+    assert "source_url" not in slot
+    assert fetch_media.fetch_media(deck, from_spec=True)["skipped"] == []
+    checked = subprocess.run(
+        [sys.executable, "-X", "utf8", REPO_ROOT / "scripts" / "validate.py",
+         "spec", deck / "03_spec.json"], capture_output=True, encoding="utf-8",
+    )
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+@pytest.mark.parametrize("mode", ["local_asset", "web_photo", "ai_generate"])
+def test_cli_override_local_acquisition_mode(tmp_path, mode):
+    deck = make_deck(tmp_path)
+    source = tmp_path / "image.png"
+    source.write_bytes(image_bytes("PNG"))
+    result = run_cli(deck, "--slide", 1, "--local", source, "--mode", mode, "--update-spec")
+    assert result.returncode == 0, result.stderr
+    assert read_spec(deck)["slides"][0]["image_slot"]["acquisition_mode"] == mode
+    assert read_media_manifest(deck)["media"][0]["source_type"] == "local"
+    assert validate.validate_spec(deck / "03_spec.json") == []
 
 
 def test_cli_errors_use_nonzero_exit(tmp_path):
