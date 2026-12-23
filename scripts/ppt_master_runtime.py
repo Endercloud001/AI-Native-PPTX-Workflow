@@ -12,6 +12,7 @@ import zipfile
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree as ET
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PPT_MASTER_SCRIPTS_DIR = REPO_ROOT / "third_party" / "ppt_master" / "scripts"
@@ -331,6 +332,16 @@ def fix_cjk_font_bindings(
             raise
     os.replace(temp_path, path)
     return report
+
+
+def validate_svg_project_gradients(svg_path: Path | str) -> list[str]:
+    """Run both native converter gradient checks without modifying the source."""
+    ensure_ppt_master_on_path()
+    from svg_to_pptx.drawingml.paths import project_gradient_geometry_errors
+    from svg_to_pptx.drawingml.utils import project_gradient_errors
+
+    root = ET.parse(svg_path).getroot()
+    return project_gradient_errors(root) + project_gradient_geometry_errors(root)
 
 
 def validate_animation_package(

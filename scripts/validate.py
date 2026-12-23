@@ -7,16 +7,23 @@ import argparse
 from dataclasses import asdict, dataclass
 import hashlib
 import json
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 import re
 import sys
 from urllib.parse import unquote
+from xml.etree.ElementTree import ParseError
 
 from jsonschema import Draft202012Validator
 from lxml import etree
 
+if __package__:
+    from .ppt_master_runtime import validate_svg_project_gradients
+else:  # python scripts/validate.py
+    from ppt_master_runtime import validate_svg_project_gradients
+
 ROOT = Path(__file__).resolve().parents[1]
 STRUCTURAL = {"cover", "toc", "section_divider", "ending"}
+MIN_SPEAKER_NOTES_CHARS = 25
 ALLOWED_IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".bmp", ".gif", ".svg"}
 ALLOWED_RASTER_FORMATS = {"PNG", "JPEG", "BMP", "GIF"}
 MEDIA_LAYOUT_PATTERNS = {"hero_photo", "split_media", "editorial_feature"}
@@ -832,14 +839,18 @@ def _match_slide_spec(spec_data, file_path, page):
     return None
 
 
+def _is_structural_slide(slide):
+    layout = str(slide.get("layout_pattern") or "").strip().lower()
+    page_type = str(slide.get("page_type") or "").strip().lower()
+    return layout in STRUCTURAL or layout == "hero_cover" or page_type in STRUCTURAL
+
+
 def _is_fm05_content_slide(slide_spec):
     if not isinstance(slide_spec, dict):
         return False
     if not any(k in slide_spec for k in ("layout_pattern", "page_type", "blocks")):
         return False
-    layout = str(slide_spec.get("layout_pattern") or "").strip().lower()
-    page_type = str(slide_spec.get("page_type") or "").strip().lower()
-    if layout in STRUCTURAL or page_type in STRUCTURAL:
+    if _is_structural_slide(slide_spec):
         return False
     blocks = slide_spec.get("blocks")
     if isinstance(blocks, list):
@@ -849,7 +860,7 @@ def _is_fm05_content_slide(slide_spec):
     return True
 
 
-def _static_warnings_for_file(file_path, *, slide_spec=None):
+def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
     match = re.fullmatch(r"slide_(\d+)", file_path.stem, re.I)
     page = int(match[1]) if match else None
     try:
@@ -865,6 +876,12 @@ def _static_warnings_for_file(file_path, *, slide_spec=None):
     items = _walk(root)
     warnings = []
     texts = [(i, it) for i, it in enumerate(items) if it["tag"] == "text"]
+    if template_dir:
+        for _, item in texts:
+            if template_dir in "".join(item["node"].itertext()):
+                warnings.append(_warning(
+                    file_path, page, item["node"], tree, "TEMPLATE_NAME_LEAK_WARNING",
+                    f"Slide text contains the template directory name {template_dir!r}."))
     # FM-02: later opaque shape covering an earlier text.
     for i, item in texts:
         info = _text_info(item, lower_bound=True)
@@ -1017,9 +1034,8 @@ def _template_grounding_warnings(files, spec, svg_dir, templates_root):
 def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templates") -> list[dict]:
     """Non-blocking FM-01/FM-02/FM-05/FM-06 heuristics for one SVG or a directory of SVGs.
 
-    With ``spec`` (03_spec.json path or loaded dict) also reports FM-05 underfill on
-    non-exempt content slides and UNUSED_TEMPLATE_REF_WARNING when declared template
-    element_refs were never reused.
+    With ``spec`` also reports FM-05 underfill, unused template references and
+    template directory names exposed in slide text.
     """
     path = Path(path)
     if path.is_dir():
@@ -1029,12 +1045,17 @@ def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templ
     else:
         raise FileNotFoundError(f"Expected an SVG file or directory at {path}")
     spec_data = _load_spec_dict(spec)
+    theme = (spec_data or {}).get("theme")
+    template_dir = ""
+    if isinstance(theme, dict) and theme.get("source_type") == "user_template":
+        template_dir = PureWindowsPath(str(theme.get("template_dir") or "").strip()).name
     warnings = []
     for file_path in files:
         match = re.fullmatch(r"slide_(\d+)", file_path.stem, re.I)
         page = int(match[1]) if match else None
         slide_spec = _match_slide_spec(spec_data, file_path, page)
-        warnings.extend(_static_warnings_for_file(file_path, slide_spec=slide_spec))
+        warnings.extend(_static_warnings_for_file(
+            file_path, slide_spec=slide_spec, template_dir=template_dir))
     if spec is not None:
         svg_dir = path if path.is_dir() else path.parent
         warnings.extend(_template_grounding_warnings(files, spec, svg_dir, templates_root))
@@ -1112,20 +1133,36 @@ def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
     return warnings
 
 
-def collect_spec_warnings(path) -> list[dict]:
+def collect_spec_warnings(path, *, outline=None) -> list[dict]:
     """Non-blocking Stage 3 advice; never affects validate_spec()."""
     path = Path(path)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, dict):
-        return []
+    data = _load_spec_dict(path) or {}
     slides = data.get("slides")
-    motion = data.get("motion")
-    if not isinstance(slides, list) or not isinstance(motion, dict) or len(slides) < 6:
+    if not isinstance(slides, list) or not all(isinstance(slide, dict) for slide in slides):
         return []
-    if not all(isinstance(slide, dict) for slide in slides):
+    warnings = _motion_warnings(path, slides, data.get("motion"))
+    outline_slides = (_load_spec_dict(outline) or {}).get("slides")
+    for i, slide in enumerate(slides):
+        if _is_structural_slide(slide):
+            continue
+        if (isinstance(outline_slides, list) and i < len(outline_slides)
+                and isinstance(outline_slides[i], dict) and _is_structural_slide(outline_slides[i])):
+            continue
+        notes = slide.get("speaker_notes")
+        length = len(re.sub(r"\s+", "", notes)) if isinstance(notes, str) else 0
+        if length < MIN_SPEAKER_NOTES_CHARS:
+            warnings.append({
+                "file": str(path), "slide_number": i + 1,
+                "path": f"$.slides[{i}].speaker_notes",
+                "code": "SHORT_SPEAKER_NOTES_WARNING",
+                "message": f"Speaker notes contain {length} non-whitespace characters. "
+                           f"Provide at least {MIN_SPEAKER_NOTES_CHARS} for a content slide.",
+            })
+    return warnings
+
+
+def _motion_warnings(path, slides, motion):
+    if not isinstance(motion, dict) or len(slides) < 6:
         return []
     default_transition = str(motion.get("default_transition", "fade"))
     default_animation = str(motion.get("default_animation", "none"))
@@ -1171,6 +1208,12 @@ def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=
         return errors
     if tree.docinfo.doctype:
         report("/", "DOCTYPE", "SVG must not depend on DTDs")
+    elif next(root.iter("{*}linearGradient", "{*}radialGradient"), None) is not None:
+        try:
+            for message in validate_svg_project_gradients(path):
+                report("/svg", "GRADIENT", message)
+        except (ParseError, LookupError, ValueError) as exc:
+            report("/", "XML_PARSE", str(exc))
     if tree.xpath('//processing-instruction("xml-stylesheet")'):
         report("/", "STYLESHEET", "External XML stylesheets are forbidden")
     raw_viewbox = root.get("viewBox", "").strip()
@@ -1461,7 +1504,7 @@ def main(argv=None):
                                  help="Allow validating spec against an outline whose approved_by_user is not true.")
         elif name == "svg":
             command.add_argument("--spec", type=Path,
-                                 help="Check that every SVG viewBox strictly matches the spec canvas.")
+                                 help="Check the SVG canvas and report static slide and template warnings.")
             command.add_argument("--asset-root", type=Path, default=None,
                                  help="Allow relative image hrefs that resolve strictly within this directory.")
         elif name == "qa":
@@ -1477,7 +1520,9 @@ def main(argv=None):
         if handler is validate_outline:
             warnings = collect_outline_warnings(args["path"], sources_dir=args.get("sources_dir"))
         elif handler is validate_spec:
-            warnings = collect_spec_warnings(args["path"])
+            warnings = collect_spec_warnings(args["path"], outline=args.get("outline"))
+        elif handler is validate_svg and args.get("spec") and not errors:
+            warnings = collect_svg_static_warnings(args["path"], spec=args["spec"])
     except ValueError as exc:
         errors = [Issue(Path("validate.py"), "$", "CLI", str(exc))]
         status = 2

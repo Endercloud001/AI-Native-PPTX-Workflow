@@ -182,7 +182,8 @@
               "FM-02",
               "FM-05",
               "FM-06",
-              "UNUSED_TEMPLATE_REF_WARNING"
+              "UNUSED_TEMPLATE_REF_WARNING",
+              "TEMPLATE_NAME_LEAK_WARNING"
             ]
           },
           "message": {

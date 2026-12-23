@@ -201,6 +201,37 @@ def test_svg_rules(tmp_path, capsys, source, rule, field):
     assert check(capsys, 1, "svg", path) == [(rule, field, 3)]
 
 
+@pytest.mark.parametrize("attributes,stop_count,expected", [
+    ('fx="200%" fy="200%"', 2, ["fx must", "fy must"]),
+    ('fx="95%" fy="90%"', 2, ["effective focus"]),
+    ('r="0"', 2, ["r must be greater than 0"]),
+    ('r="-1"', 2, ["r must be a normalized"]),
+    ('', 1, ["at least two direct <stop>"]),
+    ('fx="100%" fy="50%"', 2, []),
+])
+def test_svg_native_radial_gradient_contract(tmp_path, capsys, attributes, stop_count, expected):
+    stops = "".join(f'<stop offset="{i}" stop-color="#123456"/>' for i in range(stop_count))
+    source = svg(f'<defs><radialGradient id="sun" {attributes}>{stops}</radialGradient></defs>'
+                 '<rect width="100" height="50" fill="url(#sun)"/>')
+    path = write(tmp_path / "slide_03.svg", source)
+    assert validate.main(["svg", str(path), "--json"]) == int(bool(expected))
+    errors = json.loads(capsys.readouterr().out)["errors"]
+    assert len(errors) == len(expected)
+    for error, fragment in zip(errors, expected):
+        assert error["code"] == "GRADIENT" and error["slide_number"] == 3
+        assert 'radialGradient id="sun"' in error["message"] and fragment in error["message"]
+    assert path.read_text(encoding="utf-8") == source
+
+
+def test_svg_rejects_gradient_stroke_on_zero_height_line(tmp_path):
+    source = svg('<defs><linearGradient id="g"><stop offset="0" stop-color="#111111"/>'
+                 '<stop offset="1" stop-color="#FFFFFF"/></linearGradient></defs>'
+                 '<line x1="10" y1="20" x2="40" y2="20" stroke="url(#g)"/>')
+    path = write(tmp_path / "slide_01.svg", source)
+    errors = validate.validate_svg(path)
+    assert len(errors) == 1 and "zero intrinsic height" in errors[0].message
+
+
 def test_directory(tmp_path, capsys):
     write_raster(tmp_path / "image.png", "PNG")
     write(tmp_path / "slide_02.svg", svg('<image href="image.png"/><rect fill="url(#a)"/>'))
@@ -914,7 +945,8 @@ def test_svg_low_contrast_fm04_blocking(tmp_path, capsys):
     # Zero-false-positive cases: high contrast, translucent bg, gradient bg, image bg
     write_raster(tmp_path / "bg.png", "PNG")
     ok_svg = svg(
-        '<defs><linearGradient id="g"><stop offset="0%" stop-color="#0B0C10"/></linearGradient></defs>'
+        '<defs><linearGradient id="g"><stop offset="0%" stop-color="#0B0C10"/>'
+        '<stop offset="100%" stop-color="#FFFFFF"/></linearGradient></defs>'
         '<rect x="0" y="0" width="1920" height="1080" fill="#F8FAFC"/>'
         '<rect x="80" y="80" width="400" height="80" rx="10" fill="#1E3A8A"/>'
         '<text x="110" y="130" font-size="22" fill="#FFFFFF">White on dark badge</text>'
@@ -1120,6 +1152,7 @@ def test_outline_visual_strategy_rejects_invalid(tmp_path, capsys, outline, stra
 def _motion_spec(spec, *, slide_count=6, **motion):
     spec["slides"] = [
         dict(slide_number=i, output_svg=f"slide_{i:02}.svg", layout_pattern="grid",
+             speaker_notes="Explain why the change matters to the team.",
              action_title="Make a change", blocks=[dict(block_id="first", kind="kpi", content={})])
         for i in range(1, slide_count + 1)
     ]
@@ -1174,6 +1207,37 @@ def test_monotonous_motion_warning_suppressed_by_variety_or_small_decks(tmp_path
     assert validate.collect_spec_warnings(write(tmp_path / "g.json", "not json")) == []
 
 
+def test_short_notes_warning_without_motion_and_at_character_boundary(tmp_path, capsys, spec):
+    slides = spec["slides"]
+    slides[1]["speaker_notes"] = "  " + "字" * 24 + "\n"
+    slides[2]["speaker_notes"] = "字" * 25
+    slides[3]["speaker_notes"] = "A" + " " * 30 + "B"
+    path = write(tmp_path / "03_spec.json", spec)
+    assert validate.main(["spec", str(path), "--json"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    assert [(w["code"], w["slide_number"], w["path"]) for w in warnings] == [
+        ("SHORT_SPEAKER_NOTES_WARNING", i + 1, f"$.slides[{i}].speaker_notes") for i in (0, 1, 3)
+    ]
+
+
+def test_notes_exempt_structural_layouts_and_coexist_with_motion(tmp_path, spec):
+    data = _motion_spec(spec)
+    for slide, layout in zip(data["slides"], ["Cover", "hero_cover", "toc", "section_divider", "ending", "grid"]):
+        slide["layout_pattern"] = layout
+        del slide["speaker_notes"]
+    warnings = validate.collect_spec_warnings(write(tmp_path / "03_spec.json", data))
+    assert [w["code"] for w in warnings] == ["MONOTONOUS_MOTION_WARNING", "SHORT_SPEAKER_NOTES_WARNING"]
+    assert warnings[1]["slide_number"] == 6
+
+
+def test_notes_exempt_structural_pages_from_outline(tmp_path, capsys, spec, outline):
+    path = write(tmp_path / "03_spec.json", spec)
+    outline_path = write(tmp_path / "02_outline.json", outline)
+    assert validate.main(["spec", str(path), "--outline", str(outline_path), "--json"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    assert [(w["code"], w["slide_number"]) for w in warnings] == [("SHORT_SPEAKER_NOTES_WARNING", 2)]
+
+
 # --- V3-2: TEMPLATE_GROUNDING ---------------------------------------------------
 
 
@@ -1187,6 +1251,45 @@ def _grounding_spec(template_dir="brand", with_refs=True):
 def _plain_svg(extra=""):
     return ('<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
             f'<rect x="0" y="0" width="1280" height="720" fill="#FFFFFF"/>{extra}</svg>')
+
+
+def test_template_name_leak_cli_and_qa_report(qa_deck, capsys, spec):
+    from scripts import render_qa
+
+    deck, _, report_path, report = qa_deck
+    slides = deck / "04_slides"
+    slides.mkdir()
+    spec["theme"].update(source_type="user_template", template_dir="内部模板")
+    spec["slides"][0]["layout_pattern"] = "hero_cover"
+    spec_path = write(deck / "03_spec.json", spec)
+    path = write(slides / "slide_01.svg", _plain_svg(
+        '<defs><text>内部模板</text></defs><g data-template-ref="内部模板/el_abc">'
+        '<text x="80" y="50">来自内部<tspan>模板</tspan>的标题</text></g>'))
+    assert validate.main(["svg", str(slides), "--spec", str(spec_path), "--json"]) == 0
+    warnings = json.loads(capsys.readouterr().out)["warnings"]
+    assert [(w["code"], w["slide_number"], w["path"]) for w in warnings] == [
+        ("TEMPLATE_NAME_LEAK_WARNING", 1, "/svg/g/text")]
+    assert "内部模板" in warnings[0]["message"]
+    assert validate.main(["svg", str(path), "--spec", str(spec_path)]) == 0
+    assert "TEMPLATE_NAME_LEAK_WARNING" in capsys.readouterr().err
+    report["static_warnings"] = render_qa._collect_static_warnings(deck, True)
+    assert report["static_warnings"] == warnings
+    write(report_path, report)
+    assert check(capsys, 0, "qa", deck) == []
+
+
+def test_template_name_leak_only_checks_user_template_body_text(tmp_path):
+    spec = _grounding_spec(with_refs=False)
+    path = write(tmp_path / "slide_01.svg", _plain_svg(
+        '<defs><text>brand</text></defs><g data-template-ref="brand/el_1"><text>Public</text></g>'))
+    assert validate.collect_svg_static_warnings(path, spec=spec) == []
+    write(path, _plain_svg('<text>brand</text>'))
+    assert validate.collect_svg_static_warnings(path) == []
+    for nested in ("assets/brand/", "assets\\brand"):
+        warnings = validate.collect_svg_static_warnings(path, spec=_grounding_spec(nested, with_refs=False))
+        assert [w["code"] for w in warnings] == ["TEMPLATE_NAME_LEAK_WARNING"]
+    spec["theme"]["source_type"] = "builtin_style"
+    assert validate.collect_svg_static_warnings(path, spec=spec) == []
 
 
 def test_grounding_warns_when_template_refs_unused(tmp_path):
