@@ -23,6 +23,16 @@ Disk files inside `decks/<slug>/` are the single source of truth. Any Harness ca
 - **Single-Harness end-to-end**:
   - Run all 5 stages directly in any multimodal Harness (`skills/ppt-workflow/SKILL.md` is the canonical SSOT; Antigravity auto-discovers `.agents/skills/ppt-workflow/SKILL.md` and `AGENTS.md`).
 
+### 2.1 Heterogeneous Multi-Model Division of Labor (Empirically Validated)
+
+For production decks (`>= 8` slides), pairing models by strength maximizes visual quality while keeping token cost and latency low:
+
+| Stage | Recommended Model Role | Responsibility & Guardrails |
+| :--- | :--- | :--- |
+| **Stages 1–3** (Research + Media + Spec + Pilot) | Primary high-multimodal / web-capable model (e.g., Gemini Carbon) | Web research grounding (`S02+`), real/AI media curation (`fetch_media.py` / `generate_assets.py`), `02_outline.json`, `03_spec.json`, and pilot SVGs. **Guardrail**: constrain every content slide to `<text> <= 26` to avoid poster-style over-density. |
+| **Stage 4** (`/swarm` Chapter Authoring) | Fast coding / SVG model (e.g., DeepSeek) | Parallel authoring of disjoint slide ranges in isolated worktrees/shares. **Coordinator Prep**: pre-extract verified template `<g>` snippets via `template_onboard.py extract-element --copy-assets-to decks\<slug>\04_slides\assets --asset-href-prefix assets` and paste/reference them directly in worker briefs so template reuse (`data-template-ref`) is actually grounded rather than paper-only. |
+| **Stage 5** (Independent Visual QA) | Read-only multimodal `@verifier` | Slide-by-slide PNG inspection against `references/failure-modes-checklist.md` (100% slide-by-slide when total slides `<= 12`), recording structured findings via `render_qa.py --record-review` and verifying `validate.py qa`. |
+
 ## 3. Parallel Chapter Authoring in Orca Worktrees
 
 Because every slide is an independent file (`decks/<slug>/04_slides/slide_NN.svg`) and all global tokens are frozen in `03_spec.json`:
@@ -70,9 +80,9 @@ Before spawning `/swarm` workers, the **Coordinator** MUST finish Stages 1–3 s
 
 1. **Dispatch**: Coordinator assigns each chapter worker a disjoint slide range, exact worktree/branch path, `03_spec.json` path, and `references/svg-authoring-guide.md`.
 2. **Author & Self-Validate (Chapter Workers in Parallel)**:
-   - If reusing user template graphics, extract clean prefixed `<g>` fragments deterministically:
+   - If reusing user template graphics, embed the Coordinator's pre-extracted `<g>` snippets or extract clean prefixed `<g>` fragments deterministically (stamps `data-template-ref` and copies referenced images):
      ```powershell
-     .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<name>\elements\<file>.svg --prefix s03 --json
+     .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<name>\elements\<file>.svg --prefix s03 --copy-assets-to decks\<slug>\04_slides\assets --asset-href-prefix assets --json
      ```
    - Validate every owned slide SVG against `03_spec.json` (`viewBox` == `spec.canvas`, local `<image>` path confinement, `>= 12px` font size `FM-01`, zero `FM-08` rasterization):
      ```powershell
