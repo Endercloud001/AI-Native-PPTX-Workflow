@@ -870,7 +870,7 @@ def test_non_dict_top_level_image_slot_raises_error_instead_of_silent_ignore(
 # --- Issue #4: dual-track acquisition_mode filtering ---------------------------
 
 
-def test_web_photo_and_template_asset_slots_are_skipped_without_api_or_degradation(
+def test_non_ai_slots_are_skipped_without_api_or_degradation(
     tmp_path, monkeypatch, capsys
 ):
     clear_image_env(monkeypatch)
@@ -889,6 +889,13 @@ def test_web_photo_and_template_asset_slots_are_skipped_without_api_or_degradati
         "fallback_mode": "vector_only",
         "acquisition_mode": "template_asset",
         "resolved_asset_path": "04_slides/assets/tpl_banner.png",
+    }
+    spec["slides"][2]["image_slot"] = {
+        "prompt": "Locally supplied illustration",
+        "aspect_ratio": "16:9",
+        "fallback_mode": "vector_only",
+        "acquisition_mode": "local_asset",
+        "resolved_asset_path": "04_slides/assets/media_abc123def456.png",
     }
     spec_path = deck / "03_spec.json"
     spec_path.write_text(
@@ -913,23 +920,17 @@ def test_web_photo_and_template_asset_slots_are_skipped_without_api_or_degradati
     assert report["generated"] == 0
     assert report["cached"] == 0
     assert report["assets"] == []
-    assert report["skipped_count"] == 2
+    assert report["skipped_count"] == 3
     assert [(s["slide_number"], s["acquisition_mode"]) for s in report["skipped"]] == [
         (1, "web_photo"),
         (2, "template_asset"),
+        (3, "local_asset"),
     ]
     assert called is False
 
-    # Existing resolved_asset_path on web_photo/template_asset must remain intact.
+    # Preserve every non-AI slot, including its existing resolved_asset_path.
     reloaded = json.loads(spec_path.read_text(encoding="utf-8"))
-    assert (
-        reloaded["slides"][0]["image_slot"]["resolved_asset_path"]
-        == "04_slides/assets/media_123456789abc.jpg"
-    )
-    assert (
-        reloaded["slides"][1]["image_slot"]["resolved_asset_path"]
-        == "04_slides/assets/tpl_banner.png"
-    )
+    assert reloaded["slides"] == spec["slides"]
 
 
 def test_mixed_acquisition_modes_processes_only_ai_and_preserves_web_photo(
