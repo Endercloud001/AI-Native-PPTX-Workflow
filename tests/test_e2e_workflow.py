@@ -70,16 +70,12 @@ def test_skill_md_dual_copy_sync_contract() -> None:
     assert agents_path.is_file(), "Missing workspace .agents/skills/ppt-workflow/SKILL.md"
     assert claude_path.is_file(), "Missing workspace .claude/skills/ppt-workflow/SKILL.md"
 
-    canonical_text = canonical_path.read_text(encoding="utf-8")
-    agents_text = agents_path.read_text(encoding="utf-8")
-    claude_text = claude_path.read_text(encoding="utf-8")
-
-    # All three Harness entry copies must be 100% identical and concise (<= 160 lines)
-    assert agents_text == canonical_text, ".agents/skills/ppt-workflow/SKILL.md must be identical to skills/ppt-workflow/SKILL.md"
-    assert claude_text == canonical_text, ".claude/skills/ppt-workflow/SKILL.md must be identical to skills/ppt-workflow/SKILL.md"
-    for label, content in (("canonical", canonical_text), (".agents", agents_text), (".claude", claude_text)):
-        lines = content.splitlines()
-        assert len(lines) <= 160, f"{label} SKILL.md should stay concise (<=160 lines), got {len(lines)}"
+    # read_text() normalizes CRLF, hiding drift between the three raw files.
+    canonical_bytes = canonical_path.read_bytes()
+    for mirror in (agents_path, claude_path):
+        assert mirror.read_bytes() == canonical_bytes, f"{mirror} must be byte-identical to {canonical_path}"
+    content = canonical_bytes.decode("utf-8")
+    assert len(content.splitlines()) <= 160
 
     # Core CLI commands that must stay documented identically in all 3 copies
     required_cli_tokens = (
@@ -138,6 +134,11 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         "p0_count",
         "passed",
         "00_raw/",
+        "Coordinator",
+        "Researcher",
+        "Art Director",
+        "Slide Authors",
+        "local_asset",
         "templates/_inbox/",
         "--apply",
         "references/source-research-contract.md",
@@ -146,19 +147,23 @@ def test_skill_md_dual_copy_sync_contract() -> None:
         "references/failure-modes-checklist.md",
     )
 
-    for label, content in (("canonical", canonical_text), (".agents", agents_text), (".claude", claude_text)):
-        for token in required_cli_tokens:
-            assert token in content, f"{label} SKILL.md missing core CLI command: {token}"
-        positions: list[int] = []
-        for num in stage_numbers:
-            match = re.search(rf"^#{{2,3}}\s+Stage\s+{num}\b", content, re.MULTILINE)
-            assert match is not None, f"{label} SKILL.md missing heading for Stage {num}"
-            positions.append(match.start())
-        assert positions == sorted(positions), f"{label} SKILL.md stage headings out of order: {positions}"
-        for token in required_gate_tokens:
-            assert token in content, f"{label} SKILL.md missing gate/contract token: {token}"
-        for forbidden in ("invoke_subagent", "mcp__", "antigravity_", "codex_tool", "dsh_tool", "create_goal"):
-            assert forbidden not in content, f"{label} SKILL.md must not reference {forbidden!r}"
+    for token in required_cli_tokens + required_gate_tokens:
+        assert token in content, f"SKILL.md missing contract token: {token}"
+    for forbidden in ("invoke_subagent", "mcp__", "antigravity_", "codex_tool", "dsh_tool", "create_goal"):
+        assert forbidden not in content, f"SKILL.md must not reference {forbidden!r}"
+
+    sections = re.split(r"^#{2,3}\s+Stage\s+(\d+)\b", content, flags=re.MULTILINE)
+    assert tuple(map(int, sections[1::2])) == stage_numbers
+    stages = dict(zip(stage_numbers, sections[2::2], strict=True))
+    assert r'ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"' in stages[1]
+    assert "01_sources/KEY_FACTS_ANCHOR.md" in stages[1]
+    assert r"06_output\pilot.pptx" in stages[3] and "--out-dir" in stages[3]
+    for number in (3, 5):
+        stage = stages[number]
+        assert "Independent Critic" in stage and "fresh" in stage and "read-only" in stage
+        assert stage.index("render_qa.py") < stage.index("Pre-Gate Critic Pass")
+    assert stages[3].index("Pre-Gate Critic Pass") < stages[3].index("GATE 2 — MANDATORY PAUSE")
+    assert stages[5].index("Pre-Gate Critic Pass") < stages[5].index("--record-review")
 
 
 def test_orca_yaml_shares_venv_and_templates() -> None:

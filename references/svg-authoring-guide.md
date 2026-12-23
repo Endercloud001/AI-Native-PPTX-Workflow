@@ -55,6 +55,37 @@ Use standard vector primitives that map 1:1 to editable PowerPoint shapes:
   - When validating template SVGs directly (which reference sibling `../assets/`), pass `--asset-root templates\<name>` to `scripts\validate.py svg`.
 - Vector icons are available under `templates/icons/chunk-filled/*.svg` (compact, single-color vector paths that scale cleanly at any size).
 
+### Background and footer layers
+
+1. **Every template background `<image>` needs an opaque base.** Start `<g id="bg">`
+   with a full-canvas `<rect>` at `(0,0)` in the theme's dark or primary color.
+   Keep the group and base fully opaque so transparent RGBA edges cannot show gray in WPS.
+   Place the extracted background fragment above that base.
+2. **On dark backgrounds or complex illustrations**, overlay the bottom **12%** of the
+   canvas with a semi-transparent vertical fade. Set `y = 0.88 × height` and
+   `height = 0.12 × height`. Paint the fade above the image and below the footer text.
+   Use a rectangle filled with `linearGradient`. SVG `<mask>` fails FM-08.
+
+Example for 1280 × 720 with a light footer. Substitute the actual asset or extracted
+group and keep its `data-template-ref`. Verify footer contrast on the rendered PNG.
+
+```xml
+<defs>
+  <linearGradient id="footer-fade" x1="0" y1="0" x2="0" y2="1">
+    <stop offset="0" stop-color="#101828" stop-opacity="0"/>
+    <stop offset="1" stop-color="#101828" stop-opacity="0.85"/>
+  </linearGradient>
+</defs>
+<g id="bg">
+  <rect x="0" y="0" width="1280" height="720" fill="#101828"/>
+  <image href="assets/img_0123456789ab.png" x="0" y="0" width="1280" height="720"/>
+  <rect x="0" y="633.6" width="1280" height="86.4" fill="url(#footer-fade)"/>
+</g>
+<g id="footer">
+  <text x="64" y="688" font-size="16" fill="#FFFFFF">[S01]</text>
+</g>
+```
+
 ## 5. Data Charts, Diagrams & Image Slot Fallback
 
 - Default to pure vector SVG charts (bar, horizontal bar, KPI cards, grouped bars, trend polylines with explicit data labels) and vector architecture/flow diagrams (`<rect>` nodes + `<line>`/`<path>` connectors) so numbers and labels remain editable in PowerPoint.
