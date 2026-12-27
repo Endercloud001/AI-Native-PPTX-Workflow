@@ -893,6 +893,8 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             )
 
         notes_written = _finalize_deck_notes(temp_deck, plans)
+        if attempt:
+            attempt.package_sha256 = release_evidence.file_digest(temp_deck)
         try:
             native_text = audit_native_text(temp_deck, [(p.slide_number, p.svg_path) for p in plans])
         except ValueError as exc:
@@ -902,6 +904,8 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
         outline_path = slides_dir.parent / "02_outline.json"
         claim_evidence = {"errors": [], "manual_review": [], "landings": []}
         if outline_path.exists():
+            if attempt:
+                release_evidence.check_approved_sizes(release_evidence.read(outline_path), plans, native_text)
             claim_evidence = audit_claims(slides_dir.parent, release_evidence.read(outline_path),
                                           spec, [p.slide_number for p in plans], native_text)
             if claim_evidence["errors"]:
@@ -939,6 +943,8 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 height_px=int(canvas["height_px"]),
                 theme=spec["theme"],
             )
+            if attempt:
+                attempt.backup_sha256 = release_evidence.file_digest(temp_backup)
             _verify_backup(temp_backup, plans)
 
         if attempt:

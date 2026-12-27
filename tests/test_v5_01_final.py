@@ -71,3 +71,34 @@ def test_v5_01_report_all_independent_release_blockers(reviewed):
     errors = " ".join(check_release(deck, "render"))
     for expected in ("Gate 2", "current-final", "deck.pptx", "inputs"):
         assert expected in errors, errors
+
+
+@pytest.mark.parametrize("role", ["source", "page_number"])
+def test_v5_02_approved_point_cannot_use_folio_size(reviewed, role):
+    approve_pilot(reviewed)
+    path = reviewed / "04_slides/slide_03.svg"
+    text = path.read_text("utf8").replace('font-size="24"', f'font-size="12" data-text-role="{role}"')
+    path.write_text(text, encoding="utf8")
+    errors = build(reviewed, ok=False)["errors"]
+    assert "FM-01" in str(errors) and "slide 3" in str(errors)
+
+
+def test_v5_01_concurrent_replacement_cannot_become_current(reviewed, monkeypatch):
+    from scripts import build_pptx
+    from scripts.release_evidence import check_release
+    from pptx import Presentation
+
+    approve_pilot(reviewed)
+    alternate = Path(build(reviewed, "--slides", "1-3")["pptx_path"])
+    wrong = Presentation(alternate)
+    wrong.slides[-1].shapes[-1].text = "Wrong plan"
+    wrong.save(alternate)
+    replace = build_pptx.os.replace
+    def swap(src, dst):
+        replace(src, dst)
+        if Path(dst) == reviewed / "06_output/deck.pptx":
+            Path(dst).write_bytes(alternate.read_bytes())
+    monkeypatch.setattr(build_pptx.os, "replace", swap)
+    with pytest.raises(build_pptx.BuildError, match="publication"):
+        build_pptx.build_deck(reviewed)
+    assert check_release(reviewed, "render")

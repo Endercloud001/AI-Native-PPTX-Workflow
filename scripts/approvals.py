@@ -195,6 +195,13 @@ def gate2_record(deck, *, pending=None):
         for name, value in shown["archive"].items():
             if file_digest(archive / name) != value:
                 raise ValueError(f"Damaged pilot archive: {name}")
+        archived = read(archive / "qa_report.json")
+        render_id = archived["render_id"]
+        receipt = read(root.parent / "reviews" / (render_id + ".json"))
+        if (receipt.get("sha256") != digest(archived)
+                or (root.parent / "rejected" / (archived["build_id"] + ".json")).exists()
+                or read(root.parent / "packets" / (render_id + ".json")) != read(archive / "packet.json")):
+            raise ValueError("A later review superseded the displayed pilot")
         if pending is not None:
             if token != pending or (archive / "approval.json").exists():
                 raise ValueError("Expired presentation")

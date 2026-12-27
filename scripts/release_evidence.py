@@ -150,8 +150,11 @@ class BuildAttempt:
             raise ValueError("Build inputs changed during conversion. Rebuild before rendering.")
 
     def finish(self, output, backup, report):
-        self.record.update(status="success", finished_at=now(), pptx_sha256=file_digest(output),
-                           backup_sha256=file_digest(backup) if backup else None,
+        if (file_digest(output) != self.package_sha256
+                or (backup and file_digest(backup) != self.backup_sha256)):
+            raise ValueError("PPTX publication mismatch: staged and installed bytes differ")
+        self.record.update(status="success", finished_at=now(), pptx_sha256=self.package_sha256,
+                           backup_sha256=self.backup_sha256 if backup else None,
                            manual_review=report["native_text"]["manual_review"] + report["claim_evidence"]["manual_review"],
                            contrast_review=report["contrast"]["manual_review"],
                            landings=report["claim_evidence"]["landings"], density=report["density"])
@@ -229,3 +232,29 @@ def check_release(deck: Path, purpose: str) -> list[str]:
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
         errors.append(f"Final build evidence: {exc}")
     return errors
+
+
+def check_approved_sizes(outline, plans, native_text):
+    """Enforce role floors even when the SVG labels an approved sentence as a folio."""
+    for plan in plans:
+        n = plan.slide_number
+        page = outline["slides"][n-1]
+        runs = [r for r in native_text["runs"] if r["slide_number"] == n]
+        text, ranges = "", []
+        for run in runs:
+            start = len(text)
+            text += _compact(run["text"])
+            ranges.append((start, len(text), run))
+        for phrase, floor in [(page["action_title"], 18), *((p, 12) for p in page["key_points"])]:
+            term = _compact(phrase)
+            pos = text.find(term)
+            if pos < 0:
+                raise ValueError(f"Gate 1 slide {n}: missing approved native text {phrase!r}")
+            while pos >= 0:
+                for start, end, run in ranges:
+                    if start < pos + len(term) and pos < end:
+                        run["min_pt"] = max(run["min_pt"], floor)
+                        if run["font_pt"] is None or run["font_pt"] < floor:
+                            raise ValueError(f"FM-01 slide {n} block {run['block_id']}: "
+                                             f"approved text {phrase!r} requires {floor} pt")
+                pos = text.find(term, pos + 1)

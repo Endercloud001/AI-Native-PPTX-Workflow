@@ -116,3 +116,11 @@ def test_v5_01_red_line_requires_new_build(reviewed):
     with pytest.raises(ValueError, match="rebuild"):
         pilot_review(deck, report)
     cli(deck, "show-2", ok=False)
+
+
+def test_v5_01_new_red_line_revokes_shown_pilot(reviewed):
+    token = cli(reviewed, "show-2")["snapshot"]
+    report = json.loads((reviewed / "05_qa/qa_report.json").read_bytes())
+    pilot_review(reviewed, report, defect=True)
+    cli(reviewed, "approve-2", "--snapshot", token, "--reply", "同意", ok=False)
+    assert not json.loads((reviewed / "03_spec.json").read_bytes())["pilot_approved_by_user"]
