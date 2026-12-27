@@ -44,7 +44,7 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Emu
 
-from scripts import contract_versions, release_evidence, validate
+from scripts import contract_versions, motion_audit, release_evidence, validate
 from scripts.density import native_density
 from scripts.native_text import audit_native_text
 from scripts.claim_evidence import audit_claims
@@ -398,6 +398,7 @@ def inspect_pptx(pptx_path: Path, *, scenario: str = "live_talk") -> dict[str, A
                 "slide_number": index,
                 "text_count": len(texts),
                 "density": native_density(slide.element, scenario),
+                "motion": motion_audit.native_motion(slide.element),
                 "sample_texts": texts[:5],
                 "non_picture_shapes": non_picture,
                 "picture_shapes": pictures,
@@ -907,10 +908,12 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             raise BuildError(native_text["errors"])
         outline_path = slides_dir.parent / "02_outline.json"
         claim_evidence = {"errors": [], "manual_review": [], "landings": []}
+        outline = {}
         if outline_path.exists():
+            outline = release_evidence.read(outline_path)
             if attempt:
-                release_evidence.check_approved_sizes(release_evidence.read(outline_path), plans, native_text)
-            claim_evidence = audit_claims(slides_dir.parent, release_evidence.read(outline_path),
+                release_evidence.check_approved_sizes(outline, plans, native_text)
+            claim_evidence = audit_claims(slides_dir.parent, outline,
                                           spec, [p.slide_number for p in plans], native_text)
             if claim_evidence["errors"]:
                 raise BuildError(claim_evidence["errors"])
@@ -939,6 +942,12 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             raise BuildError(
                 f"Assembled deck has {deck_info['slide_count']} slide(s), "
                 f"expected {len(plans)}"
+            )
+        motion_report = {}
+        if motion_enabled:
+            motion_report["motion_audit"] = motion_audit.native_summary(
+                spec, outline, [p.slide_number for p in plans],
+                (item["motion"] for item in deck_info["slides"]),
             )
 
         if backup_path is not None and temp_backup is not None:
@@ -985,6 +994,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
         "is_native_editable": bool(deck_info["is_native_editable"]),
         "transitions_applied": transitions_applied,
         "animated_slides": animated_slides,
+        **motion_report,
     }
 
 
@@ -1097,6 +1107,8 @@ def main(argv: list[str] | None = None) -> int:
             "Native editable: "
             + ("yes" if report["is_native_editable"] else "no")
         )
+        for warning in report.get("motion_audit", {}).get("warnings", []):
+            print(f"WARNING [{warning['code']}] {motion_audit.warning_message(warning)}", file=sys.stderr)
     return 0
 
 

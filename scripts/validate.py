@@ -1155,8 +1155,8 @@ def collect_spec_warnings(path, *, outline=None) -> list[dict]:
     slides = data.get("slides")
     if not isinstance(slides, list) or not all(isinstance(slide, dict) for slide in slides):
         return []
-    warnings = _motion_warnings(path, slides, data.get("motion"))
     outline_slides = (_load_spec_dict(outline) or {}).get("slides")
+    warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
     for i, slide in enumerate(slides):
         if _is_structural_slide(slide):
             continue
@@ -1176,7 +1176,25 @@ def collect_spec_warnings(path, *, outline=None) -> list[dict]:
     return warnings
 
 
-def _motion_warnings(path, slides, motion):
+def _motion_warnings(path, slides, motion, outline_slides=None):
+    warnings = _monotonous_motion_warnings(path, slides, motion)
+    if not any("transition" in s or s.get("group_animations") for s in slides):
+        return warnings
+    if __package__:
+        from .motion_audit import planned_warnings, warning_message
+    else:
+        from motion_audit import planned_warnings, warning_message
+    chapters = outline_slides if isinstance(outline_slides, list) else []
+    for issue in planned_warnings(slides, motion, chapters):
+        number = issue["pages"][-1]
+        field = "group_animations" if "groups" in issue else "transition"
+        warnings.append({**issue, "file": str(path), "slide_number": number,
+                         "path": f"$.slides[{number - 1}].{field}", "evidence": "plan",
+                         "message": "Planned motion. " + warning_message(issue)})
+    return warnings
+
+
+def _monotonous_motion_warnings(path, slides, motion):
     if not isinstance(motion, dict) or len(slides) < 6:
         return []
     default_transition = str(motion.get("default_transition", "fade"))
