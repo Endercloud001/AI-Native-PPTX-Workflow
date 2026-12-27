@@ -267,3 +267,54 @@ $env:GEMINI_API_KEY = "<your-key>"
 | 正文页触发 `SHORT_SPEAKER_NOTES_WARNING` | 备注缺失或不足 25 个有效字符 | 补充讲解所需的数字口径或上下文 |
 | `validate.py svg` 拦截径向渐变 | 焦点越界、半径非正或色标少于两个 | 按转换器返回的诊断修改 `<radialGradient>`，再跑 SVG 校验 |
 | `validate.py svg --spec` 拦截 | SVG `viewBox` 与 `03_spec.json` `canvas` 不一致、`<image>` 路径越界、字号 `< 12px` 或含禁用滤镜 | 按报错路径与错误码修正对应 `04_slides/slide_NN.svg` 后重检；若是在单独校验引用 `../assets/` 的模板 SVG，需补充 `--asset-root templates\<name>` |
+
+## 4. 实验记录样表 · 中断交接
+
+交接前先停写。主控在目标项目根目录准备 `before.json`，恢复时另存 `after.json`。下例是三页合成项目的填表样例，模型名和耗时均为示意值。人员 ID 要与当轮独审包一致，换模型只改 `model`。
+
+```json
+{
+  "task_id": "trial-17",
+  "active_seconds": 70,
+  "waiting_seconds": 40,
+  "revision_budget": {"limit": 3, "used": 1},
+  "roles": [
+    {"role": "coordinator", "id": "Owner", "model": "fixture-1", "pages": [], "writes": []},
+    {"role": "researcher", "id": "Research", "model": "fixture-1", "pages": [], "counterexample": "01_sources/counterexample.png", "writes": ["01_sources/KEY_FACTS_ANCHOR.md", "01_sources/counterexample.png"]},
+    {"role": "art_director", "id": "Designer", "model": "fixture-1", "pages": [1, 2], "writes": []},
+    {"role": "author", "id": "Writer", "model": "fixture-1", "pages": [3], "writes": ["04_slides/slide_03.svg"]},
+    {"role": "critic", "id": "Critic", "model": "fixture-1", "pages": [], "writes": []}
+  ]
+}
+```
+
+研究者须交非空的必留项文档，并在 `counterexample` 指向可解码的反例图。首次登记时两份文件均须列入研究者的 `writes`。美术负责人领样页，门 2 有效后，作者才可互斥领取其余原页。主控独占大纲、规格、构建、渲染和签收。独审不能兼任研究者、制页者或主控，另开只读隔离会话，只给[职责指南](../references/orca-parallel-guide.md)规定的四类附件。交接记录留在主控侧。
+
+```powershell
+$deck = "decks\<slug>"
+$result = .\.venv\Scripts\python.exe scripts\handoff.py $deck --record before.json --json
+if ($LASTEXITCODE -ne 0) { throw ($result -join "`n") }
+$before = $result | ConvertFrom-Json
+$before.id
+# 恢复时从上次记录取回 64 位 ID，填好 after.json 后运行
+.\.venv\Scripts\python.exe scripts\handoff.py $deck --record after.json --before $before.id --json
+if ($LASTEXITCODE -ne 0) { throw "交接复核失败，请按上方错误修正登记。" }
+```
+
+| 核对项 | 中断前 | 恢复后 |
+| --- | --- | --- |
+| 提交与入口技能 | `snapshot.commit` 和 `skills` 三份 SHA-256 | 核对提交及技能差异，镜像失配即停止 |
+| 原页、角色和模型版本 | 样页 1、2，作者领原页 3 | 换模型后复核 `owners`，重复领页或自审即停止 |
+| 素材与写入 | `files` 中的原件、反例图、清单及 SVG 摘要 | 对照 `changes.files`，各角色在 `writes` 中列新增、修改的相对路径，另用 `deletes` 列出上次有、本次已删的文件 |
+| 人工修订预算、累计活跃与等待 | 已用 1/3 轮，70 秒、40 秒 | 例示为 1/3 轮，70 秒、70 秒。自动返修轮次另查 `evidence.repairs` |
+| 两门、构建、图证与历史结论 | 保存 `id` 和 `evidence` | 查 `recovery.valid`、`next_step`、`redo` 和 `blockers`。丢失原页 3 的 PNG 后要重渲染、独审与签收 |
+
+脚本只在项目的 `.handoff/<id>.json` 留档。人员、模型、工时和写入者由主控登记，脚本核对文件字节和授权范围，不能识别实际操作键盘的人。当前独审包在待审时也要核对 `creators`。换人领页不会改掉现有 SVG 的作者。开发副本从 1.1 迁至 1.2 后，先清空作者领页和写入列表，按同一任务 ID 核对迁移前后清单，从门 1 重启。自动添加图片槽位标记后，原作者仍不能独审该页。旧报告留作追溯，交接命令无签收权限。
+
+**人工观察单列。** 另记实机、原页、审查者、画面证据及退回意见。用鲸鱼照片解释“养鱼”软件的反例，须由独立审查者看图判断，并指出哪张产品界面能证明功能。自动化测试不计入这项实测。
+
+### T20 真机反例记录
+
+2026 年 12 月 27 日，研究者 `trialresearch` 提供“设置投喂计划”和“查看投喂记录”两项事实，以及 [NOAA Fisheries 的座头鲸照片](https://www.fisheries.noaa.gov/species/humpback-whale)。美术负责人 `t20art` 将照片放在原页 1 右侧。主控用 WPS COM 渲染 1920 × 1080 的诊断页，批次为 `c05e04c580ac4f21aacac7db0e4b3e7a`。
+
+独审 `featurecritic` 只收到事实锚点、规格、检查表和实图。两项文字都可读，但图中只有跃出海面的鲸，无法核实软件功能。独审退回原页 1，要求展示能看清投喂计划和投喂记录两个入口的产品界面。主控复看联系表和原图后维持退回结论。此例只测错误画面能否被识别，未取得交付签收。

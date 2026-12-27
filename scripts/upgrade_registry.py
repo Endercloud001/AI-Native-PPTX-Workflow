@@ -40,8 +40,8 @@ def _acceptance(record, previous):
     return revision
 
 
-def require_upgrade() -> dict[str, str]:
-    """Return exactly the two revisions to bind into this migration's journal."""
+def registered_versions() -> dict[str, str]:
+    """Read the immutable release pair for historical comparison only."""
     try:
         previous = registry.registered_11()
         raw = registry.release_bytes(registry.ROOT / RECORD)
@@ -60,6 +60,17 @@ def require_upgrade() -> dict[str, str]:
             if (schema != git("show", f"{revision}:{name}").replace(b"\r\n", b"\n")
                     or json.loads(schema)["properties"]["schema_version"]["const"] != DEVELOPMENT):
                 raise ValueError(f"Different or incomplete 1.2 contract: {name}")
+        return {CURRENT: previous, DEVELOPMENT: revision}
+    except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
+        raise registry.MigrationClosed(f"Unverified 1.2 registration: {exc}") from exc
+
+
+def require_upgrade() -> dict[str, str]:
+    """Only the registered tools may publish or roll back a migration."""
+    try:
+        versions = registered_versions()
+        revision = versions[DEVELOPMENT]
+        git = registry._git
         paths = (*registry.TOOL_PATHS, "contracts/v1.2/*.schema.json")
         changes = (git("diff", "--no-ext-diff", "--name-only", revision, "HEAD", "--", *paths)
                    + git("diff", "--no-ext-diff", "--name-only", revision, "--", *paths)
@@ -67,7 +78,7 @@ def require_upgrade() -> dict[str, str]:
         if changes:
             raise ValueError(f"Different tools or contracts from {revision}: "
                              + changes.decode(errors="replace").strip())
-        return {CURRENT: previous, DEVELOPMENT: revision}
+        return versions
     except (OSError, ValueError, RuntimeError, TypeError, KeyError) as exc:
         raise registry.MigrationClosed(f"Production 1.2 upgrade closed (#46). {exc}. "
                                        "--development requires an isolated copy.") from exc
