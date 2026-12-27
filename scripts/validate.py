@@ -285,7 +285,7 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
                         from .layout_decision import check_layout_plan
                     else:
                         from layout_decision import check_layout_plan
-                    for message in check_layout_plan(data):
+                    for message in check_layout_plan(data, deck=path.parent):
                         errors.append(Issue(path, "$.slides", "LAYOUT_DECISION", message))
                 except (KeyError, ValueError, OSError, TypeError) as exc:
                     errors.append(Issue(outline_path, "$.approved_by_user", "GATE1",
