@@ -105,7 +105,9 @@
                     "FM-05",
                     "FM-06",
                     "FM-07",
-                    "FM-08"
+                    "FM-08",
+                    "SEMANTIC",
+                    "TEMPLATE"
                   ]
                 },
                 "severity": {
@@ -132,7 +134,9 @@
                       "FM-02",
                       "FM-03",
                       "FM-04",
-                      "FM-08"
+                      "FM-08",
+                      "SEMANTIC",
+                      "TEMPLATE"
                     ]
                   }
                 }

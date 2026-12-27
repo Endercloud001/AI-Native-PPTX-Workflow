@@ -58,3 +58,17 @@ $people = @('--author','Maker','--critic','Reader','--coordinator','Owner','--is
 主控先执行 `--observe`，再用 `--observations --json` 查看每批的 `raw_path`、原消息摘要、逐页记录、问题和格式错误。无法解析的原话仍在原路径，状态为 `pending_organization`。签名原话不可直接修改，证据需补全时重新派审并保留旧记录。中断后以同一事件重试收件。
 
 `ready` 只表示可以提交评分。涉及细字、颜色或压线争议时须回到原尺寸 PNG，`viewed_px` 填实际查看尺寸。仅写“已覆盖”“ok”等内容会被拦截。主控的 `--review-file` 须带上当前 `observation_id`，逐页列出原问题编号和对应处置。错误取色导致写评失败时，从原图重取相邻像素，只修正评分文件。原有的 Q17、Q26 仍可从 `--observations` 查到，重交相同处置不会重复入账。回归见 [观察与评分测试](../tests/test_v6_critic_observations.py)。
+
+## 跨批次问题与复验
+
+当样页从 1、6、26 换成 1、6、25，Q26 仍出现在新包 `pending_ids` 中。全项目先重放每份签名原件和处置，再检查本轮原页。未评分的发现、未整理原话、待复验 P0、缺少证据的 P1 都会阻断。旧的 `FM-01` 至 `FM-08` 沿用原定义。连续三页同色符号换义用 `code="SEMANTIC"`、`page_numbers=[14,15,16]` 和 `severity="P0"`，在主问题所在页记录一次。缺少必需模板职责用 `TEMPLATE` 和 `P0`。P1 若要保留，当前批次须有对应的独立观察，主控在 `retain` 处置里填具体 `evidence` 和 `reason`。
+
+修复后重新构建、渲染和派审。独审在所涉及每一页的 `rechecks` 数组写入下列记录，`previous_event_sha256` 来自原发现所在的 `--observations` 条目。主控在对应页提交同一编号、级别、代码和 `action="resolve"`。仅换审或重渲染同一张图不会结案。
+
+```json
+{"issue_id":"Q26","previous_event_sha256":"<原事件摘要>","result":"resolve","observation":"右下角刻度与章名已相隔两行"}
+```
+
+原第 26 页移至第 25 页时，先按新页序重新通过门 1。独审复验和主控处置同时附 `page_mapping`，例如 `{"26":25}`，主控在 `evidence` 描述映射。系统核对新旧获批页标题。整页删除后用 `{"26":null}` 和 `withdraw`，在剩余页记录复核，须有新批准、原页标题消失、页数减少、撤销证据和独立复验。
+
+消息损坏时，原 PNG 保存在 `06_output/review/originals/<sha256>.png`。由新派独审核对这些原图，在新回复顶层 `clarifies` 数组加入 `{"event_sha256":"<原消息摘要>","original_pngs":{"26":"<原图摘要>"},"reason":"原消息被截断，按原图重新逐页复查"}`。原图映射须与旧条目的 `original_pngs` 完全匹配。新回复覆盖原批次每页，复述已知问题及原级别。更正只解除格式待整理状态，已报 P0 仍须单独复验。回归见 [跨批次问题测试](../tests/test_v6_critic_issues.py)。

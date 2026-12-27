@@ -16,6 +16,7 @@ def exclusive(deck):
 
 def _facts(deck, report):
     from scripts.review_packet import _attachments
+    from scripts.critic_issues import approved_outline
 
     if project_version(deck) != CANDIDATE or report.get("schema_version") != CANDIDATE:
         raise ValueError("Expected a candidate review")
@@ -28,9 +29,9 @@ def _facts(deck, report):
                    for block in slides[n]["blocks"] for item in block.get("evidence", [])]
         facts.append(dict(slide_number=n, png_sha256=p["png_sha256"], png_path=p["png_path"],
                           width=p["width"], height=p["height"], anchors=anchors))
-    return dict(build_id=build["build_id"], render_id=report["render_id"], purpose=build["purpose"],
+    return dict(build_id=build["build_id"], pptx_sha256=report["pptx_sha256"], render_id=report["render_id"], purpose=build["purpose"],
                 rendered_at=report["rendered_at"], attachments=_attachments(deck, report),
-                required_pages=sorted(build["pages"]), page_facts=facts)
+                required_pages=sorted(build["pages"]), page_facts=facts, approval=approved_outline(deck))
 
 
 def _verified(deck, request, event_id):
@@ -149,7 +150,8 @@ def dispatch(deck, report, identities, event_id, supersedes, reason, binding_onl
                 raise ValueError("Expected active packet and explicit revocation reason")
         elif reason or (last and not _receipt(deck, last)):
             raise ValueError("Pending receipt: use --supersedes with --reason for reassignment")
-        request = dict(**facts, **identities, pending_ids=sorted(_ledger(deck)[1]["unresolved"]),
+        from scripts.critic_issues import pending
+        request = dict(**facts, **identities, pending_ids=sorted(pending(deck, _ledger(deck)[1])),
                        previous=digest(last) if last else None, supersedes=supersedes, reason=reason)
         if binding_only:
             return request
@@ -191,6 +193,8 @@ def receive(deck, report, event_id):
         if not saved:
             rows[-1]["observation_sha256"] = digest(event)
             atomic(root(deck) / "dispatches.json", rows)
+        from scripts.critic_observations import keep_unparsed_images
+        keep_unparsed_images(deck, packet, event)
         return event
 
 

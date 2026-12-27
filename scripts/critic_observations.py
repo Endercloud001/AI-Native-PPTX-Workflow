@@ -28,12 +28,16 @@ def _invalid_constant(token):
 
 def _inspect(deck, packet, event):
     path = root(deck) / "observations" / (packet["packet_id"] + ".json")
-    errors, pages, findings = [], [], []
+    errors, pages, findings, clarifies = [], [], [], []
     try:
         body = json.loads(event["text"], object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
         if not isinstance(body, dict) or not isinstance(body.get("pages"), list):
             raise ValueError("Expected an array of original pages")
         pages = body["pages"]
+        clarifies = body.get("clarifies", [])
+        if not isinstance(clarifies, list) or not all(
+                isinstance(c, dict) and isinstance(c.get("event_sha256"), str) for c in clarifies):
+            raise ValueError("Expected clarification references")
     except (ValueError, RecursionError) as exc:
         errors.append(str(exc))
     expected = {p["slide_number"]: p for p in packet["page_facts"]}
@@ -57,7 +61,7 @@ def _inspect(deck, packet, event):
         if not isinstance(issues, list):
             errors.append(f"Page {n} needs an explicit issues array")
             continue
-        if issues or row.get("contrast") or DETAIL.search(str(row.get("observation", ""))):
+        if issues or row.get("rechecks") or row.get("contrast") or DETAIL.search(str(row.get("observation", ""))):
             if size != [original["width"], original["height"]]:
                 errors.append(f"Page {n} requires inspection at original PNG dimensions")
         for issue in issues:
@@ -71,10 +75,27 @@ def _inspect(deck, packet, event):
                              ("slide_number", "object", "location", "observation", "viewed_px", "png_sha256")}})
     if missing := expected.keys() - seen:
         errors.append(f"Missing original pages {sorted(missing)}")
-    return dict(packet_id=packet["packet_id"], render_id=packet["render_id"],
+    return dict(packet_id=packet["packet_id"], render_id=packet["render_id"], approval=packet["approval"],
                 build_id=packet["build_id"], event_id=event["id"], event_sha256=digest(event),
+                original_pngs={str(n): page["png_sha256"] for n, page in expected.items()}, clarifies=clarifies,
                 raw_path=path.relative_to(deck).as_posix(), pages=pages, findings=findings,
                 errors=errors, status="pending_organization" if errors else "ready")
+
+
+def keep_unparsed_images(deck, packet, event):
+    """Retain the originals a later isolated reviewer needs to clarify a broken reply."""
+    if not _inspect(deck, packet, event)["errors"]:
+        return
+    from scripts.approvals import local
+    from scripts.fetch_media import _atomic_write_bytes
+    from scripts.release_evidence import file_digest
+    for page in packet["page_facts"]:
+        target = local(root(deck) / "originals" / (page["png_sha256"] + ".png"))
+        if not target.exists():
+            source = local(deck / "05_qa" / page["png_path"])
+            _atomic_write_bytes(target, source.read_bytes())
+        if file_digest(target) != page["png_sha256"]:
+            raise ValueError("Changed original PNG during observation archive")
 
 
 def history(deck):

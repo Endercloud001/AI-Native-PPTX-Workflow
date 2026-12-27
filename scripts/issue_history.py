@@ -7,8 +7,10 @@ from scripts.approvals import atomic, digest, local, now, read
 from scripts.render_evidence import check_render
 
 
-def _severity(item, code, action):
+def _severity(item, code, action, *, candidate=False):
     defaults = {f"FM-{n:02}": "P1" if n in (5, 6, 7) else "P0" for n in range(1, 9)}
+    if candidate:
+        defaults.update(SEMANTIC="P0", TEMPLATE="P0")
     if code not in defaults:
         raise ValueError(f"Invalid failure code {code}")
     severity = item.get("severity", "P0" if action == "escalate" else defaults[code])
@@ -29,6 +31,7 @@ def _text(item, field):
 
 
 def _submission(report, review):
+    candidate = report.get("schema_version") == "1.3"
     if not isinstance(review, dict) or review.get("role") != "coordinator":
         raise ValueError("Only the coordinator may record dispositions")
     coordinator = _text(review, "coordinator")
@@ -52,9 +55,10 @@ def _submission(report, review):
             raise ValueError(f"{key}: unknown original slide_number {n}")
         if n not in inspected:
             raise ValueError(f"{key}: page {n} missing from inspected_pages")
-        if event["action"] not in {"open", "retain", "escalate", "resolve"}:
+        if (event["action"] not in {"open", "retain", "escalate", "resolve"}
+                and not (candidate and event["action"] == "withdraw")):
             raise ValueError(f"{key}: invalid action")
-        event.update(slide_number=n, severity=_severity(item, event["code"], event["action"]),
+        event.update(slide_number=n, severity=_severity(item, event["code"], event["action"], candidate=candidate),
                      coordinator=coordinator,
                      render_id=report["render_id"], build_id=report["build_id"],
                      png_sha256=pages[n]["png_sha256"])
@@ -64,6 +68,10 @@ def _submission(report, review):
         for field in ("location", "evidence", "fix"):
             if field in item:
                 event[field] = _text(item, field)
+        if candidate:
+            event["observation_id"] = _text(review, "observation_id")
+            if "page_mapping" in item:
+                event["page_mapping"] = item["page_mapping"]
         if key in decisions and decisions[key] != event:
             raise ValueError(f"Conflicting dispositions for issue_id {key}")
         decisions[key] = event
@@ -98,10 +106,13 @@ def _snapshot(report, active):
 
 
 def unresolved_blockers(deck, report: dict) -> list[str]:
-    """Explain unreviewed carryovers, open P1s and P0s on the rendered original pages."""
+    """Check every original page on 1.3, retaining the legacy scope for old reports."""
     try:
         _, history = _ledger(deck)
-    except (OSError, ValueError) as exc:
+        if report.get("schema_version") == "1.3":
+            from scripts.critic_issues import blockers
+            return blockers(Path(deck).resolve(), report, history)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         return [f"Invalid issue history: {exc}"]
     active = history["unresolved"]
     pages = _snapshot(report, active)
@@ -125,6 +136,10 @@ def unresolved_blockers(deck, report: dict) -> list[str]:
 def record_dispositions(deck, report: dict, review: dict) -> dict[int, list[dict]]:
     """Commit one coordinator submission and return current issues by original page."""
     deck = Path(deck).resolve()
+    from scripts.contract_versions import CANDIDATE, project_version
+    if project_version(deck) == CANDIDATE:
+        from scripts.critic_issues import record
+        return record(deck, report, review)
     try:
         check_render(deck, report)
         archive = deck / "06_output/review"
