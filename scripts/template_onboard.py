@@ -1547,6 +1547,9 @@ def _main_onboard(argv: list[str]) -> int:
 
 def main(argv=None):
     args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] in {"calibrate", "preselect"}:
+        from scripts.template_preselect import main as preselect_main
+        return preselect_main(args_list)
     if args_list and args_list[0] == "extract-element":
         return _main_extract_element(args_list[1:])
     if args_list and args_list[0] == "refresh-brand":
