@@ -1,4 +1,4 @@
-# 1.2 按槽位生成和替换图片
+# 1.2 和 1.3 按槽位生成和替换图片
 
 要重画第 2 页右图，先在项目的 `03_spec.json` 中找到原页码为 2、`slot_id` 为 `right` 的 `image_slots` 条目。它应使用 `ai_generate`，并提供 `prompt`、`aspect_ratio` 和 `fallback_mode`。已有 SVG 需要用 `<image data-slot-id="right" .../>` 标出该图。
 

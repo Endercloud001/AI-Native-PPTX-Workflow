@@ -1,4 +1,4 @@
-"""Read signed originals independently of the coordinator's score and issue ledger."""
+"""Read original messages independently of the coordinator's score and issue ledger."""
 import json
 import re
 

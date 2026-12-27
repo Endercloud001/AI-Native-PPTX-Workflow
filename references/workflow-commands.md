@@ -9,7 +9,7 @@ $d = "decks\〈项目名〉"
 
 ## 指定模板
 
-已有模板先查库。仅在获准入库时导入新文件，已交接的共享库只读。用模板目录验证原件的相对图片路径，交付页用项目内素材。
+大纲前先查库，按[原页预选](template-preselection.md)核对各库。仅在获准入库时导入新文件，已交接的共享库只读。门 1 后再提取到 `04_slides`。用模板目录验证原件的相对图片路径，交付页用项目内素材。
 
 ```powershell
 & $py scripts\template_onboard.py "templates\_inbox\〈原件〉.pptx" --name "〈模板名〉"
@@ -19,18 +19,18 @@ $d = "decks\〈项目名〉"
 & $py scripts\validate.py svg "templates\〈模板名〉\elements\el_〈摘要〉.svg" --asset-root "templates\〈模板名〉"
 ```
 
-两种提取方式择一。将返回的组放进对应页，实图核查旧字和署名。只有库维护者在获准更新字体诊断时运行 `scripts/template_onboard.py refresh-brand "〈模板名〉" --json»。原页选择和超限重排见 [选版交接](layout-decision.md)。
+两种提取方式择一。将返回的组放进对应页，实图核查旧字和署名。只有库维护者在获准更新字体诊断时运行 `scripts/template_onboard.py refresh-brand "〈模板名〉" --json`。原页选择和超限重排见 [选版交接](layout-decision.md)。
 
 ## 样稿和终稿分别写评
 
-每次渲染后先检查当前图和包。主控在派审前绑定实际身份，每名作者分别提供一个 `--author»。隔离上下文逐张看图并返回可定位观察。主控另看原图后在项目内完成 [审查包字段](orca-parallel-guide.md) 和 [问题处置](issue-history.md)。
+每次渲染后先检查当前图和包。下列本地命令使用真实会话 ID，须先确认独审能看图。收件、改派、旧版和签名路径见[独审派发](critic-dispatch.md)。主控在派审前绑定实际身份，每名作者分别提供一个 `--author`。隔离上下文逐张看图并返回可定位观察。主控另看原图后在项目内完成 [审查包字段](orca-parallel-guide.md) 和 [问题处置](issue-history.md)。
 
 ```powershell
 & $py scripts\validate.py qa $d --for-review --json
-& $py scripts\review_packet.py $d --author "〈作者〉" --critic "〈独审者〉" --coordinator "〈主控〉" --isolation fresh_read_only --json
+& $py scripts\review_packet.py $d --author "〈作者〉" --critic "〈独审者〉" --coordinator "〈主控〉" --isolation fresh_read_only --can-view --json
 ```
 
-旧清单的 `--summary» 和 `--issue» 示例仅用于理解历史资料。登记稿使用本轮 `render_id» 和审查文件，以下三行按情况只选一行。样稿通过内部复看仍待门 2。终稿有未决问题时先修订。
+先用 `--observe-file` 收取原文，模板页另做第二轮对照。旧清单的 `--summary` 和 `--issue` 示例仅用于理解历史资料。登记稿使用本轮 `render_id` 和审查文件，以下三行按情况只选一行。样稿通过内部复看仍待门 2。终稿有未决问题时先修订。
 
 ```powershell
 & $py scripts\render_qa.py $d --record-review --render-id "〈样稿编号〉" --review-file "$d\review.json" --status pending_visual_review --json
@@ -46,7 +46,7 @@ $d = "decks\〈项目名〉"
 
 ## 中断和历史
 
-中断先只读检查 `next_step» 和 `blockers»。只有 `deliver» 才能交付当前包。换图见 [审批恢复](refresh-gates.md)，旧工具与激活点见 [历史恢复](history-v6.md)。
+中断先只读检查 `next_step` 和 `blockers`。只有 `deliver` 才能交付当前包。换图见 [审批恢复](refresh-gates.md)，旧工具与激活点见 [历史恢复](history-v6.md)。
 
 ```powershell
 & $py scripts\recover_delivery.py $d --json
@@ -55,7 +55,7 @@ $d = "decks\〈项目名〉"
 
 ## 冷启动导航复测
 
-基线取 `2337fa4» 的入口 Git 对象。按 UTF-8、LF 计 14,206 字节、143 行。静态查找六个带 `scripts/» 或 `scripts\» 路径的命令入口，原版能直接找到导入（第 34 行）和渲染（第 89 行）。选版交接、审查包、交付恢复、历史工具在入口没有直达命令。复测会打印每条路径首次出现的行号，逐项检查真实子命令帮助、链接、双门停顿及三镜像。
+基线取 `2337fa4` 的入口 Git 对象。按 UTF-8、LF 计 14,206 字节、143 行。静态查找六个带 `scripts/` 或 `scripts\` 路径的命令入口，原版能直接找到导入（第 34 行）和渲染（第 89 行）。选版交接、审查包、交付恢复、历史工具在入口没有直达命令。复测会打印每条路径首次出现的行号，逐项检查真实子命令帮助、链接、双门停顿及三镜像。
 
 ```powershell
 & $py -m pytest tests/test_v6_navigation.py -q -s

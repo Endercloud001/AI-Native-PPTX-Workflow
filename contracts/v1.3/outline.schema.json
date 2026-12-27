@@ -17,6 +17,7 @@
   ],
   "additionalProperties": false,
   "properties": {
+    "evidence_mode": {"enum": ["local", "signed"]},
     "schema_version": {
       "type": "string",
       "const": "1.3"

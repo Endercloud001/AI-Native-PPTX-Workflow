@@ -1,5 +1,9 @@
 # 新手端到端实操指南与 Windows 排障 FAQ
 
+**已有环境直接说“制作一份 PPT，给新同事讲报销流程”。** 只说“制作一份 PPT”且没附资料时，代理只问主题。新稿自动使用 V6（1.3），代理完成以下命令。你只需看大纲和样页，分别在展示后自然回复，例如“大纲没问题，按这个做吧”和“通过样页”。要求改动就直接说，改完会重新展示。
+
+默认保存原始对话和当次展示依据，不需管理员、密钥或签名服务。本地记录无法证明账号身份。旧签名档案继续验签，见[证据方式](../references/trusted-events.md)。
+
 本指南面向第一次使用 **AI Native PPTX Workflow** 的用户，按真实制稿顺序串讲从投递原始资料、通过两道人工门禁、`/swarm` 并行加速、真机视觉验收到清理临时产物的完整流程，并集中解答 Windows 常见环境问题。
 
 ---
@@ -62,10 +66,13 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
   ```
 - **产物检查**：`decks/<slug>/01_sources/` 下会生成 `S01_*.md`、`S02_*.md` 与 `manifest.json`。研究员另写 `01_sources/KEY_FACTS_ANCHOR.md`，逐条标明 5–10 个核心数据或文献出处，列出容易误读的术语。PowerShell 5.1 可能把文件名中的中文弯引号当成参数边界，本地资料统一传 `00_raw` 目录。
 
+有指定模板时，代理在起草前按[原页预选](../references/template-preselection.md)查库，必要时提前执行下文模板导入。代理根据原页生成项目内校准文件，列出每个模板在各页应保留的可见特征。没有指定模板就直接起草。
+
 ### Stage 2：生成大纲并过 Gate 1（人工锁结构）
 
-1. Agent 基于 `01_sources/` 编写 `decks/<slug>/02_outline.json`，并通过边界校验：
+1. Agent 在 `01_sources/draft.json` 写新稿，省略版本和批准字段。仅新建时执行第一行，改稿直接更新原大纲并保留策略。
    ```powershell
+   .\.venv\Scripts\python.exe scripts\contract_versions.py init decks\<slug> --outline decks\<slug>\01_sources\draft.json
    .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
    ```
    - 脚本会自动拦截编号不连续、非结构页缺少真实 `source_refs`，以及连续 `>= 4` 页 `high` 密度排布。
@@ -81,7 +88,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    ```powershell
    .\.venv\Scripts\python.exe -X utf8 scripts\approvals.py approve-1 "decks\<slug>" --snapshot $snapshot --reply $reply
    ```
-   可直接回复“同意”“确认通过”或“批准大纲”。脚本拒绝含修改条件的回复。
+   检查回执的 decision。只有 approve 且批准标志生效才能继续，含条件、反问或修改意见的原话也会留档。
 
 ### Stage 3：模板拆解、规格锁定与过 Gate 2（人工锁视觉）
 
@@ -89,7 +96,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 `--pilot` 默认写入 `06_output/pilot.pptx`，`--slides 1-3` 默认写入 `06_output/preview.pptx`，即使三页全选也只能预览。自定义输出放在本项目 `06_output` 内，避开正式包、备份和 `review` 目录。按构建返回的 `build_id` 在 `06_output/review/builds` 查原页、用途、输入及成品摘要。失败或中断后先排查该次记录，禁止用旧文件继续交付。
 
-1. **可选：拆解用户 `.pptx` 模板、跨模板检索与离线提取**  
+1. **大纲前拆解和检索模板，门 1 后才提取素材到 `04_slides`**
    若已将参考模板放到 `templates/_inbox/<file>.pptx`，先拆解到 `templates/<template-name>/`（自动产出去重后的 `elements/el_<hash12>.svg`、`elements_index.json` 与外链 `assets/img_<hash12>.<ext>`；外部模板 `< 12px` 小字号记入 `brand.json` 的 `small_font_warnings` 不再阻断导入，新制稿件仍严格拦截 `FM-01`）。推荐先用 `search` 检索去重后的唯一素材，再用 `extract-element --copy-assets-to` 迁移依赖图片（或 `--embed-images` 内嵌），确保移走源模板后仍可离线编辑和构建：
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py templates\_inbox\company.pptx --name corp-main
@@ -103,25 +110,25 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      .\.venv\Scripts\python.exe scripts\validate.py svg templates\corp-main\elements --asset-root templates\corp-main
      ```
 2. **锁定 `03_spec.json` 并执行双轨视觉素材采集**：
-   - 先通过 Gate 1 与模板引用校验（使用 `hero_photo` / `split_media` / `editorial_feature` 版式时会自动校验已声明 `image_slot`）：
+   - 先通过 Gate 1 与模板引用校验（使用 `hero_photo` / `split_media` / `editorial_feature` 版式时会自动校验已声明 `image_slots`）：
      ```powershell
      .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
      ```
    - **Track B（`web_photo` 网络照片 / `local_asset` 本地素材）**：纪实、人物、产品实拍等真实场景统一使用 `scripts/fetch_media.py` 下载或接入本地图片；宿主图像生成 MCP 产出的本地图片也用 `--local` 纳入同一内容寻址目录 `04_slides/assets/media_<hash12>.<ext>`：
      ```powershell
      # 1) 单页拉取在线照片并原子回写 03_spec.json（自动检查 Pillow 魔数与水印风险域名）
-     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --slide 1 --url https://upload.wikimedia.org/... --credit "Wikimedia Commons" --update-spec --json
+     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --slide 1 --slot-id hero --url https://upload.wikimedia.org/... --credit "Wikimedia Commons" --update-spec --role coordinator --json
 
      # 2) 接入本机已有照片或宿主生图 MCP 产出的图片
-     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --slide 3 --local D:\images\hero.png --credit "Generated via host MCP" --update-spec --json
+     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --slide 3 --slot-id hero --local D:\images\hero.png --credit "Generated via host MCP" --update-spec --role coordinator --json
 
      # 3) 按 03_spec.json 批量拉取所有 acquisition_mode == "web_photo" 且含 source_url 的槽位
-     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --from-spec --update-spec --json
+     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> --from-spec --update-spec --role coordinator --json
      ```
    - 只有主控执行 `--update-spec`。`--local` 默认写入 `local_asset`，`generate_assets.py` 跳过该槽位。可用 `--mode local_asset`、`--mode web_photo` 或 `--mode ai_generate` 显式指定采集方式。
    - **Track A（`ai_generate` 环境变量直连生图）**：若未通过宿主 MCP 生成、而是配置了生图 API Key，则运行 `generate_assets.py`（未配置 Key 时退出码 `0` 优雅降级为 `vector_only`，纯矢量仅用于数据图表与架构流程图）：
      ```powershell
-     .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
+     .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --role coordinator --json
      ```
 3. **可选：配置原生页面切换与分组入场动画（`motion`）**：
    - 在 `03_spec.json` 顶层添加可选 `motion` 对象即可开启原生 PowerPoint 切换与动画（支持按页覆盖）：
@@ -142,7 +149,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    # .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot --no-motion --json
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
    ```
-   独立审稿人在全新上下文中只读核心锚点表、规格、检查清单和样页 PNG。样页之外的锚点先在全稿规格中逐条定位，到 Stage 5 再对照终稿 PNG 核验。主控根据审稿单修正并重新渲染，再把样页交给用户。
+   样稿和终稿均按[本地独审派发](../references/critic-dispatch.md)归档逐页原话。模板项目另按[两轮对照](../references/template-comparison.md)逐项核查。独立审稿人在全新上下文中只读核心锚点表、规格、检查清单和样页 PNG。样页之外的锚点先在全稿规格中逐条定位，到 Stage 5 再对照终稿 PNG 核验。主控根据审稿单修正并重新渲染，再把样页交给用户。
 5. **Gate 2 人工确认清单**：查看渲染出的 `decks/<slug>/05_qa/pages/slide_01.png`、`slide_02.png` 与 `contact_sheet.png`，重点确认：
    - 主色/辅色、字体阶梯与留白比例是否符合预期；
    - 标题、正文、卡片与页脚的对齐与对比度是否清晰；
@@ -176,7 +183,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    - 先检查 `05_qa/qa_report.json` 中的 `static_warnings`（如 `TEMPLATE_NAME_LEAK_WARNING`），再结合 `05_qa/contact_sheet.png` 对每一页被标记的或高密度的 `05_qa/pages/slide_NN.png` 进行逐页多模态放大核验。
    - 再由新的只读审稿人核对全稿配图、语义色、图表单位和量级、卡片文案、模板名及核心锚点覆盖。主控记录问题和复查结果。
    - 对照 `references/failure-modes-checklist.md` 的 8 类失败模式（`FM-01`–`FM-08`），发现问题时必须遵守修复铁律：**先删减内容密度 → 再调版式结构 → 最后微调装饰**，严禁把字号缩到 `12px`/`12pt` 以下掩盖溢出；仅修改缺陷页 SVG 后重跑校验、组装与渲染（最多 2 轮自动返工）。
-3. 主控按[逐页复看规则](../references/orca-parallel-guide.md)核对本轮 PNG 和告警，将五条红线、锚点落点与[问题处置](../references/issue-history.md)写入项目内的 `review.json`。下面的命令只在明确请求签收时使用。省略 `--status passed` 只登记审查。
+3. 主控按[逐页复看规则](../references/orca-parallel-guide.md)核对本轮 PNG 和告警，将五条红线、锚点落点与[问题处置](../references/issue-history.md)写入项目内的 `review.json`。主控复看后用下面的命令签收终稿。省略 `--status passed` 只登记审查。
    ```powershell
    .\.venv\Scripts\python.exe scripts\render_qa.py "decks\<slug>" --record-review --render-id $renderId --review-file "decks\<slug>\review.json" --status passed --json
    if ($LASTEXITCODE -ne 0) { throw "Review rejected" }
@@ -191,7 +198,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      ```powershell
      .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --allow-pending --json
      ```
-5. **清理与恢复**。清理会让本轮签收失效，预览中的 `invalidated_renders` 列出将标记失效的记录。两门批准、样稿归档、问题历史和正式包均保留。用 `scripts/recover_delivery.py "decks/<slug>" --json` 查最早需要恢复的步骤。仅缺图证可直接重渲染，随后重新独审、复看和显式签收。未解决的红线与同包 P0 仍须先修稿重建。
+5. **清理与恢复**。交付前重跑大纲、规格、SVG 和 QA 严格校验，确认 `recover_delivery.py` 返回 `deliver`。清理会让本轮签收失效，预览中的 `invalidated_renders` 列出将标记失效的记录。两门批准、样稿归档、问题历史和正式包均保留。用 `scripts/recover_delivery.py "decks/<slug>" --json` 查最早需要恢复的步骤。仅缺图证可直接重渲染，随后重新独审、复看和显式签收。未解决的红线与同包 P0 仍须先修稿重建。
    确认 `decks/<slug>/06_output/deck.pptx` 交付无误后，可用 `scripts/clean.py` 安全清理渲染图、样页与缓存：
    ```powershell
    # 1. 默认 dry-run：仅列出将清理的白名单路径与预计释放字节数，绝不删除任何文件
@@ -247,12 +254,12 @@ PowerShell 临时配置示例（仅当前终端窗口生效）：
 # 示例 A：使用 OpenAI 生图
 $env:PPT_IMAGE_PROVIDER = "openai"
 $env:OPENAI_API_KEY = "<your-key>"
-.\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
+.\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --role coordinator --json
 
 # 示例 B：使用 Gemini 生图
 $env:PPT_IMAGE_PROVIDER = "gemini"
 $env:GEMINI_API_KEY = "<your-key>"
-.\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
+.\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --role coordinator --json
 ```
 
 生成的图片会按内容哈希缓存到 `decks/<slug>/04_slides/assets/img_<hash12>.png`，`assets_manifest.json` 仅记录脱敏元数据，不包含任何密钥。

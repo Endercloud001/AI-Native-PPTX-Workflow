@@ -1,8 +1,8 @@
-# 1.2 同页下载与本地裁切
+# 1.2 和 1.3 同页下载与本地裁切
 
 命中已有网页图时不访问原站。要重新检查同一网址的内容，参见[主动刷新与审批恢复](refresh-gates.md)。
 
-只换第 2 页右图时，用 `--slide 2 --slot-id right`。页码取自设计规格中的 `slide_number`，即使样稿只含这一页，也仍写 2。先在 [1.2 配图规格](media-slots.md) 中声明 `left` 和 `right`，在已有 SVG 的两张 `<image>` 上分别写 `data-slot-id="left"` 和 `data-slot-id="right"`。
+只换第 2 页右图时，用 `--slide 2 --slot-id right`。页码取自设计规格中的 `slide_number`，即使样稿只含这一页，也仍写 2。先在 [多槽配图规格](media-slots.md) 中声明 `left` 和 `right`，在已有 SVG 的两张 `<image>` 上分别写 `data-slot-id="left"` 和 `data-slot-id="right"`。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 scripts\fetch_media.py "decks\<slug>" --slide 2 --slot-id left --from-spec --update-spec --role coordinator --json
@@ -34,7 +34,7 @@
 .\.venv\Scripts\python.exe -X utf8 scripts\fetch_media.py "decks\<slug>" --slide 2 --slot-id left --local "decks\<slug>\00_raw\双幅.png" --crop 0 0 155 100 --target-box 42 120 513 300 --min-width 1 --json
 ```
 
-1.1 和 1.2 继续使用默认 640 像素的取图下限。示例在 1.2 中明确选择小图。1.3 候选默认接受有效的小图，仍可用 `--min-width` 单独指定下限。批量 `--from-spec` 按原页与槽名逐一读取 SVG 上的实际框，识别 `data-slot-id` 和 `data-pending-image-slot`。已有框优先于命令中的预计框。离线缓存命中时仍重算。
+1.1 和 1.2 继续使用默认 640 像素的取图下限。示例在 1.2 中明确选择小图。1.3 默认接受有效的小图，仍可用 `--min-width` 单独指定下限。批量 `--from-spec` 按原页与槽名逐一读取 SVG 上的实际框，识别 `data-slot-id` 和 `data-pending-image-slot`。已有框优先于命令中的预计框。离线缓存命中时仍重算。
 
 读取 `placement_reviews`，按 `slide_number` 和 `slot_id` 找到对应的 `effective_px`、`target_box` 及 `scale`。倍率按框宽比与框高比的较大值估算，等比留白时实际倍率可能更小。
 

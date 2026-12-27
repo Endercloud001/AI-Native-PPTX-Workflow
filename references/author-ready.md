@@ -6,4 +6,4 @@
 
 ## 作者设计卡
 
-默认关闭。任务设 `"design_cards": true, "complexity": {"1":"hierarchy","2":"prediction"}`。中文数字与条件争夺主次用 hierarchy，多对象比较或符号跨页用 comparison，先问后揭示用 prediction。每类仅首次发一张，普通页继承样页。问句保留悬念，陈述题突出结论。溢出 overflow、换义 legend_changed、裁主体 subject_cropped 交回主控重排，只有批准依据变化才重走相应门。新复杂类型先内部复核。自制正反例只入作者包，独审包不读卡片，留出测题单独保存。
+遇到复杂页面时主控主动设置，用户无需开关。任务示例为 `"design_cards": true, "complexity": {"1":"hierarchy","2":"prediction"}`。中文数字与条件争夺主次用 hierarchy，多对象比较或符号跨页用 comparison，先问后揭示用 prediction。每类仅首次发一张，普通页继承样页。问句保留悬念，陈述题突出结论。溢出 overflow、换义 legend_changed、裁主体 subject_cropped 交回主控重排，只有批准依据变化才重走相应门。新复杂类型先内部复核。自制正反例只入作者包，独审包不读卡片，留出测题单独保存。

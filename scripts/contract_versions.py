@@ -5,9 +5,10 @@ import json
 from pathlib import Path
 import re
 
-CURRENT = "1.1"
+CURRENT = "1.1"  # Registered 1.0 -> 1.1 migration target, not the new-deck default.
 DEVELOPMENT = "1.2"
 CANDIDATE = "1.3"
+DEFAULT = CANDIDATE
 MULTI = (DEVELOPMENT, CANDIDATE)
 CONTRACTS = Path(__file__).resolve().parents[1] / "contracts"
 FILES = {"02_outline.json": "outline", "03_spec.json": "spec",
@@ -25,8 +26,8 @@ def require_writable(version):
         raise ValueError("1.3 writes disabled. Preserve evidence and use validate.py for readback.")
 
 
-def project_version(deck, *, spec=None, report=None):
-    """Only an explicit project contract selects the development format."""
+def project_version(deck, *, spec=None, report=None, default=DEFAULT):
+    """Default only when no boundary exists. Never repair a missing version."""
     paths = [spec, *((deck / name) for name in FILES if deck), report]
     for path in paths:
         if path and path.is_file():
@@ -34,7 +35,24 @@ def project_version(deck, *, spec=None, report=None):
             version = data.get("schema_version") if isinstance(data, dict) else None
             schema_dir(version)
             return version
-    return CURRENT
+    return default
+
+
+def evidence_mode(deck):
+    """Pre-policy 1.3 archives require signatures, even if the inbox is unavailable."""
+    path = deck / "02_outline.json"
+    outline = json.loads(path.read_bytes()) if path.exists() else {}
+    if not isinstance(outline, dict):
+        raise ValueError("Invalid outline for evidence policy")
+    pin = deck / ".workflow.json"
+    if not pin.exists() and not pin.is_symlink() and "evidence_mode" not in outline:
+        return "signed"
+    mode = outline.get("evidence_mode")
+    if (mode not in ("signed", "local") or outline.get("schema_version") != DEFAULT
+            or pin.resolve() != pin.absolute() or not pin.is_file()
+            or json.loads(pin.read_bytes()) != dict(schema_version=DEFAULT, evidence_mode=mode)):
+        raise ValueError("Missing or conflicting project evidence policy")
+    return mode
 
 
 def check_migration(deck, *, expected=None, structural=False):
@@ -94,6 +112,11 @@ def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=No
     if expected == "1.0":
         yield deck or spec or report, "Legacy projects are read-only."
         return
+    if deck and ((deck / ".workflow.json").exists() or expected == DEFAULT):
+        try:
+            evidence_mode(deck)
+        except (OSError, ValueError, AttributeError, TypeError) as exc:
+            yield deck / ".workflow.json", str(exc)
     paths = {deck / name: kind for name, kind in FILES.items()} if deck else {}
     if spec:
         paths[spec] = "spec"
@@ -137,23 +160,35 @@ def require_current(deck, *, report=None, spec=None):
     require_writable(project_version(deck, spec=spec, report=report))
 
 
-def initialize(deck, source):
+def initialize(deck, source, *, signed=False):
     from scripts.approvals import atomic, local, read
     from scripts.project_lock import exclusive
     from jsonschema import Draft202012Validator
-    require_writable(CANDIDATE)
+    require_writable(DEFAULT)
     data = read(source)
-    schema = json.loads((schema_dir(CANDIDATE) / "outline.schema.json").read_bytes())
+    if not isinstance(data, dict):
+        raise ValueError("Expected a new outline object")
+    data.setdefault("schema_version", DEFAULT)
+    data.setdefault("approved_by_user", False)
+    mode = "signed" if signed else "local"
+    if data.setdefault("evidence_mode", mode) != mode:
+        raise ValueError("Conflicting evidence mode")
+    schema = json.loads((schema_dir(DEFAULT) / "outline.schema.json").read_bytes())
     if errors := list(Draft202012Validator(schema).iter_errors(data)):
         raise ValueError(errors[0].message)
     if data["approved_by_user"] is not False:
-        raise ValueError("New candidate must begin unsigned")
+        raise ValueError("New outlines must start without approval")
     local(deck)
     with exclusive(deck / ".candidate.lock"):
         if any((deck / name).exists() for name in (*FILES, "04_slides", "06_output",
                                                     ".migration", ".slot-migration")):
             raise ValueError("Refusing to replace a project or migrate historical evidence")
-        require_writable(CANDIDATE)
+        require_writable(DEFAULT)
+        pin = deck / ".workflow.json"
+        policy = dict(schema_version=DEFAULT, evidence_mode=mode)
+        if pin.exists() and read(pin) != policy:
+            raise ValueError("Cannot change existing project policy")
+        atomic(pin, policy)
         atomic(deck / "02_outline.json", data)
 
 
@@ -165,8 +200,9 @@ if __name__ == "__main__":
     parser.add_argument("action", choices=["init"])
     parser.add_argument("deck", type=Path)
     parser.add_argument("--outline", required=True, type=Path)
+    parser.add_argument("--signed", action="store_true", help="Require externally signed events for this project")
     args = parser.parse_args()
     try:
-        initialize(args.deck.absolute(), args.outline.absolute())
+        initialize(args.deck.absolute(), args.outline.absolute(), signed=args.signed)
     except (OSError, ValueError, KeyError) as exc:
         parser.error(str(exc))

@@ -41,7 +41,7 @@ def _required(deck, report, build):
 def _attachments(deck, report):
     if not report.get("anchor_sha256"):
         raise ValueError("Missing KEY_FACTS_ANCHOR.md")
-    # The candidate signs the spec identity without exposing its original-page paths.
+    # V6 binds the spec digest without exposing its original-page paths.
     spec = [None if report.get("schema_version") == "1.3" else "03_spec.json", report["spec_sha256"]]
     return {"anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
             "spec": spec,
@@ -51,7 +51,7 @@ def _attachments(deck, report):
 
 
 def bind_review(deck, report, critic, authors, coordinator, isolation, *, event_id=None,
-                supersedes=None, reason=None, binding_only=False):
+                supersedes=None, reason=None, binding_only=False, can_view=False):
     from scripts.contract_versions import CANDIDATE, project_version, require_current
     require_current(deck)
     if not authors or not critic or not coordinator or not isolation:
@@ -65,9 +65,9 @@ def bind_review(deck, report, critic, authors, coordinator, isolation, *, event_
         from scripts.critic_packets import dispatch
         identities = dict(critic=critic, authors=sorted(set(authors)), coordinator=coordinator,
                           isolation=isolation)
-        return dispatch(deck, report, identities, event_id, supersedes, reason, binding_only)
-    if event_id or supersedes or reason or binding_only:
-        raise ValueError("Signed dispatch requires a candidate project")
+        return dispatch(deck, report, identities, event_id, supersedes, reason, binding_only, can_view)
+    if event_id or supersedes or reason or binding_only or can_view:
+        raise ValueError("This dispatch option requires V6")
     build = check_render(deck, report)
     packet = dict(packet_id=uuid4().hex, render_id=report["render_id"], critic=critic,
                   authors=authors, coordinator=coordinator, isolation=isolation, issued_at=now(),
@@ -207,10 +207,14 @@ def main():
     parser.add_argument("--coordinator")
     parser.add_argument("--isolation", choices=["fresh_read_only", "same_context"])
     command = parser.add_mutually_exclusive_group()
+    command.add_argument("--can-view", action="store_true",
+                         help="Dispatch to a fresh local image viewer. Use session IDs as identities.")
+    command.add_argument("--observe-file", type=Path, help="Verbatim independent JSON with packet_id and context")
+    command.add_argument("--compare-file", type=Path, help="Verbatim comparison JSON also echoing opened_at")
     command.add_argument("--binding", action="store_true", help="Prepare the trusted reviewer event binding")
     command.add_argument("--event", help="Verified reviewer assignment ID")
     command.add_argument("--status", action="store_true", help="List review dispatch history")
-    command.add_argument("--observations", action="store_true", help="Read signed originals before scoring")
+    command.add_argument("--observations", action="store_true", help="Read originals before scoring")
     command.add_argument("--observation-binding", action="store_true")
     command.add_argument("--observe", help="Archive a verified independent observation event")
     command.add_argument("--select-pilot", action="store_true")
@@ -237,14 +241,15 @@ def main():
                 result = critic_packets.observation_binding(critic_packets.current_packet(deck, report))
             elif args.comparison_binding:
                 result = template_comparison.open_comparison(deck, report)
-            elif args.compare:
-                result = template_comparison.receive_comparison(deck, report, args.compare)
-            elif args.observe:
-                result = critic_packets.receive(deck, report, args.observe)
+            elif args.compare or args.compare_file:
+                result = template_comparison.receive_comparison(deck, report, args.compare, reply_file=args.compare_file)
+            elif args.observe or args.observe_file:
+                result = critic_packets.receive(deck, report, args.observe, reply_file=args.observe_file)
             else:
                 result = bind_review(deck, report, args.critic, args.author,
                                      args.coordinator, args.isolation, event_id=args.event,
-                                     supersedes=args.supersedes, reason=args.reason, binding_only=args.binding)
+                                     supersedes=args.supersedes, reason=args.reason, binding_only=args.binding,
+                                     can_view=args.can_view)
     except (ValueError, OSError, TypeError, KeyError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}))
         return 1

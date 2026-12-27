@@ -703,7 +703,7 @@ def build_deck(
         if contract_versions.project_version(deck_path) == contract_versions.CANDIDATE:
             contract_versions.require_current(deck_path)
             if allow_unapproved:
-                raise BuildError("1.3 requires isolated signed events even in fixtures")
+                raise BuildError("1.3 requires actual approval records, including in fixtures")
     except json.JSONDecodeError as exc:
         raise BuildError(f"JSON_PARSE: {exc}") from exc
     except (ValueError, OSError) as exc:

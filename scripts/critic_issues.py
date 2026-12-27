@@ -1,4 +1,4 @@
-"""Reconcile candidate dispositions against all signed originals, including ungraded ones."""
+"""Reconcile dispositions against all archived originals, including ungraded ones."""
 from collections import defaultdict
 
 from scripts import approvals
@@ -130,7 +130,7 @@ def _replay(messages, events, *, first_new=None):
             if first_new is not None and i >= first_new:
                 event.update(proof)
             elif any(event.get(k) != value for k, value in proof.items()):
-                raise ValueError(f"{key}: disposition differs from signed observations")
+                raise ValueError(f"{key}: disposition differs from archived observations")
     if grouped:
         raise ValueError("Disposition without archived independent receipt")
     return active

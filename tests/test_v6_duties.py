@@ -32,6 +32,13 @@ def test_changes_preserve_moves_and_stable_duty_ids():
 
 
 def setup_duties(deck, outline, spec, mode="template_fusion"):
+    duty = prepare_duties(deck, outline, spec, mode)
+    write(deck / "02_outline.json", outline)
+    write(deck / "03_spec.json", spec)
+    return duty
+
+
+def prepare_duties(deck, outline, spec, mode):
     from scripts.template_preselect import calibrate
 
     sources = deck / "01_sources"
@@ -56,8 +63,6 @@ def setup_duties(deck, outline, spec, mode="template_fusion"):
     if mode != "visual_reference":
         page["template_layout_ref"] = report["source"]["template_layout_ref"]
         page["layout_decision"]["layout_id"] = "15"
-    write(deck / "02_outline.json", outline)
-    write(deck / "03_spec.json", spec)
     return duty
 
 

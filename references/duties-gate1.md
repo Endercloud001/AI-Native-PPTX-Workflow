@@ -1,4 +1,4 @@
-# 1.3 候选的模板职责与门 1
+# 1.3的模板职责与门 1
 
 模板承诺只写在 `02_outline.json` 的 `visual_strategy`。不指定模板时省略下列字段即可。
 指定模板时先做[原页预选](template-preselection.md)，复制返回的整个 `source`。

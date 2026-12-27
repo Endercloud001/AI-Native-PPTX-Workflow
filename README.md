@@ -1,5 +1,9 @@
 # AI Native PPTX Workflow
 
+直接说“制作一份 PPT，讲清楚菜园轮值怎么交接”。只有“制作一份 PPT”且没给材料时，代理只问主题。已有可用环境直接开始，无需说版本、建目录或配置签名。你看一次逐页大纲、一次样页实图，按自己的话回复即可。
+
+新稿默认使用 V6（1.3）。代理负责[建稿与版本保护](references/candidate-v6.md)、[本地记录](references/trusted-events.md)、[逐页独审](references/critic-dispatch.md)和最终核验。指定多套模板时，大纲前就会标出每套模板具体用在哪些页。历史项目按原版本和证据方式继续。见[实机结果和回放方法](docs/V6_DEFAULTS.md)。
+
 一套面向 Windows 本地的、Harness 无关（兼容 Antigravity / Claude Code / Codex / DeepSeek Harness）的端到端 AI 制作原生可编辑 `.pptx` 工作流。
 
 底层基于裁剪封装的 [hugohe3/ppt-master](https://github.com/hugohe3/ppt-master)（MIT）原生 DrawingML 转换引擎，结合 JSON Schema 边界契约、两道人工门禁（锁大纲 + 锁标杆样页）、用户 `.pptx` 模板拆解复用、无 Key 零阻塞纯矢量降级，以及真机渲染视觉 QA 闭环。完整新手实操与 Windows 排障请阅读 **[docs/USER_GUIDE.md](docs/USER_GUIDE.md)**。
@@ -11,7 +15,7 @@
 - **两道硬门禁与静态/真机双 QA**：大纲与标杆样页两道人工停顿门禁；真机出图支持 `PowerPoint COM → WPS COM → LibreOffice` 自动回退，并自动写入 `static_warnings` 辅助视觉巡检。
 - **确定性清理**：提供 `scripts/clean.py` 默认 dry-run 预览，显式 `--apply` 仅清理白名单缓存与临时文件，绝不删除原始资料、SVG 源码与成品 `deck.pptx`。
 
-## 快速开始（Windows PowerShell）
+## 首次部署（已有环境跳过）
 
 ```powershell
 # 1. 创建 Python 3.10+ 虚拟环境并安装依赖（推荐 uv；未安装 uv 时可用下方标准 venv 备选）
@@ -33,7 +37,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 ### 场景 1：纯主题一句话生成
 
 ```text
-请使用 ppt-workflow，围绕「2026 企业级 AI Agent 落地路线图」制作一份 10 页 16:9 中文高管汇报 PPT（项目名 ai-agent-roadmap）。先调研整理来源并产出大纲，停在 Gate 1 等我审批后再继续。
+做一份 PPT，向管理层介绍企业 AI 助手落地计划。
 ```
 
 ### 场景 2：放入 `decks/<slug>/00_raw/` 本地文档生成
@@ -41,7 +45,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 先把 PDF / DOCX / Markdown / TXT / HTML 资料放进 `decks/q3-review/00_raw/`（已由 `.gitignore` 忽略原始文件，保留 `.gitkeep`），再发送：
 
 ```text
-我已把原始资料放进 decks/q3-review/00_raw/，请使用 ppt-workflow 吸收这些文档，面向技术管理层制作一份 12 页 16:9 季度复盘 PPT（项目名 q3-review）。严格按 5 阶段执行，大纲和样页分别停在 Gate 1 / Gate 2 等我确认。
+用 decks/q3-review/00_raw/ 里的资料给技术负责人做一份季度复盘 PPT。
 ```
 
 > 也可把本机文件路径交给 Agent。Agent 先将资料复制到目标项目的 `00_raw/`，再将带引号的目录路径传给 `scripts/ingest.py`，由 Python 枚举文件。
@@ -51,7 +55,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 先把企业或个人参考 `.pptx` 模板放进 `templates/_inbox/`（已由 `.gitignore` 忽略 `*.pptx`，保留 `.gitkeep`），再发送：
 
 ```text
-我已把参考模板放进 templates/_inbox/company.pptx，请使用 ppt-workflow 先将其拆解为模板 corp-main，再基于 decks/product-launch/00_raw/ 中的文档制作 8 页产品发布 PPT（项目名 product-launch），严格复用该模板配色与装饰元素，并按 Gate 1 / Gate 2 停顿确认。
+用 templates/_inbox/company.pptx 的版式和 decks/product-launch/00_raw/ 中的资料做产品发布 PPT。
 ```
 
 > 8 页以上大稿在通过 Gate 2 后，可在 Antigravity 中开启 `/swarm` 按章节并行编写 SVG，详见 `references/orca-parallel-guide.md`。
@@ -66,7 +70,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
   - 样稿经真机渲染、独审和主控复看后，Agent 用 `approvals.py show-2` 归档并展示全部样页实图，停下等待回复。
   - 核对字体层级、留白、关键条件与模板还原度。明确同意后，Agent 用 `approve-2` 绑定快照编号和回复原文，再组装全稿。
 - **Stage 5 — 真机视觉 QA 与收尾清理**
-  - Agent 必须同时核查 `05_qa/qa_report.json` 中的 `static_warnings` 与真实渲染图，执行 `render_qa.py --record-review` + `validate.py qa`（默认要求 `status == "passed"` 且 `p0_count == 0`）才能交付 `decks/<slug>/06_output/deck.pptx`。
+  - Agent 必须同时核查 `05_qa/qa_report.json` 中的 `static_warnings` 与真实渲染图，执行 `render_qa.py --record-review` + `validate.py qa`（默认要求 `status == "passed"` 且 `p0_count == 0`），且恢复检查返回 `deliver` 才能交付 `decks/<slug>/06_output/deck.pptx`。
   - `scripts/clean.py --deck <slug>` 可预览待清理的渲染图与临时样页。执行 `--apply` 会直接删除清单中的文件。清除 `05_qa/` 后，再次交付前须重新渲染、独审和签收。
 
 ## Coding Agent 入口发现
@@ -84,9 +88,9 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 | 阶段 | CLI 脚本 | 核心命令与门禁行为 |
 | :--- | :--- | :--- |
 | 1. 资料吸收 | `scripts/ingest.py` | 吸收 `decks/<slug>/00_raw/` 本地文件、URL 或调研笔记，幂等生成 `01_sources/SNN_*.md` + `manifest.json` |
-| 2–5. 边界校验 | `scripts/validate.py` | `outline`（来源覆盖、`SINGLE_SOURCE_WARNING` 与连续高密度拦截）；`spec --outline [--check-templates]`（强制 Gate 1 `approved_by_user == true` 及图文版式 `image_slot` 校验）；`svg [--spec] [--asset-root <dir>]`（画布 `viewBox`、图片魔数与防路径逃逸、边界与 `< 12px` 字号 FM-01、对比度 FM-04 与位图退化 FM-08）；`qa [--allow-pending] [--json]`（默认强制 `status == "passed"` 且 `p0_count == 0`） |
-| 3. 模板拆解 | `scripts/template_onboard.py` | 拆解 `templates/_inbox/*.pptx` 到 `templates/<name>/`，产出去重 `elements/el_<hash12>.svg`、`elements_index.json` 与 `assets/img_<hash12>.<ext>`；`search` 跨模板检索唯一素材；`extract-element --prefix <prefix> --copy-assets-to decks\<slug>\04_slides\assets`（或 `--embed-images`）迁移图片实现离线构建 |
-| 3. 真实摄影/本地图 | `scripts/fetch_media.py` | `[--slide N --url URL \| --slide N --local PATH \| --from-spec] [--credit "..."] [--update-spec] [--json]`：拉取或接入本地/MCP 生成图片，Pillow 校验归一化至 `04_slides/assets/media_<hash12>.<ext>`，提示高风险水印域名并原子回写 `03_spec.json` |
+| 2–5. 边界校验 | `scripts/validate.py` | `outline`（来源覆盖、`SINGLE_SOURCE_WARNING` 与连续高密度拦截）；`spec --outline [--check-templates]`（强制 Gate 1 `approved_by_user == true` 及图文版式 `image_slots` 校验）；`svg [--spec] [--asset-root <dir>]`（画布 `viewBox`、图片魔数与防路径逃逸、边界与 `< 12px` 字号 FM-01、对比度 FM-04 与位图退化 FM-08）；`qa [--allow-pending] [--json]`（默认强制 `status == "passed"` 且 `p0_count == 0`） |
+| 1、3. 模板拆解与复用 | `scripts/template_onboard.py` | 大纲前按需导入、校准并预选各库原页。门 1 后用 `search` 跨模板检索，再用 `extract-element --prefix <prefix> --copy-assets-to decks\<slug>\04_slides\assets` 或 `--embed-images` 迁移图片。 |
+| 3. 真实摄影/本地图 | `scripts/fetch_media.py` | `[--slide N --url URL \| --slide N --local PATH \| --from-spec] [--credit "..."] [--slot-id ID] [--update-spec --role coordinator] [--json]`：拉取或接入本地/MCP 生成图片，Pillow 校验归一化至 `04_slides/assets/media_<hash12>.<ext>`，提示高风险水印域名并原子回写 `03_spec.json` |
 | 3. AI 生图 | `scripts/generate_assets.py` | 解析 `ai_generate` 配图槽位并按内容哈希缓存；无 Key 或请求失败时退出码 `0` 优雅降级为 `vector_only` |
 | 3–4. 原生组装 | `scripts/build_pptx.py` | `[--pilot \| --slides <range>] [--no-motion] [--json]`：全量组装强制 Gate 2（`pilot_approved_by_user == true`），支持 `motion` 原生切换/分组动画（`--no-motion` 便于静态排版调试）与 CJK `<a:ea>` 字体绑定 |
 | 5. 视觉验收 | `scripts/render_qa.py` | `--renderer auto --json`（PowerPoint COM → WPS COM → LibreOffice 自动回退，导出逐页 PNG、`contact_sheet.png` 并自动写入 `static_warnings`）；`--record-review` 幂等去重写回 `05_qa/qa_report.json` |

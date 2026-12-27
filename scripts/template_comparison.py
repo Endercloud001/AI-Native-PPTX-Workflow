@@ -185,12 +185,18 @@ def _verify(deck, packet, event_id):
     return event, results
 
 
-def receive_comparison(deck, report, event_id):
+def receive_comparison(deck, report, event_id=None, *, reply_file=None):
     require_current(deck)
     with cp.exclusive(deck):
         packet = cp.current_packet(deck, report)
-        event, rows = _verify(deck, packet, event_id)
         path = _path(deck, packet, "receipt.json")
+        if reply_file:
+            binding = _opened(deck, packet, _binding(deck, packet))
+            event_id = cp.local_reply(deck, packet, "comparison", binding, reply_file,
+                                      read(path) if path.exists() else None)
+        elif trusted_events.evidence_mode(deck) == "local":
+            raise ValueError("Use --compare-file with the original independent comparison")
+        event, rows = _verify(deck, packet, event_id)
         if path.exists() and read(path) != event:
             raise ValueError("Conflicting comparison. Reassign the review.")
         atomic(path, event)

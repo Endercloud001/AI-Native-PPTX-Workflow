@@ -1,4 +1,4 @@
-# 1.3 候选的获批原页试排
+# 1.3的获批原页试排
 
 先在[门 1](duties-gate1.md)确认结构职责和原页校准。将 Spec 的
 `duty_refs` 指向该职责，每个正文块用唯一的 `block_id`，正文写入 `content.text`。

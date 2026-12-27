@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = Lock()
 LOG = ROOT / ".cache/v6-temp/verification"
 GROUPS = [
-    "build_pptx render_qa v5_02_numeric e2e_workflow smoke_svg_to_pptx",
+    "build_pptx render_qa v5_02_numeric e2e_workflow smoke_svg_to_pptx v6_defaults",
     "v5_01_build v5_01_gate1 v5_01_gate2 v5_01_source_audit",
     "v5_01_final v5_01_recovery v5_01_render v5_01_signoff",
     "v5_01_review v5_01_issue_history",
