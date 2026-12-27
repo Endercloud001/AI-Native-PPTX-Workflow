@@ -122,7 +122,7 @@ def accepted(approval, gate, version):
             and interpret(approval["reply"], gate) == "approve")
 
 
-def gate1_record(deck, outline, *, pending=None):
+def gate1_record(deck, outline, *, pending=None, replay=False):
     root = deck / "06_output/review/gate1"
     token = read(root / "current.json")["snapshot"]
     if not isinstance(token, str) or len(token) != 32 or not token.isalnum():
@@ -140,6 +140,7 @@ def gate1_record(deck, outline, *, pending=None):
     if pending is None:
         approval = read(archive / "approval.json")
         if outline["schema_version"] == contract_versions.CANDIDATE:
+            verify_current(archive, approval)
             from scripts.trusted_events import check
             check(deck, 1, shown, approval)
         if (outline.get("approved_by_user") is not True or not accepted(approval, 1, outline["schema_version"])
@@ -147,7 +148,7 @@ def gate1_record(deck, outline, *, pending=None):
                 or timestamp(approval["approved_at"]) <= presented):
             raise ValueError("Gate 1 approval missing or stale")
         return approval
-    if (archive / "approval.json").exists():
+    if not replay and (archive / "approval.json").exists():
         raise ValueError("Already approved")
     return shown
 
@@ -168,22 +169,26 @@ def gate1(deck, args):
         content = gate1_content(deck, outline)
         token = uuid4().hex
         shown = dict(snapshot=token, shown_at=now(), digest=digest(content), content=content)
+        changes = {}
+        if outline["schema_version"] == "1.3":
+            from scripts.template_duties import diff
+            current = root / "current.json"
+            previous = read(root / read(current)["snapshot"] / "shown.json")["content"]["outline"] if current.exists() else {}
+            changes = shown["changes"] = diff(previous, content["outline"])
         atomic(root / token / "shown.json", shown)
         atomic(root / "current.json", {"snapshot": token})
         outline["approved_by_user"] = False
         atomic(path, outline)
-        return {"snapshot": token, "outline": outline, "source_audit": {
+        return {"snapshot": token, "outline": outline, **({"changes": changes} if changes else {}), "source_audit": {
             k: v for k, v in content.items() if k != "outline"}, "status": "awaiting_user"}
-    if outline["schema_version"] != "1.3" and not approved_reply(args.reply):
+    if outline["schema_version"] == "1.3":
+        raise ValueError("Use signed candidate submit")
+    if not approved_reply(args.reply):
         raise ValueError("Gate 1 requires explicit approval after presentation")
     shown = gate1_record(deck, outline, pending=args.snapshot)
     record = dict(snapshot=args.snapshot, digest=shown["digest"], reply=args.reply, approved_at=now())
     if timestamp(record["approved_at"]) <= timestamp(shown["shown_at"]):
         raise ValueError("Approval must follow presentation")
-    if contract_versions.project_version(deck) == contract_versions.CANDIDATE:
-        verdict = interpret(args.reply, int(args.action[-1]))
-        record.update(event=args.event_data, decision=verdict, parser="1.3",
-                      requested_change=args.reply if verdict == "modify" else None)
     atomic(root / args.snapshot / "approval.json", record)
     outline["approved_by_user"] = record.get("decision", "approve") == "approve"
     atomic(path, outline)
@@ -210,7 +215,7 @@ def gate2_content(deck):
             "files": slide_inputs(deck, plans)}
 
 
-def gate2_record(deck, *, pending=None):
+def gate2_record(deck, *, pending=None, replay=False):
     from scripts.release_evidence import file_digest
 
     root = deck / "06_output/review/gate2"
@@ -241,11 +246,12 @@ def gate2_record(deck, *, pending=None):
                 or read(root.parent / "packets" / (render_id + ".json")) != read(archive / "packet.json")):
             raise ValueError("A later review superseded the displayed pilot")
         if pending is not None:
-            if token != pending or (archive / "approval.json").exists():
+            if token != pending or (not replay and (archive / "approval.json").exists()):
                 raise ValueError("Expired presentation")
             return shown
         approval = read(archive / "approval.json")
         if content["style"]["schema_version"] == contract_versions.CANDIDATE:
+            verify_current(archive, approval)
             from scripts.trusted_events import check
             check(deck, 2, shown, approval)
         if (not read(deck / "03_spec.json").get("pilot_approved_by_user")
@@ -311,20 +317,108 @@ def gate2(deck, args):
         return dict(snapshot=token, status="awaiting_user", contact_sheet=str(archive / "contact_sheet.png"),
                     pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
                            for p in report["pages"]])
-    if spec["schema_version"] != "1.3" and not approved_reply(args.reply, 2):
+    if spec["schema_version"] == "1.3":
+        raise ValueError("Use signed candidate submit")
+    if not approved_reply(args.reply, 2):
         raise ValueError("Gate 2 requires explicit approval of the displayed pilot")
     shown = gate2_record(deck, pending=args.snapshot)
     record = dict(snapshot=args.snapshot, digest=digest(shown), reply=args.reply, approved_at=now())
     if timestamp(record["approved_at"]) <= timestamp(shown["shown_at"]):
         raise ValueError("Approval must follow presentation")
-    if contract_versions.project_version(deck) == contract_versions.CANDIDATE:
-        verdict = interpret(args.reply, int(args.action[-1]))
-        record.update(event=args.event_data, decision=verdict, parser="1.3",
-                      requested_change=args.reply if verdict == "modify" else None)
     atomic(root / args.snapshot / "approval.json", record)
     spec["pilot_approved_by_user"] = record.get("decision", "approve") == "approve"
     atomic(path, spec)
     return record
+
+
+def verify_current(archive, approval):
+    state = read(archive.parent / "current.json")
+    if ((archive / "conflicts").exists() or state.get("decision") != digest(approval)
+            or read(archive / "intent.json") != approval):
+        raise ValueError("Missing, conflicting or incomplete decision. Recheck upstream event.")
+
+
+def submit(deck, args, gate):
+    from scripts.project_lock import exclusive
+    from scripts.trusted_events import decision
+    root = deck / f"06_output/review/gate{gate}"
+    contract_versions.require_current(deck)
+    with exclusive(root / "publish.lock"):
+        state = read(root / "current.json")
+        token = args.snapshot
+        if token != state["snapshot"] or len(token) != 32 or not token.isalnum():
+            raise ValueError("Wrong presentation")
+        archive = root / token
+        shown = read(archive / "shown.json")
+        try:
+            event = decision(deck, gate, shown, args.event)
+        except (ValueError, OSError):
+            if (archive / "approval.json").exists() and args.event == read(archive / "approval.json")["event"]["id"]:
+                atomic(archive / "conflicts" / "unverified.json", {"event_id": args.event, "at": now()})
+            raise
+        path, flag = (("02_outline.json", "approved_by_user") if gate == 1
+                      else ("03_spec.json", "pilot_approved_by_user"))
+        target = deck / path
+        doc = read(target)
+        receipt = archive / "approval.json"
+        intent = archive / "intent.json"
+        if doc["schema_version"] != "1.3" or (archive / "conflicts").exists():
+            raise ValueError("Wrong version or unresolved decision conflict")
+        if gate == 1:
+            gate1_record(deck, doc, pending=token, replay=True)
+        else:
+            gate2_record(deck, pending=token, replay=True)
+        if intent.exists():
+            record = read(intent)
+            if record["event"] != event:
+                atomic(archive / "conflicts" / (digest(event) + ".json"), event)
+                raise ValueError("Conflicting decision. Present a new snapshot.")
+        else:
+            if receipt.exists() or "decision" in state or doc.get(flag):
+                raise ValueError("Missing original decision. Do not reconstruct approval.")
+            verdict = interpret(event["text"], gate)
+            record = dict(snapshot=token, digest=shown["digest"] if gate == 1 else digest(shown),
+                          event=event, reply=event["text"], parser="1.3", decision=verdict,
+                          requested_change=event["text"] if verdict == "modify" else None, approved_at=now())
+            atomic(intent, record)
+        if "decision" in state and (state["decision"] != digest(record) or not receipt.exists()):
+            raise ValueError("Missing or changed committed receipt")
+        if receipt.exists() and read(receipt) != record:
+            raise ValueError("Changed receipt")
+        contract_versions.require_current(deck)
+        if read(root / "current.json") != state or read(target) != doc or read(archive / "shown.json") != shown:
+            raise ValueError("Presentation changed during submission")
+        if gate == 1:
+            gate1_record(deck, doc, pending=token, replay=True)
+        else:
+            gate2_record(deck, pending=token, replay=True)
+        if (record["snapshot"] != token or record["parser"] != "1.3" or record["reply"] != event["text"]
+                or record["decision"] != interpret(event["text"], gate)
+                or record["digest"] != (shown["digest"] if gate == 1 else digest(shown))
+                or timestamp(record["approved_at"]) < timestamp(event["at"])
+                or decision(deck, gate, shown, args.event) != event):
+            raise ValueError("Invalid or superseded submission")
+        if not receipt.exists():
+            atomic(receipt, record)
+        approved = record["decision"] == "approve"
+        if doc.get(flag) != approved:
+            atomic(target, {**doc, flag: approved})
+        if "decision" not in state:
+            atomic(root / "current.json", {**state, "decision": digest(record)})
+        return record
+
+
+def present(deck, args, gate):
+    from scripts.project_lock import exclusive
+    from scripts.trusted_events import presentation
+    root = deck / f"06_output/review/gate{gate}"
+    contract_versions.require_current(deck)
+    with exclusive(root / "publish.lock"):
+        result = (gate1 if gate == 1 else gate2)(deck, args)
+        result["buttons"] = ["同意", "要求修改", "不通过"]
+        result["binding"] = presentation(deck, gate, read(root / result["snapshot"] / "shown.json"))
+        return result
+
 
 
 def main(argv=None):
@@ -344,19 +438,9 @@ def main(argv=None):
         gate = int(args.action[-1])
         candidate = contract_versions.project_version(deck) == contract_versions.CANDIDATE
         if candidate:
-            from scripts.trusted_events import decision, presentation
-            root = deck / f"06_output/review/gate{gate}"
-            if args.action.startswith("approve"):
-                contract_versions.require_current(deck)
-                if args.snapshot != read(root / "current.json")["snapshot"]:
-                    raise ValueError("Wrong presentation")
-                doc = read(root / args.snapshot / "shown.json")
-                args.event_data = decision(deck, gate, doc, args.event)
-                args.reply = args.event_data["text"]
-        result = (gate1 if gate == 1 else gate2)(deck, args)
-        if candidate and args.action.startswith("show"):
-            result["buttons"] = ["同意", "要求修改", "不通过"]
-            result["binding"] = presentation(deck, gate, read(root / result["snapshot"] / "shown.json"))
+            result = (submit if args.action.startswith("approve") else present)(deck, args, gate)
+        else:
+            result = (gate1 if gate == 1 else gate2)(deck, args)
     except (ValueError, OSError, KeyError, TypeError, ParseError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}, ensure_ascii=False))
         return 1
