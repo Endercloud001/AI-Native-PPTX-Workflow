@@ -4,9 +4,9 @@ from collections import defaultdict
 from scripts import approvals
 from scripts.approvals import atomic, digest, now, read
 from scripts.contract_versions import require_current
-from scripts.critic_observations import concrete, history
+from scripts.critic_observations import classification, concrete, history
 from scripts.critic_packets import exclusive
-from scripts.issue_history import _ledger, _severity, _snapshot, _submission
+from scripts.issue_history import _ledger, _snapshot, _submission
 
 
 def approved_outline(deck):
@@ -32,13 +32,11 @@ def _identity(message, numbers):
 
 def _finding(message, raw):
     number, code = raw["slide_number"], raw["code"]
-    scope = raw.get("page_numbers", [number])
+    scope, severity = classification(raw, {p["slide_number"] for p in message["pages"]})
     identity = _identity(message, scope)
-    if number not in scope or (code == "SEMANTIC" and len(scope) < 2):
-        raise ValueError(f"{raw['issue_id']}: invalid page group")
     return dict(**identity, issue_id=raw["issue_id"], code=code, slide_number=number,
                 png_sha256=raw["png_sha256"], description=raw["description"], action="pending",
-                severity=_severity(raw, code, "open", candidate=True))
+                severity=severity)
 
 
 def _recheck(previous, event, source, message):
@@ -136,6 +134,46 @@ def _replay(messages, events, *, first_new=None):
     return active
 
 
+def _misclassified(item):
+    """A single-page P1 cannot name the cross-page SEMANTIC red line."""
+    return (item["code"] == "SEMANTIC" and item["severity"] == "P1"
+            and item.get("page_numbers", [item["slide_number"]]) == [item["slide_number"]])
+
+
+def _confirms(earlier, message, correction):
+    found = {issue["issue_id"]: issue for issue in message["findings"]}
+    notes = correction.get("reclassifications", [])
+    if not isinstance(notes, list) or not all(isinstance(note, dict) for note in notes):
+        return False
+    changed = 0
+    for old in earlier["findings"]:
+        new = found.get(old["issue_id"])
+        if (not new or new["slide_number"] != old["slide_number"]
+                or old.get("page_numbers") != new.get("page_numbers")
+                or old["severity"] == "P0" and new["severity"] != "P0"):
+            return False
+        if old["code"] == new["code"]:
+            continue
+        # The original critic's amendment and a second reading of the very same
+        # images must agree. A correction can never close or downgrade an issue.
+        if (not _misclassified(old) or new["code"] not in ("FM-05", "FM-06", "FM-07")
+                or earlier["original_pngs"] != message["original_pngs"]
+                or earlier["render_id"] != message["render_id"]
+                or earlier["context"].strip().casefold() == message["context"].strip().casefold()):
+            return False
+        matches = [note for note in notes if note.get("issue_id") == old["issue_id"]]
+        if len(matches) != 1:
+            return False
+        note, = matches
+        if (not concrete(note.get("reason")) or note.get("original_code") != old["code"]
+                or any(note.get(k) != earlier[k] for k in ("packet_id", "context"))
+                or type(note.get("slide_number")) is not int
+                or any(note.get(k) != new[k] for k in ("slide_number", "code", "severity"))):
+            return False
+        changed += 1
+    return changed == len(notes)
+
+
 def _unorganized(deck, messages):
     from scripts.release_evidence import file_digest
     awaiting = {}
@@ -149,16 +187,26 @@ def _unorganized(deck, messages):
                     or correction.get("original_pngs") != earlier["original_pngs"]
                     or not earlier["original_pngs"].keys() <= message["original_pngs"].keys()):
                 continue
-            found = {issue["issue_id"]: issue for issue in message["findings"]}
-            if any(not (current := found.get(f["issue_id"]))
-                   or any(f.get(k) != current.get(k) for k in ("slide_number", "code", "page_numbers"))
-                   or f["severity"] == "P0" and current["severity"] != "P0" for f in earlier["findings"]):
+            if not _confirms(earlier, message, correction):
                 continue
             for sha in earlier["original_pngs"].values():
                 if file_digest(deck / "06_output/review/originals" / (sha + ".png")) != sha:
                     raise ValueError("Changed clarification evidence")
             del awaiting[earlier["event_sha256"]]
     return awaiting.values()
+
+
+def check_reclassification(deck, incoming):
+    """Reject a conflicting replacement before it can occupy an issue ID in replay."""
+    if incoming["errors"] or not incoming["findings"]:
+        return
+    found = {f["issue_id"] for f in incoming["findings"]}
+    for earlier in _unorganized(deck, history(deck)):
+        if not any(_misclassified(f) and f["issue_id"] in found for f in earlier["findings"]):
+            continue
+        if _unorganized(deck, [earlier, incoming]):
+            raise ValueError("Conflicting classification. Recheck the original images, "
+                             "all findings and the original critic's amendment.")
 
 
 def pending(deck, data):

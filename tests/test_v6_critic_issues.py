@@ -50,13 +50,15 @@ def issue(code="FM-02", severity="P0", **kwargs):
     return dict(issue_id="Q26", code=code, severity=severity, description="末页标题与刻度冲突", **kwargs)
 
 
-def observe(run, *, finding=None, check=None, clarifies=None, incomplete=False):
+def observe(run, *, finding=None, check=None, clarifies=None, incomplete=False, other=None):
     deck, report, events = run
     token = str(len(events))
-    packet = assign(run, critic="Reader" + token, event_id="dispatch" + token)
+    packet = assign(run, critic="Reader" + token, event_id="dispatch" + token, context="viewer-" + token)
     rows = pages_for(packet)
     if finding:
         rows[-1]["issues"].append(finding)
+    if other:
+        rows[-1]["issues"].append(other)
     if check:
         for row in rows:
             row["rechecks"] = [check]
@@ -218,3 +220,94 @@ def test_signed_clarification_cannot_drop_parseable_observations(series):
     later = series(revision=3)
     previous = history(deck)[-1]
     assert not apply(later, decision(observe(later, check=resolve(previous)), issue(), "resolve"))
+
+
+def test_single_page_classification_recovery_keeps_original_and_requires_new_images(series):
+    run = series()
+    deck, report, _ = run
+    bad = issue("SEMANTIC", "P1")
+    first = observe(run, finding=bad)
+    original, = history(deck)
+    raw = deck / original["raw_path"]
+    saved = raw.read_bytes()
+    assert critic_issues.pending(deck, {"events": []}) == {"Q26"}
+    assert original["status"] == "pending_organization" and "Q26" in str(original["errors"])
+    assert "Q26" in str(issue_history.unresolved_blockers(deck, report))
+    with pytest.raises(ValueError, match="Pending observation"):
+        apply(run, decision(first, issue("FM-06", "P1")))
+    images = deck / "06_output/review/originals"
+    for sha in original["original_pngs"].values():
+        assert (images / (sha + ".png")).is_file()
+    corrected = issue("FM-06", "P1")
+    note = dict(packet_id=original["packet_id"], context=original["context"], issue_id="Q26",
+                slide_number=26, original_code="SEMANTIC", code="FM-06", severity="P1",
+                reason="只涉及本页四个节点间的阅读方向")
+    clarification = dict(event_sha256=original["event_sha256"], original_pngs=original["original_pngs"],
+                         reason="原图复读确认装饰性引线没有标出时间方向", reclassifications=[note])
+    review = observe(run, finding=corrected, clarifies=[clarification])
+    assert "Q26" in review["pending_ids"]
+    blockers = apply(run, decision(review, corrected))
+    assert len(blockers) == 1 and "FM-06" in blockers[0] and "Q26" in blockers[0]
+    revised = history(deck)[-1]
+    assert revised["status"] == "ready" and revised["event_sha256"] != original["event_sha256"]
+    same = series()
+    with pytest.raises(ValueError, match="changed image"):
+        apply(same, decision(observe(same, check=resolve(revised)), corrected, "resolve"))
+    new = series(revision=3)
+    with pytest.raises(ValueError, match="missing independent recheck"):
+        apply(new, decision(observe(new, check=resolve(original)), corrected, "resolve"))
+    assert not apply(new, decision(observe(new, check=resolve(revised)), corrected, "resolve"))
+    assert raw.read_bytes() == saved and history(deck)[0]["findings"][0]["code"] == "SEMANTIC"
+
+
+def test_classification_correction_is_bound_and_cannot_erase_other_issues(series):
+    run = series()
+    deck, report, _ = run
+    sibling = dict(issue(), issue_id="Q25")
+    observe(run, finding=issue("SEMANTIC", "P1"), other=sibling)
+    old, = history(deck)
+    assert critic_issues.pending(deck, {"events": []}) == {"Q25", "Q26"}
+    corrected = issue("FM-06", "P1")
+    note = dict(packet_id=old["packet_id"], context=old["context"], issue_id="Q26",
+                slide_number=26, original_code="SEMANTIC", code="FM-06", severity="P1",
+                reason="引线没有指出阅读方向")
+    info = dict(event_sha256=old["event_sha256"], original_pngs=old["original_pngs"],
+                reason="同图独立核验", reclassifications=[note])
+    packet = assign(run, critic="Other", event_id="next", context="another-viewer")
+    def submit(item, event_id):
+        pages = pages_for(packet)
+        pages[-1]["issues"] = [item, sibling]
+        event = evidence(run, packet, event_id=event_id, text=json.dumps(dict(pages=pages, clarifies=[info])))
+        critic_packets.receive(deck, report, event)
+    with pytest.raises(ValueError, match="classification"):
+        submit(issue("FM-07", "P1"), "conflicting")
+    assert len(history(deck)) == 1
+    submit(corrected, "confirmed")
+    new = history(deck)[-1]
+    assert not list(critic_issues._unorganized(deck, [old, new]))
+    def blocked(message):
+        assert list(critic_issues._unorganized(deck, [old, message])) == [old]
+    for field in ("packet_id", "context", "issue_id", "slide_number", "original_code", "code",
+                  "severity", "reason"):
+        blocked(dict(new, clarifies=[dict(info, reclassifications=[dict(note, **{field: ""})])]))
+    blocked(dict(new, clarifies=[dict(info, reclassifications=[])]))
+    blocked(dict(new, original_pngs={**new["original_pngs"], "26": "0"*64}))
+    blocked(dict(new, context=old["context"]))
+    blocked(dict(new, findings=new["findings"][:1]))
+    for change in ({"severity": "P1", "code": "FM-07"}, {"code": "FM-04"}):
+        blocked(dict(new, findings=[new["findings"][0], dict(new["findings"][1], **change)]))
+    assert "Q25" in str(issue_history.unresolved_blockers(deck, report))
+
+
+@pytest.mark.parametrize("item", [
+    issue("SEMANTIC", "P1", page_numbers=[6, 26]), issue("TEMPLATE", "P1"),
+    issue("SEMANTIC", "P0"), issue("FM-04", "P1"), issue("UNKNOWN", "P0"),
+    issue("FM-06", "P1", page_numbers=[26, 26]), issue("FM-06", "P1", page_numbers=[99]),
+])
+def test_invalid_classification_is_pending_not_a_dispatch_dead_end(series, item):
+    run = series()
+    observe(run, finding=item)
+    original, = history(run[0])
+    assert original["status"] == "pending_organization" and original["findings"][0]["issue_id"] == "Q26"
+    assert "Q26" in observe(run)["pending_ids"]
+    assert "Q26" in str(issue_history.unresolved_blockers(run[0], run[1]))
