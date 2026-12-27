@@ -90,6 +90,43 @@ def test_conflicting_assignments_stop_before_archiving(deck, record):
     assert not (deck / ".handoff").exists()
 
 
+def test_pilot_creators_can_split_pages_and_match_the_signed_review(deck, record, monkeypatch):
+    from scripts.handoff import capture
+    from scripts.review_packet import bind_review
+    from test_v5_01_review import review_data
+
+    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
+    qa = render_qa.render_qa(deck, renderer="libreoffice", width=320, height=180)
+    packet = bind_review(deck, qa, "Critic", ["Designer", "Owner", "Writer"], "Owner", "fresh_read_only")
+    _write(deck / "final-review.json", review_data(packet))
+    render_qa.record_visual_review(deck, render_id=qa["render_id"], status="passed",
+                                   review_file=deck / "final-review.json")
+    roles = record["roles"]
+    roles[2]["pages"] = [1]
+    roles[3]["id"] = "Writer"
+    roles.append(dict(roles[2], id="Owner", pages=[2], writes=["04_slides/slide_02.svg"]))
+    snap = capture(deck, record)["snapshot"]
+    assert snap["owners"] == {"1": "Designer", "2": "Owner", "3": "Writer"}
+    assert snap["recovery"]["next_step"] == "deliver"
+
+
+@pytest.mark.parametrize("role,pages,actor,match", [
+    ("art_director", [1], "Second", "slide 1.*Designer.*Second"),
+    ("art_director", [2], "Critic", "critic.*art_director Critic"),
+    ("coordinator", [], "Second", "repeated role coordinator"),
+    ("researcher", [], "Second", "repeated role researcher"),
+    ("critic", [], "Second", "repeated role critic"),
+])
+def test_more_pilot_creators_do_not_relax_other_roles(deck, record, role, pages, actor, match):
+    from scripts.handoff import capture
+
+    record["roles"][2]["pages"] = [1]
+    record["roles"].append(dict(role=role, id=actor, model="fixture-2", pages=pages, writes=[]))
+    with pytest.raises(ValueError, match=match):
+        capture(deck, record)
+    assert not (deck / ".handoff").exists()
+
+
 @pytest.mark.parametrize("index,patch,match", [
     (3, {"writes": ["03_spec.json"], "model": "replacement-2"}, "author.*03_spec.json"),
     (3, {"writes": ["04_slides/slide_01.svg"]}, "author.*slide_01.svg"),
@@ -246,9 +283,10 @@ def test_undeclared_real_write_and_missing_basis_are_blocked(deck, record):
         capture(deck, record, token)
     old = deck / ".handoff" / (token + ".json")
     old.write_bytes(b"{}")
+    damaged = _snapshot(deck)
     with pytest.raises(ValueError, match="prior handoff"):
         capture(deck, record, token)
-    assert list(old.parent.iterdir()) == [old]
+    assert _snapshot(deck) == damaged
 
 
 @pytest.mark.parametrize("missing", ["task_id", "revision_budget", "active_seconds", "waiting_seconds"])
@@ -294,6 +332,74 @@ def test_swapping_roles_cannot_hide_the_author_of_unchanged_pages(deck, record):
         capture(deck, record, first["id"])
 
 
+def test_omitting_before_cannot_restart_a_task_and_erase_authorship(deck, record):
+    first = _run(deck, record)
+    (deck / "05_qa/contact_sheet.png").unlink()
+    record["roles"][2]["id"] = record["roles"][3]["id"] = "Replacement"
+    record["roles"][4]["id"] = "Designer"
+    archive = _snapshot(deck / ".handoff")
+    error = _run(deck, record, code=1)
+    assert "--before" in str(error["errors"]) and first["id"] in str(error["errors"])
+    assert not error["can_sign_off"] and _snapshot(deck / ".handoff") == archive
+
+
+def test_only_latest_record_of_the_same_task_can_resume(deck, record):
+    from scripts.handoff import capture
+
+    first = capture(deck, record)["id"]
+    other = dict(record, task_id="another-task")
+    unrelated = capture(deck, other)["id"]
+    advanced = dict(record, active_seconds=250, waiting_seconds=500,
+                    revision_budget={"limit": 3, "used": 2})
+    latest = capture(deck, advanced, first)["id"]
+    archive = _snapshot(deck / ".handoff")
+    for old in (first, unrelated, None):
+        with pytest.raises(ValueError, match=latest):
+            capture(deck, record, old)
+    for key in ("active_seconds", "waiting_seconds", "revision_budget"):
+        with pytest.raises(ValueError, match=key):
+            capture(deck, {**advanced, key: record[key]}, latest)
+    assert _snapshot(deck / ".handoff") == archive
+    assert capture(deck, other, unrelated)["snapshot"]["previous"] == unrelated
+    assert capture(deck, advanced, latest)["snapshot"]["previous"] == latest
+
+
+@pytest.mark.parametrize("fault", ["lost_root", "changed_root", "lost_latest", "lost_only"])
+def test_damaged_or_missing_history_cannot_rewind_a_task(deck, record, fault):
+    from scripts.handoff import capture
+
+    first = capture(deck, record)["id"]
+    last = first if fault == "lost_only" else capture(deck, dict(record, active_seconds=80), first)["id"]
+    archive = deck / ".handoff"
+    damaged = archive / ((first if "root" in fault else last) + ".json")
+    if fault == "changed_root":
+        damaged.write_bytes(b"{}")
+    else:
+        damaged.unlink()
+    before = {"lost_latest": first, "lost_only": None}.get(fault, last)
+    original = _snapshot(deck)
+    with pytest.raises(ValueError, match="prior handoff"):
+        capture(deck, dict(record, active_seconds=80), before)
+    assert _snapshot(deck) == original
+
+
+def test_snapshot_chain_still_controls_resumption_without_an_index(deck, record):
+    from scripts.handoff import capture
+
+    first = capture(deck, record)["id"]
+    index, = (deck / ".handoff/heads").glob("*.json")
+    original = index.read_bytes()
+    latest = capture(deck, record, first)["id"]
+    index.write_bytes(original)
+    with pytest.raises(ValueError, match="prior handoff"):
+        capture(deck, record, first)
+    index.unlink()  # Legacy archives contain only the snapshots.
+    for wrong in (None, first):
+        with pytest.raises(ValueError, match=latest):
+            capture(deck, record, wrong)
+    assert capture(deck, record, latest)["snapshot"]["previous"] == latest
+
+
 def test_cannot_read_assignment_outside_the_project(deck):
     result = _run_cli("handoff.py", deck, "--record", "../outside.json", "--json")
     assert result.returncode == 1
@@ -334,14 +440,15 @@ def test_pending_packet_is_bound_to_actual_creators(deck, record, monkeypatch, f
     if fault == "reassign":
         first = capture(deck, record)
         record["roles"][3]["id"] = "Replacement"
-        resumed = capture(deck, record, first["id"])["snapshot"]
+        current = capture(deck, record, first["id"])
+        resumed = current["snapshot"]
         assert resumed["creators"]["3"]["id"] == "Designer"
         assert resumed["evidence"]["packet"]["packet_id"] == packet["packet_id"]
         bind_review(deck, qa, "Critic", ["Designer", "Replacement"], "Owner", "fresh_read_only")
         record["roles"][0]["writes"] = [
             f"06_output/review/{kind}/{qa['render_id']}.json" for kind in ("packets", "renders")]
         with pytest.raises(ValueError, match="review.*authors"):
-            capture(deck, record, first["id"])
+            capture(deck, record, current["id"])
     else:
         with pytest.raises(ValueError, match="review.*" + ("packet" if fault == "tamper" else fault)):
             capture(deck, record)

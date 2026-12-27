@@ -49,7 +49,7 @@ def _permissions(record, spec, ready, files, prior):
     for person in record["roles"]:
         role, actor = (_text(person, key) for key in ("role", "id"))
         _text(person, "model")
-        if role not in ROLES or (role != "author" and role in people):
+        if role not in ROLES or (role in people and role not in ("author", "art_director")):
             raise ValueError(f"Unknown or repeated role {role}")
         people.setdefault(role, []).append(actor)
         for field in ("pages", "writes"):
@@ -158,15 +158,44 @@ def _evidence(deck, files):
     }
 
 
-def _prior(deck, before):
-    if before is None:
-        return None
-    if not re.fullmatch("[0-9a-f]{64}", before):
+def _head(deck, task):
+    return local(deck / ".handoff" / "heads" / f"{digest(task)}.json")
+
+
+def _prior(deck, task, before):
+    if before is not None and not re.fullmatch("[0-9a-f]{64}", before):
         raise ValueError("Expected prior handoff ID")
-    data = read(deck / ".handoff" / f"{before}.json")
-    if digest(data) != before:
-        raise ValueError("Changed prior handoff record")
-    return data
+    archive = local(deck / ".handoff")
+    # Follow explicit links, never capture timestamps or directory iteration order.
+    children = {}
+    prior = None
+    for path in archive.glob("*.json"):
+        data = read(path)
+        if digest(data) != path.stem:
+            raise ValueError(f"Changed prior handoff record: {path.name}")
+        if _text(data["record"], "task_id") != task:
+            continue
+        parent = data["previous"]
+        if parent in children:
+            raise ValueError(f"Conflicting prior handoff records for task_id {task}: {parent}")
+        children[parent] = path.stem
+        if path.stem == before:
+            prior = data
+    latest = None
+    while latest in children:
+        latest = children.pop(latest)
+    if children:
+        raise ValueError(f"Missing prior handoff for task_id {task}: {list(children)}")
+    # A second copy of the tip detects deletion of the last (or only) snapshot.
+    # Older archives have no index. Their links still enforce the latest ID.
+    head = _head(deck, task)
+    if head.exists() and (not latest or read(head) != dict(task_id=task, id=latest)):
+        raise ValueError(f"Missing or changed prior handoff for task_id {task}: {head.name}")
+    if before != latest:
+        if latest is None:
+            raise ValueError(f"No prior handoff for task_id {task}: {before}")
+        raise ValueError(f"Expected latest --before {latest} for task_id {task}")
+    return prior
 
 
 def _migration(deck, old, new):
@@ -267,9 +296,10 @@ def _packet(deck, snapshot):
 
 
 def capture(deck, record, before=None):
-    """Persist only a content-addressed handoff. Delivery checks always use the live project."""
+    """Record the task history. Delivery checks always use the live project."""
     deck = local(Path(deck).absolute())
-    prior = _prior(deck, before)
+    task = _text(record, "task_id")
+    prior = _prior(deck, task, before)
     _metrics(record, prior)
     files = _inventory(deck)
     require_current(deck)
@@ -295,7 +325,13 @@ def capture(deck, record, before=None):
     if files != _inventory(deck):
         raise ValueError("Project changed during capture")
     token = digest(snapshot)
-    atomic(deck / ".handoff" / f"{token}.json", snapshot)
+    path = deck / ".handoff" / f"{token}.json"
+    atomic(path, snapshot)
+    try:
+        atomic(_head(deck, task), dict(task_id=task, id=token))
+    except (OSError, ValueError):
+        path.unlink()
+        raise
     return dict(id=token, snapshot=snapshot, changes=changes, can_sign_off=False)
 
 
