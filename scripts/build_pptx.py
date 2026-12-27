@@ -959,6 +959,15 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             except Exception as exc:
                 raise BuildError(f"Animation package validation failed: {exc}") from exc
         transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
+        if spec["schema_version"] == contract_versions.CANDIDATE:
+            from scripts.template_measure import structure
+            from scripts.template_skeleton import audit_native_toc
+            for position, plan in enumerate(plans, 1):
+                page = spec["slides"][plan.slide_number-1]
+                approved = outline["slides"][plan.slide_number-1]
+                duty = structure(outline, page)
+                if duty and duty.get("calibration") and approved["page_type"] == "toc":
+                    audit_native_toc(temp_deck, position, approved["action_title"], approved["key_points"])
         if spec["schema_version"] in contract_versions.MULTI:
             from scripts.media_slots import check_media
             check_media(slides_dir.parent, spec, pages=[p.slide_number for p in plans], package=temp_deck)

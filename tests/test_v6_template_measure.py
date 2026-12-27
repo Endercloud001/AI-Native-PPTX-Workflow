@@ -16,7 +16,7 @@ HEADING = "沿四个问题理解光合作用"
 LONG = "释放的氧气究竟来自哪一种反应物"
 
 
-def make_toc(deck, outline, spec, upstream, capsys, names=None):
+def make_toc(deck, outline, spec, upstream, capsys, names=None, *, prepare=None):
     names = names or TITLES
     outline["slides"] = outline["slides"][:3]
     outline["target_slide_count"] = 3
@@ -45,6 +45,8 @@ def make_toc(deck, outline, spec, upstream, capsys, names=None):
         slot["rect"][2] = 310
         slot["padding"] = [0, 9.6, 0, 9.6]
     write(calibration, geo)
+    if prepare:
+        prepare(deck, outline, spec)
     write(deck / "02_outline.json", outline)
     write(deck / "03_spec.json", spec)
     display(deck, upstream, "tocApproval", capsys)

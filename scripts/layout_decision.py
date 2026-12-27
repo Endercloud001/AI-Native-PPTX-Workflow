@@ -78,6 +78,13 @@ def _lines(path):
 
 def check_layout_svg(page: dict, svg_path: Path) -> list[str]:
     errors = check_layout_plan({"slides": [page]})
+    if not errors and page.get("duty_refs") and page["layout_decision"]["mode"] == "selected":
+        deck = svg_path.parent.parent
+        outline = read(deck / "02_outline.json")
+        number = page["slide_number"]
+        if outline.get("schema_version") == "1.3" and outline["slides"][number - 1]["page_type"] == "toc":
+            from scripts.template_skeleton import check_svg
+            errors.extend(check_svg(deck, number))
     blocks = page["blocks"]
     dual = page["layout_pattern"] == "dual_flow" or any(b["content"].get("flow") for b in blocks)
     if errors or not (dual or any(b["content"].get("keep_together") for b in blocks)):
@@ -203,6 +210,15 @@ def _run(args):
         if candidate and page["layout_decision"]["mode"] == "selected":
             author["measurement"] = template_measure.selected_measurement(deck, page)
             author["source"] = duty["source"]
+            if approved["page_type"] == "toc" and (deck / "04_slides" / page["output_svg"]).is_file():
+                from scripts.template_skeleton import check_svg
+                if issues := check_svg(deck, args.slide):
+                    raise ValueError(" | ".join(issues))
+                author["skeleton"] = {"svg": "04_slides/" + page["output_svg"],
+                                      "reserved": read(deck / duty["calibration"])["layout"]["reserved"]}
+        elif candidate and duty and duty["reuse"] == "adapted":
+            author["adaptation"] = {"source": duty["source"], "reason": duty["reason"],
+                                    "required_features": duty["required_features"], "compare_render": True}
         return {**author, "canvas": spec["canvas"], "theme": spec["theme"],
                 "image_slots": slots_for(page), "element_refs": page.get("element_refs", []),
                 "title_suggestion": suggest_title(page, spec["canvas"], spec["theme"]),
