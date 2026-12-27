@@ -702,6 +702,8 @@ def build_deck(
         contract_versions.check_migration(deck_path)
         if contract_versions.project_version(deck_path) == contract_versions.CANDIDATE:
             contract_versions.require_current(deck_path)
+            if allow_unapproved:
+                raise BuildError("1.3 requires isolated signed events even in fixtures")
     except (ValueError, OSError) as exc:
         raise BuildError(str(exc)) from exc
     final = not pilot and slides is None and not allow_unapproved
@@ -762,6 +764,17 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         if not isinstance(scenario, str) or not scenario:
             raise BuildError("02_outline.json: missing presentation scenario")
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
+    if spec["schema_version"] == contract_versions.CANDIDATE and partial:
+        numbers = {n for n, _ in selected}
+        pilots = set(spec["pilot_slides"])
+        if not 2 <= len(pilots) <= 3 or len(pilots) >= len(spec["slides"]):
+            raise BuildError("Gate 2 requires a proper subset of two or three original pages")
+        if not numbers <= pilots:
+            from scripts.approvals import gate2_record
+            try:
+                gate2_record(deck_path)
+            except (ValueError, OSError) as exc:
+                raise BuildError("Only registered pilot pages are available before Gate 2") from exc
     purpose = "pilot" if pilot else "preview" if slides is not None else "final"
     if not allow_unapproved and not outline_path.is_file():
         raise BuildError("Gate 1: missing 02_outline.json")
@@ -808,6 +821,9 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         release_evidence.local(output_root / "deck_svg_backup.pptx")
     if allow_unapproved and (output_root / "review/builds/latest-final.json").exists():
         release_evidence.protect_output(deck_path, primary_path, backup_path)
+    if partial and spec["schema_version"] == contract_versions.CANDIDATE:
+        if primary_path != output_root / f"{purpose}.pptx":
+            raise BuildError("Candidate preview and pilot paths are reserved by purpose")
     if partial:
         try:
             if allow_unapproved:

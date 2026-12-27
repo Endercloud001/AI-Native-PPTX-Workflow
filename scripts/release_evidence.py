@@ -82,13 +82,13 @@ def _check_page(page, approved, svg):
     if approved["slide_number"] != n or page["action_title"] != approved["action_title"]:
         raise ValueError(f"Gate 1 slide {n}: action_title or page order changed")
     content = [_compact(s) for b in page["blocks"] for s in _words(b["content"])]
-    for point in approved["key_points"]:
+    for point in [*approved["key_points"], *approved.get("must_show", [])]:
         if _compact(point) not in content:
             raise ValueError(f"Gate 1 slide {n}: missing block content {point!r}")
     if svg:
         root = ET.parse(svg).getroot()
         visible = set(_painted_text(root))
-        for text in [approved["action_title"], *approved["key_points"]]:
+        for text in [approved["action_title"], *approved["key_points"], *approved.get("must_show", [])]:
             if _compact(text) not in visible:
                 raise ValueError(f"Gate 1 slide {n}: missing SVG text {text!r}")
 
