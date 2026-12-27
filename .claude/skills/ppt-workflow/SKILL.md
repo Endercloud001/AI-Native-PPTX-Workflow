@@ -92,7 +92,9 @@ Deck directory layout under `decks/<project-slug>/`:
    if ($LASTEXITCODE -ne 0) { throw "Pilot evidence is stale" }
    ```
 5. **Pre-Gate Critic Pass**. Dispatch a fresh, read-only Independent Critic with only the anchor sheet, spec, `references/failure-modes-checklist.md` and rendered PNGs. Apply all five red lines. Check remaining anchors against the full spec. Complete one internal review and correction round. Revalidate, rebuild, render and obtain fresh review after fixes. Clear red lines before presentation.
-6. **GATE 2 — MANDATORY PAUSE**: Show `05_qa/pages/` and `05_qa/contact_sheet.png` to the user, end your turn immediately, and **WAIT for explicit user approval** before Stage 4. Once approved, set `"pilot_approved_by_user": true` in `03_spec.json`.
+6. Bind the current packet and submit the Coordinator review per `references/orca-parallel-guide.md` and `references/issue-history.md`. Run `scripts/approvals.py show-2 decks/<slug>` only after correcting all blockers. Save the returned snapshot ID.
+7. **GATE 2 — MANDATORY PAUSE**. Display only the archived pilot contact sheet and pages returned by the command, labelled with original slide numbers. End your turn immediately and **WAIT for explicit user approval**.
+8. On a later turn, run `scripts/approvals.py approve-2 decks/<slug> --snapshot <id> --reply "<verbatim reply>"`. The CLI rechecks both gates and sets `pilot_approved_by_user`. Changed pilot inputs require a fresh build, render, independent review and presentation.
 
 ---
 

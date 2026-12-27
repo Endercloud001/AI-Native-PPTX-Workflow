@@ -147,7 +147,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    - 主色/辅色、字体阶梯与留白比例是否符合预期；
    - 标题、正文、卡片与页脚的对齐与对比度是否清晰；
    - 若复用企业模板，页眉/装饰元素与品牌色调是否还原准确。
-6. 你明确批准后，Agent 将 `03_spec.json` 中的 `"pilot_approved_by_user"` 设为 `true`（未批准时，全量 `build_pptx.py` 会硬拦截）。
+6. 主控按[独审交接](../references/orca-parallel-guide.md)和[处置历史](../references/issue-history.md)提交本轮逐页复看。红线或 P0 未清，先返修、重建并重新独审。运行 `scripts\approvals.py show-2 "decks\<slug>"` 归档已核对的包、实图和记录，展示返回的联系表及原页，立即停下。
+7. 你看过样页并明确回复“批准样稿”或“同意”后，主控才运行 `scripts\approvals.py approve-2 "decks\<slug>" --snapshot $snapshot --reply $reply`，参数分别使用展示编号和回复原文。样稿或素材变更、归档缺失均需回到门 2。改变主张先回门 1。
 
 ### Stage 4：按页码分工，主控统一组装
 

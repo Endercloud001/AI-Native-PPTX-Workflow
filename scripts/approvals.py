@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import sys
 from uuid import uuid4
+from xml.etree.ElementTree import ParseError
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -84,9 +85,9 @@ def changed(old, new, path=""):
         yield path
 
 
-def approved_reply(reply):
+def approved_reply(reply, gate=1):
     return isinstance(reply, str) and reply.strip().rstrip("。！!.").casefold() in {
-        "批准", "同意", "确认通过", "通过", "同意大纲", "批准大纲", "approved", "i approve", "approve",
+        "批准", "同意", "确认通过", "通过", *({"同意大纲", "批准大纲"} if gate == 1 else {"批准样稿", "同意样稿", "批准样页"}), "approved", "i approve", "approve",
     }
 
 
@@ -151,10 +152,133 @@ def gate1(deck, args):
     return record
 
 
+def gate2_content(deck):
+    from scripts.release_evidence import _check_page, slide_inputs
+    from scripts.validate import validate_spec
+
+    spec = read(deck / "03_spec.json")
+    outline = read(deck / "02_outline.json")
+    gate = gate1_record(deck, outline)
+    errors = validate_spec(deck / "03_spec.json")
+    if errors:
+        raise ValueError("Gate 2: " + " | ".join(e.message for e in errors))
+    pages = sorted(set(spec["pilot_slides"]))
+    for page, original in zip(spec["slides"], outline["slides"], strict=True):
+        svg = local(deck / "04_slides" / page["output_svg"])
+        _check_page(page, original, svg if svg.exists() else None)
+    plans = [spec["slides"][n-1] for n in pages]
+    style = {k: v for k, v in spec.items() if k not in ("slides", "pilot_approved_by_user", "pilot_slides")}
+    return {"gate1": digest(gate), "style": style, "pages": pages, "plans": plans,
+            "files": slide_inputs(deck, plans)}
+
+
+def gate2_record(deck, *, pending=None):
+    from scripts.release_evidence import file_digest
+
+    root = deck / "06_output/review/gate2"
+    try:
+        content = gate2_content(deck)
+        token = read(root / "current.json")["snapshot"]
+        if not isinstance(token, str) or len(token) != 32 or not token.isalnum():
+            raise ValueError("Invalid snapshot")
+        archive = root / token
+        shown = read(archive / "shown.json")
+        presented = timestamp(shown["shown_at"])
+        if digest(shown) != read(root / "current.json")["sha256"]:
+            raise ValueError("Changed presentation manifest")
+        if shown["snapshot"] != token or shown["content"] != content:
+            raise ValueError("Gate 2 inputs changed")
+        expected = {"pilot.pptx", "qa_report.json", "contact_sheet.png", "packet.json",
+                    *(f"pages/slide_{i:02d}.png" for i in range(1, len(content["pages"])+1))}
+        if expected != set(shown["archive"]):
+            raise ValueError("Incomplete pilot archive")
+        for name, value in shown["archive"].items():
+            if file_digest(archive / name) != value:
+                raise ValueError(f"Damaged pilot archive: {name}")
+        if pending is not None:
+            if token != pending or (archive / "approval.json").exists():
+                raise ValueError("Expired presentation")
+            return shown
+        approval = read(archive / "approval.json")
+        if (not read(deck / "03_spec.json").get("pilot_approved_by_user")
+                or approval["snapshot"] != token or approval["digest"] != digest(shown)
+                or not approved_reply(approval["reply"], 2)
+                or timestamp(approval["approved_at"]) <= presented):
+            raise ValueError("Invalid reply or approval digest")
+        return approval
+    except (OSError, KeyError, ValueError, TypeError, IndexError, ParseError) as exc:
+        raise ValueError(f"Gate 2: {exc}") from exc
+
+
+def approved_pilot_snapshot(deck, report):
+    from scripts.issue_history import unresolved_blockers
+    from scripts.render_evidence import check_render
+    from scripts.review_packet import validate_review
+
+    build = check_render(deck, report, purposes=("pilot",))
+    receipt = read(deck / "06_output/review/reviews" / (report["render_id"] + ".json"))
+    if receipt["sha256"] != digest(report):
+        raise ValueError("Changed review report")
+    blockers = validate_review(deck, report, report["review"]) + unresolved_blockers(deck, report)
+    if report["p0_count"] or blockers or report["status"] != "pending_visual_review":
+        raise ValueError("Gate 2: pilot needs correction. " + " | ".join(blockers))
+    return build
+
+
+def gate2(deck, args):
+    import shutil
+    from scripts.release_evidence import file_digest
+
+    contract_versions.require_current(deck)
+    path = deck / "03_spec.json"
+    spec = read(path)
+    root = local(deck / "06_output/review/gate2")
+    if args.action == "show-2":
+        out = deck / "05_qa"
+        report = read(out / "qa_report.json")
+        build = approved_pilot_snapshot(deck, report)
+        content = gate2_content(deck)
+        token = uuid4().hex
+        archive = root / token
+        files = {"pilot.pptx": deck / build["pptx_path"], "qa_report.json": out / "qa_report.json",
+                 "packet.json": deck / "06_output/review/packets" / (report["render_id"] + ".json"),
+                 "contact_sheet.png": out / "contact_sheet.png"}
+        files.update({page["png_path"]: out / page["png_path"] for page in report["pages"]})
+        hashes = {}
+        for name, source in files.items():
+            target = local(archive / name)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(local(source), target)
+            hashes[name] = file_digest(target)
+        if (hashes["pilot.pptx"] != report["pptx_sha256"]
+                or hashes["contact_sheet.png"] != report["contact_sheet_sha256"]
+                or any(hashes[p["png_path"]] != p["png_sha256"] for p in report["pages"])
+                or read(archive / "qa_report.json") != report):
+            raise ValueError("Pilot changed during archival")
+        shown = dict(snapshot=token, shown_at=now(), content=content, archive=hashes)
+        atomic(archive / "shown.json", shown)
+        atomic(root / "current.json", {"snapshot": token, "sha256": digest(shown)})
+        spec["pilot_approved_by_user"] = False
+        atomic(path, spec)
+        return dict(snapshot=token, status="awaiting_user", contact_sheet=str(archive / "contact_sheet.png"),
+                    pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
+                           for p in report["pages"]])
+    if not approved_reply(args.reply, 2):
+        raise ValueError("Gate 2 requires explicit approval of the displayed pilot")
+    shown = gate2_record(deck, pending=args.snapshot)
+    record = dict(snapshot=args.snapshot, digest=digest(shown), reply=args.reply, approved_at=now())
+    if timestamp(record["approved_at"]) <= timestamp(shown["shown_at"]):
+        raise ValueError("Approval must follow presentation")
+    atomic(root / args.snapshot / "approval.json", record)
+    spec["pilot_approved_by_user"] = True
+    atomic(path, spec)
+    return record
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True, dest="action")
-    for action in ("show-1", "approve-1"):
+    for action in ("show-1", "approve-1", "show-2", "approve-2"):
         cmd = commands.add_parser(action)
         cmd.add_argument("deck", type=Path)
         if action.startswith("approve"):
@@ -162,8 +286,8 @@ def main(argv=None):
             cmd.add_argument("--reply", required=True)
     args = parser.parse_args(argv)
     try:
-        result = gate1(args.deck.resolve(), args)
-    except (ValueError, OSError, KeyError, TypeError) as exc:
+        result = (gate1 if args.action.endswith("-1") else gate2)(args.deck.resolve(), args)
+    except (ValueError, OSError, KeyError, TypeError, ParseError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}, ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
