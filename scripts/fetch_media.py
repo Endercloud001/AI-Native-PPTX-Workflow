@@ -23,6 +23,11 @@ Exit codes: 0 success, 1 partial failure (``--from-spec``), 2 usage/fatal error.
 from __future__ import annotations
 
 import argparse
+
+if __package__:
+    from .contract_versions import require_current
+else:
+    from contract_versions import require_current
 import hashlib
 import io
 import json
@@ -450,6 +455,10 @@ def fetch_media(
 ) -> dict[str, Any]:
     """Acquire, normalize and register media; raise ``FetchMediaError`` on fatal errors."""
     deck = Path(deck_dir).expanduser().resolve()
+    try:
+        require_current(deck)
+    except (OSError, ValueError) as exc:
+        raise FetchMediaError(str(exc)) from exc
     if not deck.is_dir():
         raise FetchMediaError(f"Deck directory not found: {deck}")
     modes = [bool(url is not None), bool(local is not None), bool(from_spec)]

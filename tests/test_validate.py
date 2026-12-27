@@ -12,7 +12,7 @@ from scripts import validate
 
 @pytest.fixture
 def outline():
-    return dict(schema_version="1.0", project_slug="demo", topic="Topic", audience="Team",
+    return dict(schema_version="1.1", project_slug="demo", topic="Topic", audience="Team",
                 scenario="training", language="en-US", target_slide_count=4,
                 narrative_arc="Test arc", approved_by_user=True, slides=[
                     dict(slide_number=i, page_type=kind, section="A", action_title="Make a change",
@@ -25,7 +25,7 @@ def outline():
 def spec():
     palette = dict.fromkeys(["bg_primary", "bg_surface", "text_primary", "text_secondary",
                              "accent_primary"], "#123abc")
-    return dict(schema_version="1.0", project_slug="demo",
+    return dict(schema_version="1.1", project_slug="demo",
                 canvas=dict(width_px=1280, height_px=720, aspect_ratio="16:9"),
                 theme=dict(source_type="builtin_style", name="Test", palette=palette,
                            fonts=dict(heading="Arial", body="Arial", mono="Consolas")),
@@ -444,7 +444,7 @@ def qa_deck(tmp_path):
     png2 = write(pages_dir / "slide_02.png", "png2")
     sheet = write(qa_dir / "contact_sheet.png", "sheet")
     report = dict(
-        schema_version="1.0",
+        schema_version="1.1",
         pptx_path=str(deck_dir / "06_output" / "deck.pptx"),
         renderer="powerpoint_com",
         fallback_warning=None,
@@ -457,7 +457,9 @@ def qa_deck(tmp_path):
         contact_sheet_path=str(sheet),
         p0_count=0,
         p1_count=0,
-        status="passed",
+        status="passed", reviewed_at="2026-12-21T12:10:00+00:00",
+        approval_basis={"gate1": "a"*64, "gate2": "b"*64},
+        page_reviews=[{"slide_number": i, "finding": "Inspected slide"} for i in (1, 2)],
         checklist_ref="references/failure-modes-checklist.md",
     )
     report_path = write(qa_dir / "qa_report.json", report)
@@ -467,10 +469,15 @@ def qa_deck(tmp_path):
 def test_qa_valid_paths_and_statuses(capsys, qa_deck):
     deck_dir, qa_dir, report_path, report = qa_deck
     # Accepts qa_report.json file, 05_qa dir, or deck root dir when status == "passed"
-    check(capsys, 0, "qa", report_path)
-    check(capsys, 0, "qa", qa_dir)
-    check(capsys, 0, "qa", deck_dir)
+    check(capsys, 0, "qa", report_path, "--allow-pending")
+    check(capsys, 0, "qa", qa_dir, "--allow-pending")
+    check(capsys, 0, "qa", deck_dir, "--allow-pending")
 
+    assert check(capsys, 1, "qa", deck_dir) == [("RELEASE_EVIDENCE", "$", None)]
+    report["page_reviews"].pop()
+    write(report_path, report)
+    assert check(capsys, 1, "qa", deck_dir, "--allow-pending") == [("REVIEW_PAGES", "$.page_reviews", None)]
+    report["page_reviews"].append({"slide_number": 2, "finding": "Correct"})
     # Passed with P1 advisory issue and optional review fields
     report["pages"][1]["issues"] = [
         dict(code="FM-05", severity="P1", description="Lower right quadrant feels slightly empty")]
@@ -479,7 +486,7 @@ def test_qa_valid_paths_and_statuses(capsys, qa_deck):
     report["visual_review_summary"] = "No P0 defects; minor P1 polish noted."
     report["reviewed_at"] = "2026-12-21T12:10:00+00:00"
     write(report_path, report)
-    check(capsys, 0, "qa", deck_dir)
+    check(capsys, 0, "qa", deck_dir, "--allow-pending")
 
 
 @pytest.mark.parametrize("absolute", [True, False])
@@ -1072,7 +1079,7 @@ def test_qa_schema_accepts_with_and_without_static_warnings(capsys, qa_deck):
     deck_dir, _, report_path, data = qa_deck
     # Without static_warnings -> valid
     assert "static_warnings" not in data
-    assert check(capsys, 0, "qa", deck_dir) == []
+    assert check(capsys, 0, "qa", deck_dir, "--allow-pending") == []
 
     # With valid static_warnings -> valid
     data["static_warnings"] = [
@@ -1081,7 +1088,7 @@ def test_qa_schema_accepts_with_and_without_static_warnings(capsys, qa_deck):
         {"slide_number": None, "code": "FM-06", "message": "Dense slide"},
     ]
     write(report_path, data)
-    assert check(capsys, 0, "qa", deck_dir) == []
+    assert check(capsys, 0, "qa", deck_dir, "--allow-pending") == []
 
     # Invalid static_warnings code -> rejected by schema
     data["static_warnings"] = [{"slide_number": 1, "code": "FM-99", "message": "bad"}]
@@ -1275,7 +1282,7 @@ def test_template_name_leak_cli_and_qa_report(qa_deck, capsys, spec):
     report["static_warnings"] = render_qa._collect_static_warnings(deck, True)
     assert report["static_warnings"] == warnings
     write(report_path, report)
-    assert check(capsys, 0, "qa", deck) == []
+    assert check(capsys, 0, "qa", deck, "--allow-pending") == []
 
 
 def test_template_name_leak_only_checks_user_template_body_text(tmp_path):
@@ -1336,7 +1343,7 @@ def test_grounding_warning_is_accepted_by_qa_schema(capsys, qa_deck):
         {"slide_number": 1, "code": "FM-05", "message": "sparse"},
     ]
     write(report_path, data)
-    assert check(capsys, 0, "qa", deck_dir) == []
+    assert check(capsys, 0, "qa", deck_dir, "--allow-pending") == []
 
 
 @pytest.mark.parametrize("value", ["templates/brand", "Templates\\brand"])
@@ -1561,3 +1568,34 @@ def test_outline_warnings_six_plus_slides_single_source_and_zero_media(tmp_path,
     write(sources / "manifest.json", {"sources": [{"id": "S01"}]})
     write(outline_path, make_outline(5))
     assert validate.collect_outline_warnings(outline_path) == []
+
+
+def test_v5_01_version_boundary(tmp_path, capsys, outline, spec, qa_deck):
+    deck, _, report_path, report = qa_deck
+    outline["schema_version"] = spec["schema_version"] = report["schema_version"] = "1.1"
+    op = write(deck / "02_outline.json", outline)
+    sp = write(deck / "03_spec.json", spec)
+    report["status"] = "pending_visual_review"
+    write(report_path, report)
+    check(capsys, 0, "outline", op)
+    check(capsys, 0, "spec", sp, "--outline", op, "--allow-unapproved")
+    check(capsys, 0, "qa", deck, "--allow-pending")
+    report["status"] = "passed"
+    for key in ("approval_basis", "page_reviews"):
+        report.pop(key, None)
+    write(report_path, report)
+    errors = check(capsys, 1, "qa", deck, "--allow-pending")
+    assert {"$.approval_basis", "$.page_reviews"} <= {e[1] for e in errors}
+    report["status"] = "pending_visual_review"
+    write(report_path, report)
+    spec["schema_version"] = "1.0"
+    write(sp, spec)
+    write(deck / "qa_report.json", report)
+    assert "VERSION_MISMATCH" in {e[0] for e in check(capsys, 1, "qa", deck, "--allow-pending")}
+    for path, data in [(op, outline), (report_path, report)]:
+        data["schema_version"] = "1.0"
+        write(path, data)
+    before = {p: p.read_bytes() for p in deck.rglob("*") if p.is_file()}
+    for kind, path in [("outline", op), ("spec", sp), ("qa", report_path)]:
+        assert "LEGACY_READ_ONLY" in {e[0] for e in check(capsys, 1, kind, path)}
+    assert before == {p: p.read_bytes() for p in deck.rglob("*") if p.is_file()}

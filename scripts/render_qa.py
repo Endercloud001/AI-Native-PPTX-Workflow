@@ -21,6 +21,11 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 
+if __package__:
+    from . import contract_versions as versions
+else:
+    import contract_versions as versions
+
 PROGIDS = {"powerpoint": "PowerPoint.Application", "wps": "Kwpp.Application"}
 ENGINES = {"powerpoint": "powerpoint_com", "wps": "wps_com",
            "libreoffice": "libreoffice_fallback"}
@@ -285,6 +290,10 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
         raise ValueError("Expected positive 16:9 dimensions")
     if timeout <= 0 or not math.isfinite(timeout):
         raise ValueError("Expected positive finite timeout")
+    project = source if directory else (deck.parent.parent if deck.parent.name == "06_output" else None)
+    versions.require_current(project, report=out / "qa_report.json")
+    if out.name == "05_qa" and out.parent != project:
+        versions.require_current(out.parent)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
@@ -326,7 +335,7 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine])
         report = dict(
-            schema_version="1.0", pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
+            schema_version=versions.CURRENT, pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
             fallback_warning=None if engine == "powerpoint" else
             f"Rendered by {ENGINES[engine]}. Recheck fonts and line breaks in PowerPoint.",
             rendered_at=datetime.now(timezone.utc).isoformat(), slide_count=count, pages=records,
@@ -356,7 +365,7 @@ def _resolve_report_path(source, out_dir=None):
         return report_path
     path = Path(source).expanduser().resolve()
     if path.is_dir():
-        for candidate in (path / "qa_report.json", path / "05_qa" / "qa_report.json"):
+        for candidate in (path / "05_qa" / "qa_report.json", path / "qa_report.json"):
             if candidate.is_file():
                 return candidate
         raise FileNotFoundError(f"qa_report.json not found under {path}")
@@ -470,6 +479,8 @@ def record_visual_review(
 ):
     """Validate and atomically update visual review findings in qa_report.json."""
     report_path = _resolve_report_path(source, out_dir=out_dir)
+    project = report_path.parent.parent if report_path.parent.name == "05_qa" else report_path.parent
+    versions.require_current(project, report=report_path)
     report = json.loads(report_path.read_text(encoding="utf-8-sig"))
     if not isinstance(report, dict):
         raise ValueError("qa_report.json root must be a JSON object")
@@ -545,10 +556,12 @@ def record_visual_review(
 
     has_blank = any(page.get("non_blank") is False for page in pages)
     if status is None:
-        resolved_status = "needs_fix" if (p0_count > 0 or has_blank) else "passed"
+        resolved_status = "needs_fix" if (p0_count > 0 or has_blank) else "pending_visual_review"
     else:
         if status == "passed" and (p0_count > 0 or has_blank):
             raise ValueError("Cannot set status to 'passed' when P0 issues or blank slides remain")
+        if status == "passed":
+            raise ValueError("passed requires current approval evidence and page reviews")
         resolved_status = status
 
     report["p0_count"] = p0_count

@@ -231,7 +231,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
 
     # Stage 2: Outline + Gate 1 validation
     outline = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "project_slug": "e2e-deck",
         "topic": "端到端工作流自动验收",
         "audience": "研发团队",
@@ -282,7 +282,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     element_files = sorted(p.relative_to(templates_root / "corp-sample").as_posix() for p in (templates_root / "corp-sample" / "elements").glob("*.svg"))
     assert element_files, "Expected extracted template elements"
     spec = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "project_slug": "e2e-deck",
         "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
         "theme": {
@@ -391,6 +391,10 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     res = _run_cli("render_qa.py", deck_dir, "--renderer", "auto", "--json")
     assert res.returncode == 0, res.stderr
     qa_report = json.loads(res.stdout)
+    assert qa_report["schema_version"] == "1.1"
+    assert qa_report["status"] == "pending_visual_review"
+    result = _run_cli("validate.py", "qa", deck_dir, "--allow-pending", "--json")
+    assert result.returncode == 0, result.stdout
     assert qa_report["slide_count"] == 3
     assert len(qa_report["pages"]) == 3
     assert all(p["non_blank"] is True and p["width"] == 1920 and p["height"] == 1080 for p in qa_report["pages"])
@@ -398,3 +402,22 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     assert contact_sheet.is_file()
     with Image.open(contact_sheet) as img:
         assert img.width > 0 and img.height > 0
+
+
+def test_v5_01_legacy_project_rejects_writes(tmp_path):
+    deck = tmp_path / "decks" / "old"
+    raw = deck / "00_raw"
+    raw.mkdir(parents=True)
+    (raw / "input.txt").write_text("Updated source", encoding="utf-8")
+    (deck / "02_outline.json").write_text('{"schema_version":"1.0"}', encoding="utf-8")
+    (deck / "03_spec.json").write_text('{"schema_version":"1.0","slides":[]}', encoding="utf-8")
+    (deck / "05_qa").mkdir()
+    (deck / "05_qa/qa_report.json").write_text('{"schema_version":"1.0"}', encoding="utf-8")
+    before = {p: p.read_bytes() for p in deck.rglob("*") if p.is_file()}
+    for script, args in [("clean.py", ["--root", tmp_path, "--deck", "old", "--apply"]),
+                         ("ingest.py", [raw, "--deck", deck]),
+                         ("generate_assets.py", [deck, "--update-spec"]),
+                         ("fetch_media.py", [deck, "--from-spec"])]:
+        result = _run_cli(script, *args)
+        assert result.returncode and "read-only" in result.stderr, result
+        assert before == {p: p.read_bytes() for p in deck.rglob("*") if p.is_file()}

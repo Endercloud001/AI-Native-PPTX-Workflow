@@ -52,7 +52,7 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
     out = tmp_path / "05_qa"
     report = json.loads((out / "qa_report.json").read_text("utf-8"))
     assert report == json.loads(result.stdout)
-    assert report["schema_version"] == "1.0"
+    assert report["schema_version"] == "1.1"
     assert report["pptx_path"] == "../06_output/deck.pptx"
     assert report["renderer"] in qa.ENGINES.values()
     assert bool(report["fallback_warning"]) == (report["renderer"] != "powerpoint_com")
@@ -93,13 +93,13 @@ def test_reviewed_deck_survives_move(monkeypatch, deck, tmp_path):
     assert report["pptx_path"] == "../06_output/deck.pptx"
     assert report["contact_sheet_path"] == "contact_sheet.png"
     assert [p["png_path"] for p in report["pages"]] == ["pages/slide_01.png", "pages/slide_02.png"]
-    assert qa.main([str(original), "--record-review", "--status", "passed"]) == 0
+    assert qa.main([str(original), "--record-review", "--status", "passed"]) == 1
     moved = tmp_path / "迁移后 deck"
     shutil.move(original, moved)
     reviewed = json.loads((moved / "05_qa/qa_report.json").read_text("utf-8"))
     for field in ("pptx_path", "contact_sheet_path", "pages"):
         assert reviewed[field] == report[field]
-    result = subprocess.run([sys.executable, validate.__file__, "qa", str(moved), "--json"],
+    result = subprocess.run([sys.executable, validate.__file__, "qa", str(moved), "--allow-pending", "--json"],
                             capture_output=True, timeout=30)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert json.loads(result.stdout)["ok"]
@@ -281,7 +281,7 @@ def _make_qa_report(base_dir: Path, slide_count: int = 2, *, nested: bool = True
     sheet = qa_dir / "contact_sheet.png"
     Image.new("RGB", (512, 366), "#dce3ec").save(sheet)
     report = dict(
-        schema_version="1.0",
+        schema_version="1.1",
         pptx_path=str(base_dir / "06_output" / "deck.pptx"),
         renderer="wps_com",
         fallback_warning="Rendered by wps_com. Recheck fonts and line breaks in PowerPoint.",
@@ -323,7 +323,7 @@ def test_record_visual_review_source_resolution_and_schema(tmp_path):
     r1 = qa.record_visual_review(deck_dir)
     assert set(r1.keys()) == EXPECTED_REQUIRED_KEYS | {"reviewed_at"}
     assert datetime.fromisoformat(r1["reviewed_at"]).tzinfo is not None
-    assert r1["status"] == "passed"
+    assert r1["status"] == "pending_visual_review"
     assert r1["p0_count"] == 0 and r1["p1_count"] == 0
 
     # 2. Source as 05_qa directory, with summary
@@ -337,7 +337,7 @@ def test_record_visual_review_source_resolution_and_schema(tmp_path):
         issues=[{"slide_number": 2, "code": "FM-06", "description": "Icon used instead of chart"}],
     )
     assert r3["p0_count"] == 0 and r3["p1_count"] == 1
-    assert r3["status"] == "passed"
+    assert r3["status"] == "pending_visual_review"
     assert r3["pages"][1]["issues"] == [
         {"code": "FM-06", "severity": "P1", "description": "Icon used instead of chart"}
     ]
@@ -387,7 +387,7 @@ def test_record_visual_review_default_severities_and_overrides(tmp_path):
         issues=[{"slide_number": 1, "code": "FM-01", "severity": "P1", "description": "Minor clip"}],
     )
     assert r_p1["p0_count"] == 0 and r_p1["p1_count"] == 1
-    assert r_p1["status"] == "passed"
+    assert r_p1["status"] == "pending_visual_review"
 
     r_p0 = qa.record_visual_review(
         deck_dir2,
@@ -419,7 +419,7 @@ def test_record_visual_review_clear_slides_and_recount(tmp_path):
         summary="Fixed overflow on slide 1",
     )
     assert r2["p0_count"] == 0 and r2["p1_count"] == 2
-    assert r2["status"] == "passed"
+    assert r2["status"] == "pending_visual_review"
     assert r2["pages"][0]["issues"] == [
         {"code": "FM-05", "severity": "P1", "description": "Slightly underfilled"}
     ]
@@ -430,7 +430,7 @@ def test_record_visual_review_clear_slides_and_recount(tmp_path):
     # Clear both slides -> 0 issues
     r3 = qa.record_visual_review(deck_dir, clear_slides=[1, 2])
     assert r3["p0_count"] == 0 and r3["p1_count"] == 0
-    assert r3["status"] == "passed"
+    assert r3["status"] == "pending_visual_review"
     assert all(page["issues"] == [] for page in r3["pages"])
 
 
@@ -539,10 +539,10 @@ def test_cli_record_review_flags_and_issues_json(tmp_path, capsys):
     ])
     assert rc2 == 0
     stdout2 = capsys.readouterr().out
-    assert "passed" in stdout2
+    assert "pending_visual_review" in stdout2
     final_report = json.loads(report_path.read_text("utf-8"))
     assert final_report["p0_count"] == 0 and final_report["p1_count"] == 2
-    assert final_report["status"] == "passed"
+    assert final_report["status"] == "pending_visual_review"
     assert final_report["pages"][1]["issues"] == []
 
 
@@ -692,10 +692,10 @@ def test_render_qa_populates_and_preserves_static_warnings(monkeypatch, tmp_path
     assert report["static_warnings"][0]["slide_number"] == 1
     assert validate.validate_qa(deck_dir, allow_pending=True) == []
 
-    # record_visual_review preserves static_warnings and passes final QA gate
-    updated = qa.record_visual_review(deck_dir, status="passed", summary="Inspected")
+    # record_visual_review preserves static_warnings without silently signing off
+    updated = qa.record_visual_review(deck_dir, summary="Inspected")
     assert updated["static_warnings"] == report["static_warnings"]
-    assert validate.validate_qa(deck_dir) == []
+    assert validate.validate_qa(deck_dir)
 
     # Bare .pptx outside a deck directory yields static_warnings == []
     bare_out = tmp_path / "bare_qa"
@@ -721,4 +721,16 @@ def test_render_qa_static_warnings_include_unused_template_ref(tmp_path):
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     found = qa._collect_static_warnings(deck_dir, True)
     assert [w["code"] for w in found] == ["UNUSED_TEMPLATE_REF_WARNING"]
-    assert found[0]["file"] == str(spec_path)
+    assert found[0]["file"] == str(spec_path)
+
+
+def test_v5_01_legacy_writer_protection(tmp_path, deck, monkeypatch):
+    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    path = _make_qa_report(tmp_path, slide_count=2)
+    old = json.loads(path.read_text("utf8"))
+    old["schema_version"] = "1.0"
+    path.write_text(json.dumps(old), encoding="utf8")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    for args in [["--record-review"], ["--renderer", "libreoffice"]]:
+        assert qa.main([str(tmp_path), *args]) != 0
+        assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}

@@ -157,7 +157,7 @@ def test_spec_and_native_reuse(template, tmp_path):
         _find_element_by_legacy_name(template, "decor_01_02.svg"),
         _find_element_by_legacy_name(template, "decor_01_03.svg"),
     ]
-    spec = dict(schema_version="1.0", project_slug="demo", canvas=brand["canvas"],
+    spec = dict(schema_version="1.1", project_slug="demo", canvas=brand["canvas"],
                 theme=dict(name="Demo", source_type="user_template", template_dir=template.name,
                            palette=palette, fonts=fonts), pilot_slides=[1, 2],
                 slides=[dict(slide_number=i, output_svg=f"slide_{i:02}.svg",
@@ -642,7 +642,7 @@ def test_p2_extract_element_copy_assets_offline_build_and_embed_images(source, t
     cli("validate.py", "svg", slides_dir)
 
     spec = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "project_slug": "offline-deck",
         "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
         "theme": {
@@ -902,4 +902,4 @@ def test_refresh_brand_cli_json(template, tmp_path):
     assert payload["ok"] is True
     assert set(payload) >= {"template_name", "brand_path", "previous_warnings",
                             "missing_font_warnings", "removed_warnings"}
-    cli("template_onboard.py", "refresh-brand", "missing", "--templates-root", tmp_path, "--json", status=1)
+    cli("template_onboard.py", "refresh-brand", "missing", "--templates-root", tmp_path, "--json", status=1)

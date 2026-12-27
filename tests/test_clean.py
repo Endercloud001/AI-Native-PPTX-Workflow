@@ -93,8 +93,8 @@ def _create_mock_repo(root: Path, deck_names: tuple[str, ...] = ("alpha",)) -> d
         ds["source_manifest"] = _write_bytes(
             deck_dir / "01_sources" / "manifest.json", b'{"sources":[]}\n'
         )
-        ds["outline"] = _write_bytes(deck_dir / "02_outline.json", b'{"project_slug":"x"}\n')
-        ds["spec"] = _write_bytes(deck_dir / "03_spec.json", b'{"project_slug":"x"}\n')
+        ds["outline"] = _write_bytes(deck_dir / "02_outline.json", b'{"schema_version":"1.1","project_slug":"x"}\n')
+        ds["spec"] = _write_bytes(deck_dir / "03_spec.json", b'{"schema_version":"1.1","project_slug":"x"}\n')
         ds["slide_svg"] = _write_bytes(
             deck_dir / "04_slides" / "slide_01.svg", b"<svg viewBox='0 0 1280 720'/>"
         )
@@ -112,7 +112,7 @@ def _create_mock_repo(root: Path, deck_names: tuple[str, ...] = ("alpha",)) -> d
         ds["qa_dir"] = (
             _write_bytes(deck_dir / "05_qa" / "contact_sheet.png", b"Q" * 111)
             + _write_bytes(deck_dir / "05_qa" / "pages" / "slide_01.png", b"R" * 222)
-            + _write_bytes(deck_dir / "05_qa" / "qa_report.json", b"{}")
+            + _write_bytes(deck_dir / "05_qa" / "qa_report.json", b'{"schema_version":"1.1"}')
         )
         ds["pilot_pptx"] = _write_bytes(deck_dir / "06_output" / "pilot.pptx", b"P" * 333)
         ds["pilot_v2_pptx"] = _write_bytes(deck_dir / "06_output" / "pilot_v2.pptx", b"V" * 144)

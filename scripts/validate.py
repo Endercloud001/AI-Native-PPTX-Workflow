@@ -17,8 +17,10 @@ from jsonschema import Draft202012Validator
 from lxml import etree
 
 if __package__:
+    from . import contract_versions as versions
     from .ppt_master_runtime import validate_svg_project_gradients
 else:  # python scripts/validate.py
+    import contract_versions as versions
     from ppt_master_runtime import validate_svg_project_gradients
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +55,12 @@ def _load(path, errors, kind=None):
         errors.append(Issue(path, "$", "JSON_PARSE", str(exc)))
         return
     if kind:
-        schema = ROOT / "contracts" / f"{kind}.schema.json"
+        directory = versions.CONTRACTS
+        if isinstance(data, dict) and data.get("schema_version") == "1.0":
+            directory /= "v1.0"
+            errors.append(Issue(path, "$.schema_version", "LEGACY_READ_ONLY",
+                                "Version 1.0 is read-only. Matching tools: 8c08936. Migration is closed."))
+        schema = directory / f"{kind}.schema.json"
         validator = Draft202012Validator(json.loads(schema.read_text(encoding="utf-8")))
         for error in validator.iter_errors(data):
             field = error.json_path
@@ -1411,10 +1418,10 @@ def validate_qa(path, *, allow_pending=False):
     if path.is_dir():
         direct = path / "qa_report.json"
         nested = path / "05_qa" / "qa_report.json"
-        if direct.is_file():
-            report_path = direct
-        elif nested.is_file():
+        if nested.is_file():
             report_path = nested
+        elif direct.is_file():
+            report_path = direct
         else:
             raise FileNotFoundError(f"Expected qa_report.json or 05_qa/qa_report.json under {path}")
     elif path.is_file():
@@ -1427,6 +1434,9 @@ def validate_qa(path, *, allow_pending=False):
     data = _load(report_path, errors, "qa_report")
     if errors:
         return errors
+    project = report_path.parent.parent if report_path.parent.name == "05_qa" else report_path.parent
+    for other, message in versions.project_conflicts(project, exclude=report_path):
+        errors.append(Issue(other, "$.schema_version", "VERSION_MISMATCH", message))
     pages = data["pages"]
     if len(pages) != data["slide_count"]:
         errors.append(Issue(report_path, "$.slide_count", "COUNT",
@@ -1468,6 +1478,13 @@ def validate_qa(path, *, allow_pending=False):
         errors.append(Issue(report_path, "$.status", "QA_STATUS",
                             f"status must be 'passed' for final QA gate, got {data['status']!r} "
                             "(pass --allow-pending for intermediate states)"))
+    if data["status"] == "passed" and not errors:
+        if [r["slide_number"] for r in data["page_reviews"]] != [p["slide_number"] for p in pages]:
+            errors.append(Issue(report_path, "$.page_reviews", "REVIEW_PAGES",
+                                "Review each original page exactly once in order"))
+        if not allow_pending:
+            errors.append(Issue(report_path, "$", "RELEASE_EVIDENCE",
+                                "Current final build and approval archives required for sign-off"))
     return errors
 
 

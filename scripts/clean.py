@@ -69,6 +69,12 @@ _PROTECTED_DECK_ENTRIES = frozenset(
 )
 
 
+if __package__:
+    from .contract_versions import require_current
+else:
+    from contract_versions import require_current
+
+
 class CleanError(Exception):
     """Boundary validation or safety-guard error for scripts/clean.py."""
 
@@ -362,6 +368,17 @@ def run_clean(
     for item in candidates:
         unique_by_path[item.rel_path] = item
     ordered = [unique_by_path[key] for key in sorted(unique_by_path)]
+
+    # Validate every affected project before the first deletion. A dry run
+    # inventories filenames only, including on legacy checkouts.
+    if apply:
+        affected = {item.rel_path.split("/")[1] for item in ordered
+                    if item.rel_path.startswith("decks/")}
+        for name in sorted(affected):
+            try:
+                require_current(resolved_root / "decks" / name)
+            except ValueError as exc:
+                raise CleanError(str(exc)) from exc
 
     items: list[dict[str, Any]] = []
     freed_bytes = 0

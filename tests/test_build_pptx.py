@@ -89,7 +89,7 @@ def make_spec(
     if template_dir is not None:
         theme["template_dir"] = template_dir
     spec = {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "project_slug": "issue05-demo",
         "canvas": canvas
         if canvas is not None
@@ -518,7 +518,7 @@ def test_validation_errors_are_clear_for_bad_spec_and_selection(tmp_path: Path) 
     assert result.returncode != 0
     assert "Invalid slide range" in result.stderr
 
-    write_spec(deck, {"schema_version": "1.0", "project_slug": "broken"})
+    write_spec(deck, {"schema_version": "1.1", "project_slug": "broken"})
     result = build_cli(deck, check=False)
     assert result.returncode != 0
     assert "Deck spec validation failed" in result.stderr
@@ -1042,3 +1042,11 @@ def test_motion_schema_accepts_new_values_and_rejects_bad_group_fields(tmp_path:
     result = build_cli(deck, "--no-backup", "--json", check=False)
     assert result.returncode != 0
     assert "SCHEMA_additionalProperties" in result.stderr
+
+
+def test_v5_01_mixed_project_build_protected(tmp_path):
+    deck, _ = make_deck(tmp_path)
+    (deck / "02_outline.json").write_text('{"schema_version":"1.0"}', encoding="utf-8")
+    result = build_cli(deck, "--pilot", check=False)
+    assert result.returncode and "read-only" in result.stderr
+    assert not (deck / "06_output").exists()

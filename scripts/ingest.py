@@ -63,6 +63,11 @@ Identity and idempotency rules:
 from __future__ import annotations
 
 import argparse
+
+if __package__:
+    from .contract_versions import require_current
+else:
+    from contract_versions import require_current
 import hashlib
 import io
 import json
@@ -1064,6 +1069,10 @@ def ingest_sources(
 ) -> IngestResult:
     """Ingest local files/dirs, URLs and optionally one research note drop-in."""
     output_dir, deck = _resolve_targets(out_dir, deck_dir)
+    try:
+        require_current(deck)
+    except (OSError, ValueError) as exc:
+        raise IngestError(str(exc)) from exc
     now_iso = _normalize_timestamp(now, "now") if now else utc_now_iso()
 
     if not inputs and not urls and research_note is None:

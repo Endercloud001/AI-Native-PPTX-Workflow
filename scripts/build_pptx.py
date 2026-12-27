@@ -44,7 +44,7 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Emu
 
-from scripts import validate
+from scripts import contract_versions, validate
 from scripts.ppt_master_runtime import (
     REPO_ROOT,
     convert_svgs_to_native_pptx,
@@ -703,6 +703,10 @@ def build_deck(
         check_templates=bool(check_templates),
         templates_root=templates_path,
     )
+    try:
+        contract_versions.require_current(deck_path)
+    except (ValueError, OSError) as exc:
+        raise BuildError(str(exc)) from exc
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
     if (
         not partial

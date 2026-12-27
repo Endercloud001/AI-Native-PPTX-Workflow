@@ -40,6 +40,11 @@ Library usage::
 from __future__ import annotations
 
 import argparse
+
+if __package__:
+    from .contract_versions import require_current
+else:
+    from contract_versions import require_current
 import base64
 import hashlib
 import io
@@ -811,6 +816,10 @@ def generate_assets(
     environment = os.environ if env is None else env
     secrets = collect_secrets(environment)
     spec_path, workspace_root = resolve_spec_path(target)
+    try:
+        require_current(workspace_root, spec=spec_path)
+    except (OSError, ValueError) as exc:
+        raise GenerateAssetsError(str(exc)) from exc
     slides_dir = workspace_root / "04_slides"
     if assets_dir is None:
         assets_root = slides_dir / ASSETS_DIRNAME

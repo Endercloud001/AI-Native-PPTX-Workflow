@@ -156,7 +156,7 @@ def make_spec(
             }
         slides.append(slide)
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "project_slug": "issue07-demo",
         "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
         "theme": {
@@ -1000,3 +1000,11 @@ def test_mixed_acquisition_modes_processes_only_ai_and_preserves_web_photo(
         reloaded["slides"][2]["image_slot"]["resolved_asset_path"]
         == "04_slides/assets/media_abcdef012345.jpg"
     )
+
+
+def test_v5_01_custom_legacy_spec_is_read_only(tmp_path, capsys):
+    spec = tmp_path / "prior.json"
+    spec.write_text('{"schema_version":"1.0","slides":[]}', encoding="utf-8")
+    assert generate_assets.main([str(spec), "--update-spec"]) != 0
+    assert "read-only" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [spec]
