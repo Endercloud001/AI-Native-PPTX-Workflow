@@ -221,11 +221,8 @@ def test_preview_identifies_inconsistent_project_before_staging(deck, fault, dia
     assert before == _snapshot(deck)
 
 
-def test_only_explicit_development_apply_can_publish_the_reviewed_plan(deck):
+def test_explicit_development_apply_publishes_the_reviewed_plan(deck):
     before = _snapshot(deck)
-    for args in [("--apply", *INPUTS), ("--recover",), ("--rollback", "a" * 32)]:
-        closed = migrate(deck, *args, status=2)
-        assert closed["status"] == "closed" and not closed["can_sign_off"]
     assert migrate(deck, "--development", "--apply", status=1)["errors"]
     assert before == _snapshot(deck)
     plan = migrate(deck, *INPUTS)
@@ -431,9 +428,12 @@ def test_new_pilot_requires_a_fresh_reply_and_rollback_opens_with_real_11_valida
             assert "QA_STATUS" in result.stdout
 
 
-def test_programmatic_entry_requires_development_copy_and_one_explicit_action(deck):
+def test_unregistered_programmatic_entry_requires_development_copy_and_one_explicit_action(deck, monkeypatch):
+    from scripts import upgrade_registry
     from scripts.slot_migration_transaction import execute
 
+    # Keep this negative case independent of any real maintainer approval.
+    monkeypatch.setattr(upgrade_registry, "RECORD", "contracts/v1.2/unregistered.json")
     before = _snapshot(deck)
     for args in ({"apply": True}, {"development": True}, {"development": True, "apply": True, "recover": True}):
         with pytest.raises(ValueError):

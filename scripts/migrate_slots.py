@@ -1,4 +1,4 @@
-"""Preview a 1.1 → 1.2 media migration. Writes require an isolated development copy."""
+"""Preview a 1.1 → 1.2 media migration. Production writes require both registered releases (#46)."""
 from __future__ import annotations
 
 import argparse
@@ -18,7 +18,7 @@ if not __package__:
 from scripts import fetch_media, generate_assets, validate
 from scripts.approvals import local
 from scripts.contract_versions import CURRENT, DEVELOPMENT, FILES, require_current
-from scripts.media_slots import KINDS, XLINK, check_embedded, slots_for
+from scripts.media_slots import KINDS, XLINK, check_embedded, records as slot_records, slots_for
 from scripts.migrate_deck import _read, preview_migration
 from scripts.migration_transaction import _check_documents, _qa_assets
 from scripts.release_evidence import file_digest
@@ -180,12 +180,28 @@ def bind_svg(deck, page, *, write=False):
         tree.write(str(path), encoding="utf-8")
 
 
-def _legacy(deck):
-    if any(local(deck / "06_output").glob(".*.pptx.publish.json")):
-        raise ValueError("Incomplete publication. Recover the package pair first.")
+def require_recovered(deck):
+    """An unrelated writer must finish recovery before any migration or rollback."""
+    from scripts.migration_transaction import _archive_root
+
+    root = _archive_root(deck)
+    output = local(root / "06_output")
+    folders = [output] if output.is_dir() else []
+    blockers = []
+    while folders:
+        for path in sorted(folders.pop().iterdir()):
+            if local(path).is_dir():
+                folders.append(path)
+            elif path.name.startswith(".") and path.name.lower().endswith(".pptx.publish.json"):
+                blockers.append(f"Incomplete publication: {path.relative_to(root)}. Run publish_pair.py recover first.")
     previous = local(deck / ".migration/current.json")
     if previous.exists() and _read(deck, previous).get("phase") not in {"active", "rolled_back"}:
-        raise ValueError("Incomplete 1.1 migration")
+        blockers.append("Incomplete 1.1 migration. Use the registered 1.1 tool with --recover first.")
+    if blockers:
+        raise ValueError(" | ".join(blockers))
+
+
+def _legacy(deck):
     plan = preview_migration(deck)
     if plan["status"] != "current":
         if any(c["current_version"] != CURRENT for c in plan["contracts"].values()):
@@ -202,16 +218,22 @@ def _legacy(deck):
 
 
 def project_changes(deck, inputs=None):
+    require_recovered(deck)
     for name in (*FILES, *MANIFESTS.values(), ".slot-migration/current.json"):
         local(deck / name)
     try:
         require_current(deck)
     except ValueError as exc:
         raise ValueError(f"VERSION_MISMATCH: {exc}") from exc
+    missing = [name for name in FILES if not (deck / name).is_file()]
+    if missing:
+        raise ValueError("Missing project contracts: " + ", ".join(missing))
     if _read(deck, "02_outline.json").get("schema_version") == DEVELOPMENT:
-        for name in MANIFESTS.values():
-            if not local(deck / name).is_file():
-                raise ValueError(f"Missing 1.2 manifest: {name}")
+        missing = [name for name in MANIFESTS.values() if not (deck / name).is_file()]
+        if missing:
+            raise ValueError("Missing 1.2 manifest: " + ", ".join(missing))
+        for kind in MANIFESTS:
+            slot_records(deck, kind)
         problems = validate.validate_qa(deck, allow_pending=True)
         if problems:
             raise ValueError(" | ".join(f"{e.code}: {e.message}" for e in problems))

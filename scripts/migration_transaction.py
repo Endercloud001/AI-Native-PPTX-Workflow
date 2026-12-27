@@ -90,8 +90,21 @@ def _projected(deck, plan):
     return docs, assets
 
 
+def _archive_root(root):
+    """Use Windows extended paths for nested snapshots, retaining link checks."""
+    if os.name != "nt":
+        return root
+    absolute = str(root.absolute())
+    if absolute.startswith("\\\\?\\"):
+        return local(root)
+    if absolute.startswith("\\\\"):
+        return local(Path("\\\\?\\UNC\\" + absolute[2:]))
+    return local(Path("\\\\?\\" + absolute))
+
+
 def _inventory(root, names=PROJECT):
     """Walk only managed roots. Resolve each entry before descending into it."""
+    root = _archive_root(root)
     entries = {}
 
     def visit(path):
@@ -114,6 +127,7 @@ def _inventory(root, names=PROJECT):
 
 
 def _copy_tree(source, destination, inventory):
+    source, destination = _archive_root(source), _archive_root(destination)
     for name, fingerprint in inventory.items():
         target = local(destination / name)
         if fingerprint is None:

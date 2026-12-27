@@ -1,4 +1,4 @@
-"""Journal a 1.2 rehearsal separately from any previous 1.0 → 1.1 migration."""
+"""Journal a 1.2 upgrade separately from any previous 1.0 → 1.1 migration."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,9 +8,10 @@ from uuid import uuid4
 from scripts import media_slots, migration_transaction as transaction, validate
 from scripts.approvals import atomic, local, read
 from scripts.contract_versions import CONTRACTS, CURRENT, DEVELOPMENT, FILES, require_current
-from scripts.migrate_slots import MANIFESTS, bind_svg, project_changes
+from scripts.migrate_slots import MANIFESTS, bind_svg, project_changes, require_recovered
 from scripts.release_evidence import file_digest
-from scripts.release_registry import MigrationClosed, registered_11
+from scripts.release_registry import registered_11
+from scripts.upgrade_registry import require_upgrade
 
 
 ACTIVE = "06_output/.slot-migration-active.json"
@@ -173,11 +174,11 @@ def _start_rollback(deck, batch, state, data):
 
 
 def execute(deck: Path, *, development=False, apply=False, inputs=None, rollback=None, tool=None, recover=False):
-    if development is not True:
-        raise MigrationClosed("Production 1.2 upgrade closed (#46). --development requires an isolated copy.")
     if sum((apply is True, rollback is not None, recover is True)) != 1:
         raise ValueError("Expected exactly one explicit migration action")
-    tools = {CURRENT: registered_11(), DEVELOPMENT: "development"}
+    tools = {CURRENT: registered_11(), DEVELOPMENT: "development"} if development is True else require_upgrade()
+    recovery = "--development --recover" if development is True else "--recover"
+    require_recovered(deck)
     pointer = local(deck / ".slot-migration/current.json")
     state = read(pointer) if pointer.exists() else None
     preparing = apply and (state is None or state["phase"] == "rolled_back")
@@ -194,14 +195,15 @@ def execute(deck: Path, *, development=False, apply=False, inputs=None, rollback
         if state["phase"] == "active":
             state = _start_rollback(deck, batch, state, data)
         elif state["phase"] != "rolled_back":
-            raise ValueError("Incomplete migration. Use --development --recover")
+            raise ValueError(f"Incomplete migration. Use {recovery}")
     if state["phase"] == "rolling_back" and (recover or rollback is not None):
         return transaction._rollback(deck, batch, state)
     if state["phase"] == "rolled_back":
+        project_changes(deck)
         return transaction._result("rolled_back", batch)
     if state["phase"] == "active":
         if project_changes(deck)["status"] == "current":
             return transaction._result("current", batch)
     if state["phase"] == "applying" and (preparing or recover):
         return _apply(deck, batch, state, data)
-    raise ValueError("Incomplete migration. Use --development --recover")
+    raise ValueError(f"Incomplete migration. Use {recovery}")
