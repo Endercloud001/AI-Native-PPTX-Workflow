@@ -1,9 +1,10 @@
-"""Preview the three deck contracts. This command has no write or approval operation."""
+"""Preview deck migration. Write operations require a registered 1.1 release."""
 from __future__ import annotations
 
 import argparse
 import json
 from pathlib import Path
+import sys
 
 from jsonschema import Draft202012Validator
 
@@ -159,6 +160,8 @@ def _plan_inputs(documents, supplied, result):
                             "reason": reason})
 
         changes = contracts["spec"]["changes"]
+        if "template_layout_ref" not in design:
+            changes.append(_change(prefix + ".template_layout_ref", None, ""))
         if "layout_decision" in page:
             changes.append(_change(prefix + ".layout_decision", None, page["layout_decision"]))
         else:
@@ -269,7 +272,30 @@ def main(argv=None) -> int:
     parser.add_argument("deck", type=Path)
     parser.add_argument("--inputs", help="Optional JSON file relative to the project directory")
     parser.add_argument("--json", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--apply", action="store_true")
+    action.add_argument("--recover", action="store_true")
+    action.add_argument("--rollback", metavar="BATCH")
+    parser.add_argument("--tool-version", help="Full matching legacy tool revision for rollback")
     args = parser.parse_args(argv)
+    if args.apply or args.recover or args.rollback is not None:
+        if not __package__:
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from scripts import migration_transaction
+        if migration_transaction.RELEASE_11 is None:
+            message = "--apply / --recover / --rollback closed pending 1.1 acceptance (#37)"
+            report = {"status": "closed", "read_only": True, "can_apply": False,
+                      "can_sign_off": False, "errors": [message]}
+            print(json.dumps(report) if args.json else message)
+            return 2
+        try:
+            report = migration_transaction.execute(args.deck.resolve(), apply=args.apply, inputs=args.inputs,
+                                                   rollback=args.rollback, tool=args.tool_version,
+                                                   recover=args.recover)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+            report = {"status": "blocked", "can_sign_off": False, "errors": [str(exc)]}
+        print(json.dumps(report, ensure_ascii=False, indent=None if args.json else 2))
+        return int(bool(report.get("errors")))
     report = preview_migration(args.deck, inputs=args.inputs)
     if args.json:
         print(json.dumps(report))

@@ -1,6 +1,6 @@
-# 1.0 项目的只读迁移预览
+# 1.0 项目的迁移预览与恢复
 
-当前只开放从 1.0 到 1.1 的差异预览。命令不写入项目，不提供 `--apply`，也不授予签收资格。旧包即使叫 `deck.pptx`、页数与大纲相同、QA 状态为 `passed`，仍可能是全选预览。
+当前只开放从 1.0 到 1.1 的只读预览。1.1 真实双门联验（#37）通过并登记匹配的工具版本前，`--apply`、`--recover` 和 `--rollback` 都返回 2，项目保持原样。旧包即使叫 `deck.pptx`、页数与大纲相同、QA 状态为 `passed`，仍可能是全选预览。
 
 在仓库根目录运行以下命令。第一条面向项目持有人，第二条输出供脚本读取的 JSON。
 
@@ -82,6 +82,36 @@
 | --- | --- |
 | 0 | 预览已生成。`needs_input` 列出缺项，`preview` 表示补充字段齐备，`current` 表示三份契约已为目标版本 |
 | 1 | `conflict` 表明三份契约混版，`invalid` 表明文件、路径、原页或补充信息有误 |
-| 2 | 命令参数不受支持，包括尝试使用 `--apply` |
+| 2 | 参数不受支持，或生产写入口仍关闭 |
 
 1.0 契约与匹配工具版本记录在 [contracts/v1.0](../contracts/v1.0/README.md)。回查历史项目时保留同一批次的快照。预览不验证实际来源、授权回复、试排容量或历史图证，所有状态下 `can_apply` 和 `can_sign_off` 都是 `false`。
+
+## 1.1 联验通过后才能使用的写操作
+
+以下流程已在隔离的合成项目中测试。桌面命令行没有测试开关。发布前不能用这些操作升级生产项目。
+
+1. 先执行只读预览，核对每页取舍及原始构建用途。补齐证据和版式决定后，在支持迁移的发布版上显式执行应用命令。
+
+   ```powershell
+   .\.venv\Scripts\python.exe -X utf8 scripts\migrate_deck.py "decks\<slug>" --inputs "migration_inputs.json" --apply --json
+   ```
+
+2. 应用会重新生成差异清单，核对实际来源、锚点、原页、正文、证据及版式。原 QA 的页数、原页顺序、问题计数和签收状态必须一致，PPTX、联系表和逐页图须在项目对应目录内。缺证时返回错误，不替用户补数或猜测批次。
+3. 记录返回的 `batch_id`。在项目内 `.migration/<batch_id>/before/` 留存七个制作路径（从 `00_raw` 到 `06_output`）的原始快照，`schemas/` 保留两版契约，`manifest.json` 记录差异清单、工具版本和文件摘要。`stage/` 中的三份契约和附件通过复验后，才按同一批次替换原件。
+4. 完成后两门回到待批，原批准、旧问题清单和签收结论只能查历史。活动 QA 的状态为 `pending_visual_review`，没有新渲染编号。按工作流先展示大纲并停下。收到明确回复后重新构建、渲染、独审和展示样稿，再次停下等待门 2 回复。对同一已完成批次重复应用返回 `current`，不重置后续的新批准。
+
+## 中断与完整回退
+
+有 `.migration/current.json` 记录的中断可用 `--recover` 继续。恢复逐件核对当前文件、暂存件和原始快照。若文件与任何一种已登记状态都不符，就停止，不覆盖人工修改。准备阶段尚未登记批次时原件未切换，可重新预览后再应用。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\migrate_deck.py "decks\<slug>" --recover --json
+```
+
+完整回退需同时给出本项目当前批次编号和 1.0 匹配工具的完整提交号。命令核对 `06_output/.migration-active.json` 与迁移清单，再把 1.1 输出及批准、构建、渲染记录先移至该批的 `revoked/06_output/`，其余路径随同批快照恢复。只复制另一项目的迁移目录，哪怕项目名完全相同，也不能用来回退。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 scripts\migrate_deck.py "decks\<slug>" --rollback "<batch_id>" --tool-version "8c08936eebcc9860e7bf0c8a60214e7d494a9db1" --json
+```
+
+回退工具不切换仓库版本。用对应提交的独立工具目录查看 1.0 项目。原始 QA 逐字节保存在 `before/05_qa/qa_report.json`，即使它写着 `passed`，活动副本也会清除两门批准并恢复待审状态。只有选版误报时，按[人工选版](layout-decision.md)恢复当前页，原来的两道门、批次核验与独审继续生效。
