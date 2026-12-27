@@ -262,7 +262,7 @@ $env:GEMINI_API_KEY = "<your-key>"
 | 报错现象 | 原因 | 解决方法 |
 | :--- | :--- | :--- |
 | `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 用 `show-1` 重新展示，再按回复运行 `approve-1`。单改布尔值没有批准效力 |
-| `build_pptx.py` 全量组装被拒 | `03_spec.json` 中 `"pilot_approved_by_user"` 不为 `true` | 先运行 `--pilot` 渲染样页完成 Gate 2 确认后再设为 `true` |
+| `build_pptx.py` 提示缺少门 2 批准 | 样稿未经批准，或当前样稿与批准快照不一致 | 构建样稿，真机渲染、独审和复看后用 `show-2` 展示实图并暂停。收到明确批准后，用 `approve-2` 登记快照编号和回复原文 |
 | `validate.py qa` 退出非 0 | `qa_report.json` 仍为 `pending_visual_review` 或 `needs_fix`，或仍有 `p0_count > 0` | 看图验收并通过 `render_qa.py --record-review --status passed` 闭环；中间态校验请显式加 `--allow-pending` |
 | 正文页触发 `SHORT_SPEAKER_NOTES_WARNING` | 备注缺失或不足 25 个有效字符 | 补充讲解所需的数字口径或上下文 |
 | `validate.py svg` 拦截径向渐变 | 焦点越界、半径非正或色标少于两个 | 按转换器返回的诊断修改 `<radialGradient>`，再跑 SVG 校验 |

@@ -44,7 +44,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 我已把原始资料放进 decks/q3-review/00_raw/，请使用 ppt-workflow 吸收这些文档，面向技术管理层制作一份 12 页 16:9 季度复盘 PPT（项目名 q3-review）。严格按 5 阶段执行，大纲和样页分别停在 Gate 1 / Gate 2 等我确认。
 ```
 
-> 懒得手动创建 `decks/<slug>/00_raw/` 时，也可直接向 Agent 发送本机文件绝对路径（如 `D:\docs\q3-review.pdf`），由 Agent 直接调用 `scripts/ingest.py` 吸收。
+> 也可把本机文件路径交给 Agent。Agent 先将资料复制到目标项目的 `00_raw/`，再将带引号的目录路径传给 `scripts/ingest.py`，由 Python 枚举文件。
 
 ### 场景 3：放入 `templates/_inbox/` 参考 `.pptx` 模板复用生成
 
@@ -61,13 +61,13 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 - **Gate 1 — 审大纲（`decks/<slug>/02_outline.json`）**
   - 确认总页数与叙事结构是否贴合汇报时长与听众。
   - 确认每页 `action_title` 是明确结论句（而非空泛名词标签），内容页绑定了真实 `source_refs` 且无连续 4 页高密度排布。
-  - 明确同意后，Agent 写入 `"approved_by_user": true`，才允许进入阶段 3。
+  - Agent 用 `approvals.py show-1` 展示并归档大纲及来源差异，停下等待回复。明确同意后，用 `approve-1` 绑定快照编号和回复原文。
 - **Gate 2 — 看样页图（`decks/<slug>/05_qa/pages/` 与 `contact_sheet.png`）**
-  - 先检查 1–2 页标杆样页经真机渲染出的 PNG：核对主色/辅色、字体层级、留白边距与企业模板装饰还原度。
-  - 明确同意后，Agent 写入 `"pilot_approved_by_user": true`（存入 `03_spec.json`），才允许全量出页与组装。
+  - 样稿经真机渲染、独审和主控复看后，Agent 用 `approvals.py show-2` 归档并展示全部样页实图，停下等待回复。
+  - 核对字体层级、留白、关键条件与模板还原度。明确同意后，Agent 用 `approve-2` 绑定快照编号和回复原文，再组装全稿。
 - **Stage 5 — 真机视觉 QA 与收尾清理**
   - Agent 必须同时核查 `05_qa/qa_report.json` 中的 `static_warnings` 与真实渲染图，执行 `render_qa.py --record-review` + `validate.py qa`（默认要求 `status == "passed"` 且 `p0_count == 0`）才能交付 `decks/<slug>/06_output/deck.pptx`。
-  - 交付后可运行 `scripts/clean.py --deck <slug>` 预览待清理的渲染图与临时样页，确认后再加 `--apply` 释放空间。
+  - `scripts/clean.py --deck <slug>` 可预览待清理的渲染图与临时样页。执行 `--apply` 会直接删除清单中的文件。清除 `05_qa/` 后，再次交付前须重新渲染、独审和签收。
 
 ## Coding Agent 入口发现
 
@@ -131,13 +131,13 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 │   └── icons/                        # 内置矢量图标库（拆解后的用户模板同存于 templates/<name>/）
 ├── decks/                            # 单次制稿隔离目录（decks/<slug>/00_raw/ 供投放原始资料，忽略内容保留 .gitkeep）
 ├── third_party/ppt_master/           # 裁剪封装的 ppt-master 核心（只读，MIT 许可）
-├── issues/                           # 8 份历史垂直切片实施工单（01–08）
 ├── tests/                            # 行为测试、真机渲染与端到端回归测试
-├── orca.yaml                         # Orca 多 git worktree 共享路径配置
-└── SPEC.md                           # 完整架构规格书
+└── orca.yaml                         # Orca 多 git worktree 共享路径配置
 ```
 
 ## 延伸阅读与上游致谢
+
+- [Workflow V5 规格与验收记录](https://github.com/Endercloud001/AI-Native-PPTX-Workflow/issues/15)
 
 - **新手实操与 Windows 排障**：[docs/USER_GUIDE.md](docs/USER_GUIDE.md)
 - **按阶段操作规范**：`skills/ppt-workflow/SKILL.md`、`references/source-research-contract.md`、`references/svg-authoring-guide.md`、`references/orca-parallel-guide.md`、`references/failure-modes-checklist.md`
