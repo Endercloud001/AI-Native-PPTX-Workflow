@@ -7,7 +7,8 @@ import pytest
 from PIL import Image
 
 from scripts import migrate_deck
-from test_v5_03_migrate import legacy, _inputs, _preview, _snapshot, _write
+from test_v5_03_migrate import legacy, _inputs, _snapshot, _write
+from test_v5_03_release_registry import candidate, acceptance, git, migrate, register
 
 
 LEGACY = "8c08936eebcc9860e7bf0c8a60214e7d494a9db1"
@@ -38,18 +39,66 @@ def project(legacy):
     return legacy
 
 
-def test_production_cli_cannot_enable_writes_before_the_live_release(project):
+def test_production_cli_cannot_enable_writes_before_the_live_release(project, candidate):
     for args in (["--apply", "--inputs", "inputs.json"], ["--recover"],
                  ["--rollback", "0" * 32, "--tool-version", LEGACY]):
-        report = _preview(project, *args, status=2)
-        assert not report["can_apply"] and not report["can_sign_off"]
-        assert "37" in report["errors"][0]
+        migrate(candidate, project, *args)
+
+
+@pytest.fixture(scope="module")
+def registered(candidate, tmp_path_factory):
+    root = shutil.copytree(candidate, tmp_path_factory.mktemp("release") / "checkout")
+    record = acceptance(root)
+    register(root, record)
+    # Unrelated commits after activation need not change the tested tool revision.
+    (root / "notes.md").write_bytes(b"later documentation")
+    git(root, "add", "notes.md")
+    git(root, "commit", "-qm", "Unrelated change")
+    return root, record["tool_revision"]
+
+
+def test_registered_checkout_upgrades_only_on_explicit_apply_and_rolls_back(project, registered):
+    root, revision = registered
+    original = _snapshot(project)
+    assert migrate(root, project, "--inputs", "inputs.json", status=0)["status"] == "preview"
+    assert _snapshot(project) == original
+    applied = migrate(root, project, "--apply", "--inputs", "inputs.json", status=0)
+    assert applied["status"] == "applied"
+    batch = project / ".migration" / applied["batch_id"]
+    assert json.loads((batch / "manifest.json").read_bytes())["tools"] == {"1.0": LEGACY, "1.1": revision}
+    assert not json.loads((project / "02_outline.json").read_bytes())["approved_by_user"]
+    assert not json.loads((project / "03_spec.json").read_bytes())["pilot_approved_by_user"]
+    assert json.loads((project / "05_qa/qa_report.json").read_bytes())["status"] == "pending_visual_review"
+    restored = migrate(root, project, "--rollback", batch.name, "--tool-version", LEGACY, status=0)
+    assert restored["status"] == "rolled_back"
+    assert json.loads((project / "02_outline.json").read_bytes())["schema_version"] == "1.0"
+    assert json.loads((project / "05_qa/qa_report.json").read_bytes())["status"] == "pending_visual_review"
+
+
+def test_same_release_rolls_back_across_checkout_endings_without_relaxing_archive_integrity(project, registered):
+    root, _ = registered
+    result = migrate(root, project, "--apply", "--inputs", "inputs.json", status=0)
+    batch = project / ".migration" / result["batch_id"]
+    other = shutil.copytree(root, project.parent / "another-checkout")
+    args = ("--rollback", batch.name, "--tool-version", LEGACY)
+    for path in (other / "contracts").glob("v*/*.schema.json"):
+        data = path.read_bytes()
+        path.write_bytes(data.replace(b"\r\n", b"\n") if b"\r\n" in data else data.replace(b"\n", b"\r\n"))
+    schema = batch / "schemas/1.0/spec.schema.json"
+    original = schema.read_bytes()
+    schema.write_bytes((other / "contracts/v1.0/spec.schema.json").read_bytes())
+    assert schema.read_bytes() != original
+    before = _snapshot(project)
+    assert migrate(other, project, *args, status=1)["status"] == "blocked"
+    assert before == _snapshot(project)
+    schema.write_bytes(original)
+    assert migrate(other, project, *args, status=0)["status"] == "rolled_back"
 
 
 @pytest.fixture
-def released(monkeypatch, capsys):
-    from scripts import migration_transaction
-    monkeypatch.setattr(migration_transaction, "RELEASE_11", "a" * 40)
+def released(monkeypatch, capsys, registered):
+    from scripts import release_registry
+    monkeypatch.setattr(release_registry, "ROOT", registered[0])
 
     def invoke(deck, *flags, status=0):
         result = migrate_deck.main([str(deck), *flags, "--json"])
@@ -84,7 +133,7 @@ def test_preflight_preserves_every_byte_on_unverified_inputs(project, released, 
     assert _snapshot(project) == before
 
 
-def test_explicit_application_archives_originals_resets_both_gates_and_is_idempotent(project, released):
+def test_explicit_application_archives_originals_resets_both_gates_and_is_idempotent(project, released, registered):
     from scripts.validate import validate_spec, validate_qa
 
     before = _snapshot(project)
@@ -96,7 +145,7 @@ def test_explicit_application_archives_originals_resets_both_gates_and_is_idempo
     assert _snapshot(batch / "before") == {k: v for k, v in before.items() if k != "inputs.json"}
     manifest = json.loads((batch / "manifest.json").read_bytes())
     assert manifest["plan"]["contracts"] == preview["contracts"]
-    assert manifest["tools"] == {"1.0": LEGACY, "1.1": "a"*40}
+    assert manifest["tools"] == {"1.0": LEGACY, "1.1": registered[1]}
     for version in ("1.0", "1.1"):
         assert len(list((batch / "schemas" / version).glob("*.schema.json"))) == 3
     outline = json.loads((project / "02_outline.json").read_bytes())

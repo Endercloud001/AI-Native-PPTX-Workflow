@@ -282,16 +282,16 @@ def main(argv=None) -> int:
         if not __package__:
             sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from scripts import migration_transaction
-        if migration_transaction.RELEASE_11 is None:
-            message = "--apply / --recover / --rollback closed pending 1.1 acceptance (#37)"
-            report = {"status": "closed", "read_only": True, "can_apply": False,
-                      "can_sign_off": False, "errors": [message]}
-            print(json.dumps(report) if args.json else message)
-            return 2
+        from scripts.release_registry import MigrationClosed
         try:
             report = migration_transaction.execute(args.deck.resolve(), apply=args.apply, inputs=args.inputs,
                                                    rollback=args.rollback, tool=args.tool_version,
                                                    recover=args.recover)
+        except MigrationClosed as exc:
+            report = {"status": "closed", "read_only": True, "can_apply": False,
+                      "can_sign_off": False, "errors": [str(exc)]}
+            print(json.dumps(report) if args.json else str(exc))
+            return 2
         except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
             report = {"status": "blocked", "can_sign_off": False, "errors": [str(exc)]}
         print(json.dumps(report, ensure_ascii=False, indent=None if args.json else 2))

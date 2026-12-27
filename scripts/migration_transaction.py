@@ -1,4 +1,4 @@
-"""Reversible project-local contract migration. No production release until #37."""
+"""Reversible project-local contract migration using the registered 1.1 tool."""
 from __future__ import annotations
 
 from collections import Counter
@@ -17,10 +17,10 @@ from scripts.contract_versions import CONTRACTS, CURRENT, FILES
 from scripts.layout_decision import check_layout_plan
 from scripts.migrate_deck import _read, _schema, preview_migration
 from scripts.release_evidence import _check_page, file_digest
+from scripts.release_registry import release_bytes, require_release
 
 
 LEGACY_TOOL = "8c08936eebcc9860e7bf0c8a60214e7d494a9db1"
-RELEASE_11: str | None = None
 PROJECT = ("06_output", "05_qa", "04_slides", "03_spec.json", "02_outline.json", "01_sources", "00_raw")
 ACTIVE = "06_output/.migration-active.json"
 
@@ -125,14 +125,15 @@ def _copy_tree(source, destination, inventory):
         raise ValueError("Snapshot differs from the original project")
 
 
-def _prepare(deck, plan, docs, assets):
+def _prepare(deck, plan, docs, assets, tools):
     before = _inventory(deck)
     if ACTIVE in before:
         raise ValueError("Conflicting active migration batch")
     batch = local(deck / ".migration" / uuid4().hex)
     batch.mkdir(parents=True)
     _copy_tree(deck, batch / "before", before)
-    for version, directory in (("1.0", CONTRACTS / "v1.0"), (CURRENT, CONTRACTS)):
+    for version in tools:
+        directory = CONTRACTS / f"v{version}"
         dest = batch / "schemas" / version
         dest.mkdir(parents=True)
         for kind in FILES.values():
@@ -153,7 +154,7 @@ def _prepare(deck, plan, docs, assets):
         raise ValueError(" | ".join(f"{e.code}: {e.message}" for e in issues))
     if before != _inventory(deck):
         raise ValueError("Project changed while preparing migration")
-    manifest = {"batch_id": batch.name, "tools": {"1.0": LEGACY_TOOL, CURRENT: RELEASE_11},
+    manifest = {"batch_id": batch.name, "tools": tools,
                 "plan": plan, "before": before, "stage": _inventory(stage),
                 "schemas": _inventory(batch, ("schemas",))}
     atomic(batch / "manifest.json", manifest)
@@ -167,7 +168,7 @@ def _result(status, batch):
     return {"status": status, "batch_id": batch.name, "can_sign_off": False, "errors": []}
 
 
-def _verified_batch(pointer, state):
+def _verified_batch(pointer, state, tools):
     token = state["batch_id"]
     if not re.fullmatch(r"[a-f0-9]{32}", token):
         raise ValueError("Invalid batch identifier")
@@ -176,13 +177,16 @@ def _verified_batch(pointer, state):
     if file_digest(manifest) != state["manifest_sha256"]:
         raise ValueError("Migration manifest changed")
     data = read(manifest)
-    if (data["batch_id"] != token or data["tools"] != {"1.0": LEGACY_TOOL, CURRENT: RELEASE_11}
+    if (data["batch_id"] != token or data["tools"] != tools
             or _inventory(batch, ("schemas",)) != data["schemas"]):
         raise ValueError("Mismatched migration batch, contracts or tool versions")
-    for version, directory in (("1.0", CONTRACTS / "v1.0"), (CURRENT, CONTRACTS)):
+    for version in tools:
+        directory = CONTRACTS / f"v{version}"
         for kind in FILES.values():
             name = f"{kind}.schema.json"
-            if data["schemas"][f"schemas/{version}/{name}"] != file_digest(directory / name):
+            # _inventory above verifies every original byte in the archive.
+            archived = batch / "schemas" / version / name
+            if release_bytes(archived) != release_bytes(directory / name):
                 raise ValueError(f"Different {version} contract: {name}")
     for folder in ("before", "stage"):
         if _inventory(batch / folder) != data[folder]:
@@ -200,9 +204,9 @@ def _require_binding(deck, state):
         raise ValueError("Mismatched active project and migration batch")
 
 
-def _apply(deck, batch, state):
+def _apply(deck, batch, state, tools):
     pointer = batch.parent / "current.json"
-    _, data = _verified_batch(pointer, state)
+    _, data = _verified_batch(pointer, state, tools)
     live = _inventory(deck)
     if ACTIVE in live:
         _require_binding(deck, state)
@@ -298,14 +302,13 @@ def _rollback(deck, batch, state):
 
 
 def execute(deck: Path, *, apply=False, inputs=None, rollback=None, tool=None, recover=False):
-    if not RELEASE_11 or not re.fullmatch(r"[a-f0-9]{40}", RELEASE_11):
-        raise ValueError("Migration closed pending #37")
     if sum((apply is True, rollback is not None, recover is True)) != 1:
         raise ValueError("Expected exactly one explicit migration action")
+    tools = {"1.0": LEGACY_TOOL, CURRENT: require_release()}
     pointer = local(deck / ".migration/current.json")
     if pointer.exists():
         state = read(pointer)
-        batch, data = _verified_batch(pointer, state)
+        batch, data = _verified_batch(pointer, state, tools)
         if state["phase"] == "active":
             _require_binding(deck, state)
         if rollback is not None:
@@ -319,7 +322,7 @@ def execute(deck: Path, *, apply=False, inputs=None, rollback=None, tool=None, r
         if recover and state["phase"] == "rolling_back":
             return _rollback(deck, batch, state)
         if recover and state["phase"] == "applying":
-            return _apply(deck, batch, state)
+            return _apply(deck, batch, state, tools)
         if state["phase"] == "active" and preview_migration(deck)["status"] == "current":
             return _result("current", batch)
         if state["phase"] != "rolled_back":
@@ -330,5 +333,5 @@ def execute(deck: Path, *, apply=False, inputs=None, rollback=None, tool=None, r
         raise ValueError("No migration batch to restore")
     plan = preview_migration(deck, inputs=inputs)
     docs, assets = _projected(deck, plan)
-    batch, state = _prepare(deck, plan, docs, assets)
-    return _apply(deck, batch, state)
+    batch, state = _prepare(deck, plan, docs, assets, tools)
+    return _apply(deck, batch, state, tools)

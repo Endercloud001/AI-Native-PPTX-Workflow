@@ -61,7 +61,8 @@ def _load(path, errors, kind=None):
         if isinstance(data, dict) and data.get("schema_version") == "1.0":
             directory /= "v1.0"
             errors.append(Issue(path, "$.schema_version", "LEGACY_READ_ONLY",
-                                "Version 1.0 is read-only. Matching tools: 8c08936. Migration is closed."))
+                                "Version 1.0 is read-only. Matching tools: 8c08936. "
+                                "Preview with migrate_deck.py. Writes require the registered 1.1 tools."))
         schema = directory / f"{kind}.schema.json"
         validator = Draft202012Validator(json.loads(schema.read_text(encoding="utf-8")))
         for error in validator.iter_errors(data):

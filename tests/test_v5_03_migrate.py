@@ -204,11 +204,10 @@ def test_rejects_invalid_or_unbound_supplement_fields(legacy, fault):
     assert report["status"] == "invalid" and not report["can_apply"]
 
 
-def test_external_inputs_and_apply_are_rejected_without_project_writes(legacy):
+def test_external_inputs_are_rejected_without_project_writes(legacy):
     _write(legacy.parent / "outside.json", _inputs())
     result = _preview(legacy, "--inputs", "../outside.json", status=1)
     assert any("PATH" in err for err in result["errors"])
-    assert "--apply" in _preview(legacy, "--apply", status=2, machine=False)
 
 
 def test_already_current_project_gets_no_migration_or_approval_changes(legacy):
