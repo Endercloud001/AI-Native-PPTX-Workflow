@@ -673,7 +673,7 @@ def test_p2_extract_element_copy_assets_offline_build_and_embed_images(source, t
     }
     (deck_dir / "03_spec.json").write_text(json.dumps(spec, indent=2), encoding="utf-8")
 
-    build_res = cli("build_pptx.py", deck_dir, "--json")
+    build_res = cli("build_pptx.py", deck_dir, "--allow-unapproved", "--json")
     build_report = json.loads(build_res.stdout)
     assert build_report["slide_count"] == 3
     out_pptx = Path(build_report["pptx_path"])

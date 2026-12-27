@@ -85,6 +85,10 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 ### Stage 3：模板拆解、规格锁定与过 Gate 2（人工锁视觉）
 
+门 1 通过后，按大纲逐页保留行动式标题和每条 `key_points` 原文。每条要点在 `blocks[].content` 中占一个完整值，在 SVG 中用一个 `text` 承载，可用 `tspan` 换行。修改标题、主张或页序须重新展示大纲。
+
+`--pilot` 默认写入 `06_output/pilot.pptx`，`--slides 1-3` 默认写入 `06_output/preview.pptx`，即使三页全选也只能预览。自定义输出放在本项目 `06_output` 内，避开正式包、备份和 `review` 目录。按构建返回的 `build_id` 在 `06_output/review/builds` 查原页、用途、输入及成品摘要。失败或中断后先排查该次记录，禁止用旧文件继续交付。
+
 1. **可选：拆解用户 `.pptx` 模板、跨模板检索与离线提取**  
    若已将参考模板放到 `templates/_inbox/<file>.pptx`，先拆解到 `templates/<template-name>/`（自动产出去重后的 `elements/el_<hash12>.svg`、`elements_index.json` 与外链 `assets/img_<hash12>.<ext>`；外部模板 `< 12px` 小字号记入 `brand.json` 的 `small_font_warnings` 不再阻断导入，新制稿件仍严格拦截 `FM-01`）。推荐先用 `search` 检索去重后的唯一素材，再用 `extract-element --copy-assets-to` 迁移依赖图片（或 `--embed-images` 内嵌），确保移走源模板后仍可离线编辑和构建：
    ```powershell

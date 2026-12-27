@@ -301,7 +301,7 @@ def test_no_key_graceful_fallback_and_pure_vector_downstream(tmp_path, capsys):
     assert svg_validation.returncode == 0, svg_validation.stderr
     assert json.loads(svg_validation.stdout)["ok"] is True
 
-    build = run_script(BUILD_SCRIPT, deck, "--no-backup", "--json", env=env)
+    build = run_script(BUILD_SCRIPT, deck, "--allow-unapproved", "--no-backup", "--json", env=env)
     assert build.returncode == 0, f"STDOUT:\n{build.stdout}\nSTDERR:\n{build.stderr}"
     build_report = json.loads(build.stdout)
     assert build_report["slide_count"] == 3
@@ -519,7 +519,7 @@ def test_generated_asset_resolves_in_svg_and_pptx(tmp_path, monkeypatch, capsys)
     assert validate.validate_svg(svg_path) == []
 
     env = clean_subprocess_env()
-    build = run_script(BUILD_SCRIPT, deck, "--no-backup", "--json", env=env)
+    build = run_script(BUILD_SCRIPT, deck, "--allow-unapproved", "--no-backup", "--json", env=env)
     assert build.returncode == 0, f"STDOUT:\n{build.stdout}\nSTDERR:\n{build.stderr}"
     build_report = json.loads(build.stdout)
     assert build_report["slide_count"] == 3

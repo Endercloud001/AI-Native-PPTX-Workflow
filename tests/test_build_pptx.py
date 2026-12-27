@@ -207,6 +207,11 @@ def build_cli(*args, check: bool = True):
     return result
 
 
+def build_fixture_cli(*args, check: bool = True):
+    """Opt conversion-only tests into fixture mode. Gate tests use build_cli directly."""
+    return build_cli(*args, "--allow-unapproved", check=check)
+
+
 def slide_text(slide) -> str:
     parts: list[str] = []
 
@@ -306,9 +311,11 @@ def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -
     )
     assert not (deck / "04_slides" / "slide_03.svg").exists()
 
-    result = build_cli(deck, "--slides", "1,2", "--json")
+    result = build_fixture_cli(deck, "--slides", "1,2", "--json")
     payload = json.loads(result.stdout)
     assert set(payload) == {
+        "purpose",
+        "build_id",
         "pptx_path",
         "backup_path",
         "slide_count",
@@ -320,24 +327,25 @@ def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -
         "transitions_applied",
         "animated_slides",
     }
+    assert payload["purpose"] == "fixture" and payload["build_id"]
     assert payload["transitions_applied"] == 0
     assert payload["animated_slides"] == 0
-    pilot = deck / "06_output" / "pilot.pptx"
-    pilot_backup = deck / "06_output" / "pilot_svg_backup.pptx"
-    assert payload["pptx_path"] == str(pilot.resolve())
-    assert payload["backup_path"] == str(pilot_backup.resolve())
+    preview = deck / "06_output" / "preview.pptx"
+    preview_backup = deck / "06_output" / "preview_svg_backup.pptx"
+    assert payload["pptx_path"] == str(preview.resolve())
+    assert payload["backup_path"] == str(preview_backup.resolve())
     assert payload["slide_count"] == 2
     assert payload["slides_built"] == [1, 2]
     assert payload["notes_written"] == 2
     assert payload["is_native_editable"] is True
-    assert pilot.is_file() and pilot_backup.is_file()
+    assert preview.is_file() and preview_backup.is_file()
     assert not (deck / "06_output" / "deck.pptx").exists()
-    assert_notes_and_order(pilot, spec, [1, 2])
-    assert_native_editable(pilot)
-    assert_svg_backup(pilot_backup, deck, spec, [1, 2])
+    assert_notes_and_order(preview, spec, [1, 2])
+    assert_native_editable(preview)
+    assert_svg_backup(preview_backup, deck, spec, [1, 2])
 
     custom = tmp_path / "gate2" / "nested" / "quality.pptx"
-    result = build_cli(deck, "--pilot", "--output", custom, "--json")
+    result = build_fixture_cli(deck, "--pilot", "--output", custom, "--json")
     payload = json.loads(result.stdout)
     assert payload["pptx_path"] == str(custom.resolve())
     assert payload["backup_path"] == str(
@@ -353,7 +361,7 @@ def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -
 
 def test_full_build_outputs_native_deck_notes_and_svg_backup(tmp_path: Path) -> None:
     deck, spec = make_deck(tmp_path, slide_count=3)
-    result = build_cli(deck, "--json")
+    result = build_fixture_cli(deck, "--json")
     payload = json.loads(result.stdout)
     deck_path = deck / "06_output" / "deck.pptx"
     backup_path = deck / "06_output" / "deck_svg_backup.pptx"
@@ -375,7 +383,7 @@ def test_full_build_outputs_native_deck_notes_and_svg_backup(tmp_path: Path) -> 
     assert_svg_backup(backup_path, deck, spec, [1, 2, 3])
 
     alt = tmp_path / "alternate" / "custom.pptx"
-    result = build_cli(deck, "--no-backup", "--output", alt, "--json")
+    result = build_fixture_cli(deck, "--no-backup", "--output", alt, "--json")
     payload = json.loads(result.stdout)
     assert payload["pptx_path"] == str(alt.resolve())
     assert payload["backup_path"] is None
@@ -386,7 +394,7 @@ def test_full_build_outputs_native_deck_notes_and_svg_backup(tmp_path: Path) -> 
 
 def test_natural_numeric_slide_order_for_ten_slides(tmp_path: Path) -> None:
     deck, spec = make_deck(tmp_path, slide_count=10, pilot_slides=[1, 2, 3])
-    result = build_cli(deck, "--json")
+    result = build_fixture_cli(deck, "--json")
     payload = json.loads(result.stdout)
     assert payload["slides_built"] == list(range(1, 11))
     assert payload["slide_count"] == 10
@@ -402,7 +410,7 @@ def test_natural_numeric_slide_order_for_ten_slides(tmp_path: Path) -> None:
 
     # Partial selection supplied out of order still builds in natural numeric order.
     partial = tmp_path / "partial" / "two.pptx"
-    result = build_cli(deck, "--slides", "10,2", "--output", partial, "--json")
+    result = build_fixture_cli(deck, "--slides", "10,2", "--output", partial, "--json")
     payload = json.loads(result.stdout)
     assert payload["slides_built"] == [2, 10]
     assert [s["slide_number"] for s in payload["density"]] == [2, 10]
@@ -415,7 +423,7 @@ def test_natural_numeric_slide_order_for_ten_slides(tmp_path: Path) -> None:
 
 def test_repeated_builds_are_idempotent_without_temp_files(tmp_path: Path) -> None:
     deck, spec = make_deck(tmp_path, slide_count=3)
-    build_cli(deck, "--json")
+    build_fixture_cli(deck, "--json")
     output_dir = deck / "06_output"
     expected_files = {"deck.pptx", "deck_svg_backup.pptx"}
     assert {path.name for path in output_dir.iterdir()} == expected_files
@@ -431,7 +439,7 @@ def test_repeated_builds_are_idempotent_without_temp_files(tmp_path: Path) -> No
         for slide in Presentation(str(deck_path)).slides
     ]
 
-    build_cli(deck, "--json")
+    build_fixture_cli(deck, "--json")
     assert {path.name for path in output_dir.iterdir()} == expected_files
     assert not list(output_dir.rglob("*tmp*"))
 
@@ -454,7 +462,7 @@ def test_repeated_builds_are_idempotent_without_temp_files(tmp_path: Path) -> No
 
 def test_atomic_failure_protection_preserves_previous_output(tmp_path: Path, monkeypatch) -> None:
     deck, spec = make_deck(tmp_path, slide_count=3)
-    build_cli(deck, "--json")
+    build_fixture_cli(deck, "--json")
     output_dir = deck / "06_output"
     deck_path = output_dir / "deck.pptx"
     backup_path = output_dir / "deck_svg_backup.pptx"
@@ -470,7 +478,7 @@ def test_atomic_failure_protection_preserves_previous_output(tmp_path: Path, mon
         'width="1280" height="720"><script>alert(1)</script></svg>',
         encoding="utf-8",
     )
-    result = build_cli(deck, "--json", check=False)
+    result = build_fixture_cli(deck, "--json", check=False)
     assert result.returncode != 0
     assert "SCRIPT" in result.stderr
     error_payload = json.loads(result.stdout)
@@ -484,7 +492,7 @@ def test_atomic_failure_protection_preserves_previous_output(tmp_path: Path, mon
     slide_three = deck / "04_slides" / "slide_03.svg"
     good_three = slide_three.read_text(encoding="utf-8")
     slide_three.unlink()
-    result = build_cli(deck, "--json", check=False)
+    result = build_fixture_cli(deck, "--json", check=False)
     assert result.returncode != 0
     assert "MISSING_SVG" in result.stderr
     assert deck_path.read_bytes() == original_deck
@@ -499,7 +507,7 @@ def test_atomic_failure_protection_preserves_previous_output(tmp_path: Path, mon
 
     monkeypatch.setattr(build_pptx, "convert_svgs_to_native_pptx", crashing_converter)
     with pytest.raises(build_pptx.BuildError) as excinfo:
-        build_pptx.build_deck(deck)
+        build_pptx.build_deck(deck, allow_unapproved=True)
     assert "simulated converter crash" in str(excinfo.value)
     assert deck_path.read_bytes() == original_deck
     assert backup_path.read_bytes() == original_backup
@@ -509,28 +517,28 @@ def test_atomic_failure_protection_preserves_previous_output(tmp_path: Path, mon
 
 def test_validation_errors_are_clear_for_bad_spec_and_selection(tmp_path: Path) -> None:
     deck, spec = make_deck(tmp_path, slide_count=3, create_slides=[1, 2])
-    result = build_cli(deck, "--slides", "9", check=False)
+    result = build_fixture_cli(deck, "--slides", "9", check=False)
     assert result.returncode != 0
     assert "not present in 03_spec.json" in result.stderr
-    assert not (deck / "06_output" / "pilot.pptx").exists()
+    assert not (deck / "06_output" / "preview.pptx").exists()
 
-    result = build_cli(deck, "--slides", "1,2", "--pilot", check=False)
+    result = build_fixture_cli(deck, "--slides", "1,2", "--pilot", check=False)
     assert result.returncode != 0
     assert not (deck / "06_output").exists()
 
-    result = build_cli(deck, "--slides", "3-1", check=False)
+    result = build_fixture_cli(deck, "--slides", "3-1", check=False)
     assert result.returncode != 0
     assert "Invalid slide range" in result.stderr
 
     write_spec(deck, {"schema_version": "1.1", "project_slug": "broken"})
-    result = build_cli(deck, check=False)
+    result = build_fixture_cli(deck, check=False)
     assert result.returncode != 0
     assert "Deck spec validation failed" in result.stderr
     assert "SCHEMA_required" in result.stderr
     assert not (deck / "06_output").exists()
 
     (deck / "03_spec.json").write_text("{ not valid json", encoding="utf-8")
-    result = build_cli(deck, check=False)
+    result = build_fixture_cli(deck, check=False)
     assert result.returncode != 0
     assert "JSON_PARSE" in result.stderr
 
@@ -544,7 +552,7 @@ def test_user_template_spec_auto_validates_templates_with_configurable_root(tmp_
         template_dir="brand-x",
     )
     templates_root = tmp_path / "templates"
-    result = build_cli(
+    result = build_fixture_cli(
         deck,
         "--slides",
         "1,2",
@@ -560,7 +568,7 @@ def test_user_template_spec_auto_validates_templates_with_configurable_root(tmp_
     (template_dir / "brand.json").write_text("{}", encoding="utf-8")
     (template_dir / "catalog.md").write_text("# brand-x\n", encoding="utf-8")
     custom = tmp_path / "template-output" / "pilot.pptx"
-    result = build_cli(
+    result = build_fixture_cli(
         deck,
         "--slides",
         "1,2",
@@ -583,54 +591,62 @@ def test_user_template_spec_auto_validates_templates_with_configurable_root(tmp_
 def test_full_build_requires_pilot_approval_while_pilot_slides_and_override_succeed(
     tmp_path: Path,
 ) -> None:
-    # Unapproved (explicit false) blocks full build, but --pilot, --slides, and --allow-unapproved work.
-    deck, spec = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=False)
+    # Production pilot and preview are available only after a real Gate 1 round trip.
+    from test_v5_01_build import project
+
+    deck, spec = project(tmp_path)
 
     blocked = build_cli(deck, "--json", check=False)
     assert blocked.returncode != 0
-    assert "pilot_approved_by_user" in blocked.stderr
+    assert re.search("Gate 2|pilot_approved_by_user", blocked.stderr)
     blocked_payload = json.loads(blocked.stdout)
     assert blocked_payload["ok"] is False
-    assert any("pilot_approved_by_user" in err for err in blocked_payload["errors"])
+    assert any(re.search("Gate 2|pilot_approved_by_user", err) for err in blocked_payload["errors"])
     assert not (deck / "06_output" / "deck.pptx").exists()
 
-    with pytest.raises(build_pptx.BuildError, match="pilot_approved_by_user"):
+    with pytest.raises(build_pptx.BuildError, match="Gate 2|pilot_approved_by_user"):
         build_pptx.build_deck(deck)
+
+    write_spec(deck, dict(spec, pilot_approved_by_user=True))
+    unsigned = build_cli(deck, "--json", check=False)
+    assert unsigned.returncode and re.search("Gate 2|pilot_approved_by_user", unsigned.stderr)
+    assert not (deck / "06_output" / "deck.pptx").exists()
+    write_spec(deck, spec)
 
     pilot_res = build_cli(deck, "--pilot", "--no-backup", "--json")
     pilot_payload = json.loads(pilot_res.stdout)
+    assert pilot_payload["purpose"] == "pilot"
     assert pilot_payload["slides_built"] == [1, 2]
 
     slides_res = build_cli(deck, "--slides", "1,3", "--no-backup", "--json")
     slides_payload = json.loads(slides_res.stdout)
+    assert slides_payload["purpose"] == "preview"
     assert slides_payload["slides_built"] == [1, 3]
 
     override_res = build_cli(deck, "--allow-unapproved", "--no-backup", "--json")
     override_payload = json.loads(override_res.stdout)
+    assert override_payload["purpose"] == "fixture"
     assert override_payload["slides_built"] == [1, 2, 3]
     assert (deck / "06_output" / "deck.pptx").is_file()
 
     # Omitted pilot_approved_by_user also blocks full build until allow_unapproved=True.
-    deck_omitted = tmp_path / "omitted-approval"
-    (deck_omitted / "04_slides").mkdir(parents=True)
-    spec_omitted = make_spec(3, pilot_approved_by_user=None)
-    assert "pilot_approved_by_user" not in spec_omitted
+    deck_omitted, spec_omitted = project(tmp_path / "omitted-approval")
+    spec_omitted.pop("pilot_approved_by_user")
     write_spec(deck_omitted, spec_omitted)
-    for number in range(1, 4):
-        write_svg(deck_omitted, number)
 
     blocked_omitted = build_cli(deck_omitted, "--json", check=False)
     assert blocked_omitted.returncode != 0
-    assert "pilot_approved_by_user" in blocked_omitted.stderr
+    assert re.search("Gate 2|pilot_approved_by_user", blocked_omitted.stderr)
 
     allowed = build_pptx.build_deck(deck_omitted, backup=False, allow_unapproved=True)
+    assert allowed["purpose"] == "fixture"
     assert allowed["slides_built"] == [1, 2, 3]
 
 
 def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> None:
     deck, spec = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=True)
     # Build once cleanly so we can also verify atomic preservation on mismatch.
-    build_cli(deck, "--no-backup", "--json")
+    build_fixture_cli(deck, "--no-backup", "--json")
     deck_path = deck / "06_output" / "deck.pptx"
     original_bytes = deck_path.read_bytes()
 
@@ -639,7 +655,7 @@ def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> 
     for number in range(1, 4):
         write_svg(deck, number, make_svg(number, width=1920, height=1080))
 
-    full_res = build_cli(deck, "--no-backup", "--json", check=False)
+    full_res = build_fixture_cli(deck, "--no-backup", "--json", check=False)
     assert full_res.returncode != 0
     assert "[VIEWBOX]" in full_res.stderr
     assert "0 0 1280 720" in full_res.stderr
@@ -650,7 +666,7 @@ def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> 
 
     # Single mismatched slide in pilot selection is also caught at SVG validation boundary.
     write_svg(deck, 1, make_svg(1, width=1280, height=720))
-    pilot_res = build_cli(deck, "--pilot", "--no-backup", "--json", check=False)
+    pilot_res = build_fixture_cli(deck, "--pilot", "--no-backup", "--json", check=False)
     assert pilot_res.returncode != 0
     assert "[VIEWBOX]" in pilot_res.stderr
     assert "0 0 1280 720" in pilot_res.stderr
@@ -668,13 +684,13 @@ def test_build_rejects_svg_viewbox_mismatch_with_spec_canvas(tmp_path: Path) -> 
     write_svg(hd_deck, 2, make_svg(2, width=1920, height=1080))
     write_svg(hd_deck, 3, make_svg(3, width=1920, height=1080))
 
-    hd_fail = build_cli(hd_deck, "--no-backup", "--json", check=False)
+    hd_fail = build_fixture_cli(hd_deck, "--no-backup", "--json", check=False)
     assert hd_fail.returncode != 0
     assert "[VIEWBOX]" in hd_fail.stderr
     assert "0 0 1920 1080" in hd_fail.stderr
 
     write_svg(hd_deck, 1, make_svg(1, width=1920, height=1080))
-    hd_ok = build_cli(hd_deck, "--no-backup", "--json")
+    hd_ok = build_fixture_cli(hd_deck, "--no-backup", "--json")
     assert json.loads(hd_ok.stdout)["slide_count"] == 3
 
 
@@ -693,7 +709,7 @@ def test_validate_selected_svgs_reuses_validate_svg_without_lxml_duplication(
         return real_validate_svg(path, spec=spec, canvas=canvas)
 
     monkeypatch.setattr(build_pptx.validate, "validate_svg", spy_validate_svg)
-    report = build_pptx.build_deck(deck, backup=False)
+    report = build_pptx.build_deck(deck, backup=False, allow_unapproved=True)
     assert report["slide_count"] == 3
     assert calls == [
         (deck / "04_slides" / "slide_01.svg", (1280, 720)),
@@ -711,7 +727,7 @@ def test_validate_selected_svgs_reuses_validate_svg_without_lxml_duplication(
         '<style>.tiny{font-size:6px}</style><text class="tiny">x</text></svg>',
     )
     with pytest.raises(build_pptx.BuildError) as excinfo:
-        build_pptx.build_deck(deck, backup=False)
+        build_pptx.build_deck(deck, backup=False, allow_unapproved=True)
     assert "[FM-01]" in str(excinfo.value)
     assert deck_path.read_bytes() == original_bytes
 
@@ -726,7 +742,7 @@ def test_build_deck_passes_spec_fonts_to_converter(tmp_path: Path, monkeypatch) 
         return real(*args, **kwargs)
 
     monkeypatch.setattr(build_pptx, "convert_svgs_to_native_pptx", spy)
-    build_pptx.build_deck(deck, backup=False)
+    build_pptx.build_deck(deck, backup=False, allow_unapproved=True)
     assert seen["spec_fonts"] == spec["theme"]["fonts"]
 
 
@@ -792,7 +808,7 @@ def test_motion_spec_and_per_slide_overrides_emit_valid_transitions_and_timing(
     from scripts.ppt_master_runtime import validate_animation_package
 
     deck, spec = _make_motion_deck(tmp_path)
-    result = build_cli(deck, "--no-backup", "--json")
+    result = build_fixture_cli(deck, "--no-backup", "--json")
     payload = json.loads(result.stdout)
     deck_path = deck / "06_output" / "deck.pptx"
 
@@ -828,7 +844,7 @@ def test_no_motion_flag_and_kwarg_disable_transitions_and_animations(
     deck, _ = _make_motion_deck(tmp_path, "no-motion-deck")
 
     cli_out = tmp_path / "cli-static.pptx"
-    result = build_cli(deck, "--no-motion", "--no-backup", "--output", cli_out, "--json")
+    result = build_fixture_cli(deck, "--no-motion", "--no-backup", "--output", cli_out, "--json")
     payload = json.loads(result.stdout)
     assert payload["transitions_applied"] == 0
     assert payload["animated_slides"] == 0
@@ -838,7 +854,9 @@ def test_no_motion_flag_and_kwarg_disable_transitions_and_animations(
         assert "<p:timing" not in xml
 
     api_out = tmp_path / "api-static.pptx"
-    api_report = build_pptx.build_deck(deck, output=api_out, backup=False, motion=False)
+    api_report = build_pptx.build_deck(
+        deck, output=api_out, backup=False, motion=False, allow_unapproved=True
+    )
     assert api_report["transitions_applied"] == 0
     assert api_report["animated_slides"] == 0
     for xml in _read_slide_xmls(api_out).values():
@@ -849,7 +867,7 @@ def test_no_motion_flag_and_kwarg_disable_transitions_and_animations(
 def test_legacy_spec_without_motion_builds_static_deck(tmp_path: Path) -> None:
     deck, spec = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=True)
     assert "motion" not in spec
-    report = build_pptx.build_deck(deck, backup=False)
+    report = build_pptx.build_deck(deck, backup=False, allow_unapproved=True)
     assert report["transitions_applied"] == 0
     assert report["animated_slides"] == 0
     deck_path = deck / "06_output" / "deck.pptx"
@@ -862,14 +880,14 @@ def test_motion_schema_rejects_invalid_values(tmp_path: Path) -> None:
     deck, spec = _make_motion_deck(tmp_path, "invalid-motion-deck")
     spec["motion"]["default_transition"] = "spiral_unknown"
     write_spec(deck, spec)
-    result = build_cli(deck, "--no-backup", "--json", check=False)
+    result = build_fixture_cli(deck, "--no-backup", "--json", check=False)
     assert result.returncode != 0
     assert "SCHEMA_enum" in result.stderr
 
     spec["motion"]["default_transition"] = "fade"
     spec["motion"]["transition_duration"] = 9.5
     write_spec(deck, spec)
-    result = build_cli(deck, "--no-backup", "--json", check=False)
+    result = build_fixture_cli(deck, "--no-backup", "--json", check=False)
     assert result.returncode != 0
     assert "SCHEMA_maximum" in result.stderr
 
@@ -878,7 +896,7 @@ def test_animated_deck_optional_com_render_qa(tmp_path: Path) -> None:
     from scripts import render_qa
 
     deck, _ = _make_motion_deck(tmp_path, "com-motion-deck")
-    report = build_pptx.build_deck(deck, backup=False)
+    report = build_pptx.build_deck(deck, backup=False, allow_unapproved=True)
     assert report["transitions_applied"] == 3
     assert report["animated_slides"] == 2
 
@@ -974,7 +992,7 @@ def test_differentiated_motion_builds_valid_native_package(tmp_path: Path) -> No
     from scripts.ppt_master_runtime import validate_animation_package
 
     deck = _make_differentiated_motion_deck(tmp_path)
-    report = build_pptx.build_deck(deck, backup=False)
+    report = build_pptx.build_deck(deck, backup=False, allow_unapproved=True)
     deck_path = deck / "06_output" / "deck.pptx"
     assert report["slide_count"] == 6
     assert report["transitions_applied"] == 6
@@ -1038,12 +1056,12 @@ def test_motion_schema_accepts_new_values_and_rejects_bad_group_fields(tmp_path:
     spec = json.loads((deck / "03_spec.json").read_text(encoding="utf-8"))
     spec["slides"][4]["group_animations"]["content-1"]["effect"] = "entrance_float"
     write_spec(deck, spec)
-    result = build_cli(deck, "--no-backup", "--json", check=False)
+    result = build_fixture_cli(deck, "--no-backup", "--json", check=False)
     assert result.returncode != 0 and "SCHEMA_enum" in result.stderr
 
     spec["slides"][4]["group_animations"]["content-1"] = {"effect": "entrance_fly", "bogus": 1}
     write_spec(deck, spec)
-    result = build_cli(deck, "--no-backup", "--json", check=False)
+    result = build_fixture_cli(deck, "--no-backup", "--json", check=False)
     assert result.returncode != 0
     assert "SCHEMA_additionalProperties" in result.stderr
 
@@ -1060,6 +1078,6 @@ def test_v5_02_reject_small_native_body_before_publication(tmp_path):
     deck, _ = make_deck(tmp_path)
     svg = deck / "04_slides/slide_02.svg"
     svg.write_text(svg.read_text("utf8").replace('font-size="18"', 'font-size="12"'), encoding="utf8")
-    result = build_cli(deck, "--pilot", check=False)
+    result = build_fixture_cli(deck, "--pilot", check=False)
     assert result.returncode and "FM-01" in result.stderr and "slide 2" in result.stderr
     assert not list((deck / "06_output").glob("*.pptx"))

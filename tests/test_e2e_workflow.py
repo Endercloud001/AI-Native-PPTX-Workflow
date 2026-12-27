@@ -256,7 +256,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
                 "section": "方案",
                 "page_type": "content",
                 "action_title": "确定性边界校验确保跨阶段零漂移",
-                "key_points": ["资料吸收幂等编号", "模板元素拆解复用"],
+                "key_points": ["资料吸收幂等编号，模板元素拆解复用，原生可编辑导出"],
                 "density": "medium",
                 "visual_intent": "diagram",
                 "source_refs": ["S01"],
@@ -266,7 +266,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
                 "section": "结论",
                 "page_type": "summary",
                 "action_title": "全流程达成 100% 原生矢量且零阻塞降级",
-                "key_points": ["无 Key 自动降级纯矢量", "真机出图无 P0 缺陷"],
+                "key_points": ["无 Key 自动降级纯矢量，真机出图无 P0 缺陷，原生矢量对象保留率 100%"],
                 "density": "low",
                 "visual_intent": "chart",
                 "source_refs": ["S02"],
@@ -376,8 +376,8 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
 </svg>'''
         (slides_dir / f"slide_{idx:02d}.svg").write_text(svg, encoding="utf-8")
 
-    write_slide_svg(1, "本地原生 PPTX 工作流端到端实测", "封面标杆页：纯矢量优雅降级与模板配色复用")
-    write_slide_svg(2, "确定性边界校验确保跨阶段零漂移", "阶段 1 资料解析 + 阶段 2 大纲门禁 + 阶段 3 模板拆解")
+    write_slide_svg(1, "本地原生 PPTX 工作流端到端实测", "原生可编辑 DrawingML 输出")
+    write_slide_svg(2, "确定性边界校验确保跨阶段零漂移", "资料吸收幂等编号，模板元素拆解复用，原生可编辑导出")
 
     res = _run_cli("build_pptx.py", deck_dir, "--pilot", "--templates-root", templates_root, "--json")
     assert res.returncode == 0, res.stderr
@@ -386,11 +386,11 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     assert pilot_report["is_native_editable"] is True
 
     # Stage 4: Author remaining slide 3 -> validate all -> full native build
-    write_slide_svg(3, "全流程达成 100% 原生矢量且零阻塞降级", "所有文本与形状均可在 PowerPoint / WPS 中直接编辑")
+    write_slide_svg(3, "全流程达成 100% 原生矢量且零阻塞降级", "无 Key 自动降级纯矢量，真机出图无 P0 缺陷，原生矢量对象保留率 100%")
     res = _run_cli("validate.py", "svg", slides_dir)
     assert res.returncode == 0, res.stderr
 
-    res = _run_cli("build_pptx.py", deck_dir, "--templates-root", templates_root, "--json")
+    res = _run_cli("build_pptx.py", deck_dir, "--allow-unapproved", "--templates-root", templates_root, "--json")
     assert res.returncode == 0, res.stderr
     build_report = json.loads(res.stdout)
     assert build_report["slide_count"] == 3

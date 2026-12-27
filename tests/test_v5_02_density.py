@@ -174,7 +174,7 @@ def test_pilot_reports_density_on_original_page_and_retains_other_checks(tmp_pat
     path = deck / "04_slides" / "slide_07.svg"
     rows = "".join(f'<tspan x="40" y="{30 + i * 22}">Item {i}</tspan>' for i in range(29))
     _svg(path, f"<text>{rows}</text>")
-    report = json.loads(build_cli(deck, "--pilot", "--json").stdout)
+    report = json.loads(build_cli(deck, "--pilot", "--allow-unapproved", "--json").stdout)
     page, = report["density"]
     assert page["slide_number"] == 7 and page["text_objects"] == 29
     assert page["warnings"] and not page["combined"]
@@ -194,6 +194,6 @@ def test_missing_presentation_scenario_is_actionable(tmp_path):
 
     deck, _ = make_deck(tmp_path)
     (deck / "02_outline.json").write_text('{"schema_version":"1.1"}', encoding="utf8")
-    result = build_cli(deck, "--pilot", "--json", check=False)
+    result = build_cli(deck, "--pilot", "--allow-unapproved", "--json", check=False)
     assert result.returncode and "scenario" in result.stderr and "Traceback" not in result.stderr
     assert not list((deck / "06_output").glob("*.pptx"))

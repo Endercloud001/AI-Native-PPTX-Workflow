@@ -44,7 +44,7 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Emu
 
-from scripts import contract_versions, validate
+from scripts import contract_versions, release_evidence, validate
 from scripts.density import native_density
 from scripts.native_text import audit_native_text
 from scripts.ppt_master_runtime import (
@@ -156,10 +156,12 @@ def _validate_spec_boundary(
     *,
     check_templates: bool,
     templates_root: Path,
+    allow_unapproved: bool,
 ) -> dict[str, Any]:
     try:
         issues = validate.validate_spec(
             spec_path,
+            allow_unapproved=allow_unapproved,
             templates_root=templates_root,
             check_templates=False,
         )
@@ -181,6 +183,7 @@ def _validate_spec_boundary(
         try:
             issues = validate.validate_spec(
                 spec_path,
+                allow_unapproved=allow_unapproved,
                 templates_root=templates_root,
                 check_templates=True,
             )
@@ -705,6 +708,7 @@ def build_deck(
         spec_path,
         check_templates=bool(check_templates),
         templates_root=templates_path,
+        allow_unapproved=allow_unapproved,
     )
     try:
         contract_versions.require_current(deck_path)
@@ -717,13 +721,12 @@ def build_deck(
         if not isinstance(scenario, str) or not scenario:
             raise BuildError("02_outline.json: missing presentation scenario")
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
-    if (
-        not partial
-        and not allow_unapproved
-        and spec.get("pilot_approved_by_user") is not True
-    ):
+    purpose = "pilot" if pilot else "preview" if slides is not None else "final"
+    if not allow_unapproved and not outline_path.is_file():
+        raise BuildError("Gate 1: missing 02_outline.json")
+    if not partial and not allow_unapproved:
         raise BuildError(
-            "Gate 2 approval required for full deck assembly: 03_spec.json must set "
+            "Gate 2 approval archive required for full deck assembly in addition to "
             "pilot_approved_by_user=true (use --pilot or --slides before approval, "
             "or pass --allow-unapproved for testing)."
         )
@@ -743,7 +746,6 @@ def build_deck(
     ]
     if not plans:
         raise BuildError("No slides selected for assembly")
-    _validate_selected_svgs(plans, canvas=spec["canvas"])
 
     output_root = deck_path / "06_output"
     if output is not None:
@@ -753,13 +755,46 @@ def build_deck(
         primary_path = primary_path.resolve()
     else:
         primary_path = (
-            output_root / ("pilot.pptx" if partial else "deck.pptx")
+            output_root / (f"{purpose}.pptx" if partial else "deck.pptx")
         ).resolve()
     backup_path = (
         primary_path.with_name(f"{primary_path.stem}_svg_backup.pptx")
         if backup
         else None
     )
+    if partial:
+        try:
+            if allow_unapproved:
+                # Fixtures may target a temporary directory outside the project.
+                if primary_path.is_relative_to(output_root):
+                    release_evidence.protect_output(deck_path, primary_path, backup_path)
+            else:
+                release_evidence.protect_output(deck_path, primary_path, backup_path)
+        except ValueError as exc:
+            raise BuildError(str(exc)) from exc
+    token = uuid.uuid4().hex
+    attempt = None
+    try:
+        if not allow_unapproved:
+            attempt = release_evidence.BuildAttempt(deck_path, token, purpose,
+                                                    plans, primary_path)
+        _validate_selected_svgs(plans, canvas=spec["canvas"])
+        if attempt:
+            attempt.capture(spec)
+        report = _assemble(spec, plans, slides_dir, primary_path, backup_path, token,
+                           motion, verbose, scenario, attempt)
+        if attempt:
+            attempt.finish(primary_path, backup_path, report)
+        return dict(report, purpose="fixture" if allow_unapproved else purpose, build_id=token)
+    except (ValueError, KeyError, OSError, ET.ParseError, BuildError) as exc:
+        if attempt:
+            attempt.fail(exc)
+        if isinstance(exc, BuildError):
+            raise
+        raise BuildError(str(exc)) from exc
+
+
+def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion, verbose, scenario, attempt):
     output_directory = primary_path.parent
     try:
         output_directory.mkdir(parents=True, exist_ok=True)
@@ -768,7 +803,6 @@ def build_deck(
             f"Cannot create output directory {output_directory}: {exc}"
         ) from exc
 
-    token = uuid.uuid4().hex
     temp_deck = _temporary_pptx_path(primary_path, token)
     temp_backup = (
         _temporary_pptx_path(backup_path, token) if backup_path is not None else None
@@ -846,6 +880,8 @@ def build_deck(
             )
             _verify_backup(temp_backup, plans)
 
+        if attempt:
+            attempt.recheck()
         os.replace(temp_deck, primary_path)
         if backup_path is not None and temp_backup is not None:
             os.replace(temp_backup, backup_path)
