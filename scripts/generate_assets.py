@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Issue 07: pluggable AI image generation slots with zero-blocking fallback.
 
-Reads ``image_slot`` (1.1) or ``image_slots`` (1.2) from a deck's ``03_spec.json`` and
+Reads ``image_slot`` (1.1) or ``image_slots`` (1.2/1.3) from a deck's ``03_spec.json`` and
 resolves each one through a pluggable image provider (OpenAI-compatible,
 Gemini, or a custom OpenAI-compatible endpoint).  Generated images are cached
 under ``<deck>/04_slides/assets/`` with a secret-free ``assets_manifest.json``.
@@ -850,14 +850,14 @@ def generate_assets(
     spec = _read_spec(spec_path)
     per_slot = spec.get("schema_version") in MULTI
     if per_slot and spec_path != workspace_root / SPEC_FILENAME:
-        raise GenerateAssetsError("1.2 generation requires the project's 03_spec.json")
+        raise GenerateAssetsError("Multi-slot generation requires the project's 03_spec.json")
     if slide is not None or slot_id is not None or refresh:
         if not per_slot:
-            raise GenerateAssetsError("--slide, --slot-id and --refresh require a 1.2 project")
+            raise GenerateAssetsError("--slide, --slot-id and --refresh require a 1.2 or 1.3 project")
         if type(slide) is not int or slide < 1 or not slot_id:
             raise GenerateAssetsError("Targeted generation and --refresh require --slide N --slot-id NAME")
     if per_slot and update_spec and role != "coordinator":
-        raise GenerateAssetsError("1.2 --update-spec requires --role coordinator")
+        raise GenerateAssetsError("Multi-slot --update-spec requires --role coordinator")
     try:
         require_current(workspace_root, spec=spec_path)
     except (OSError, ValueError) as exc:
@@ -870,7 +870,7 @@ def generate_assets(
 
     if per_slot:
         if not assets_root.resolve().is_relative_to(workspace_root / ASSETS_SUBDIR):
-            raise GenerateAssetsError("1.2 --assets-dir must be inside the project's 04_slides/assets")
+            raise GenerateAssetsError("Multi-slot --assets-dir must be inside the project's 04_slides/assets")
         issues = validate.validate_spec(spec_path, check_media=False)
         if issues:
             raise GenerateAssetsError("; ".join(f"{i.path} [{i.code}] {i.message}" for i in issues))
@@ -1200,10 +1200,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="Deck directory containing 03_spec.json or a direct path to the spec JSON",
     )
     parser.add_argument(
-        "--slide", type=int, help="Original 1.2 slide number (requires --slot-id)",
+        "--slide", type=int, help="Original 1.2/1.3 slide number (requires --slot-id)",
     )
     parser.add_argument(
-        "--slot-id", help="Generate only this 1.2 image slot (requires --slide)",
+        "--slot-id", help="Generate only this 1.2/1.3 image slot (requires --slide)",
     )
     parser.add_argument(
         "--refresh", action="store_true", help="Bypass the selected slot's cached generation",
@@ -1221,7 +1221,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--role",
-        help="Use --role coordinator to authorize --update-spec on 1.2 projects",
+        help="Use --role coordinator to authorize --update-spec on 1.2/1.3 projects",
     )
     parser.add_argument(
         "--provider",

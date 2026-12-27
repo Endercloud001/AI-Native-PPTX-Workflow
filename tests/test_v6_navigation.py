@@ -20,7 +20,10 @@ TOPICS = {
     "references/template-preselection.md": ("template_onboard.py preselect", "--calibration"),
     "references/fetch-slots.md": ("fetch_media.py", "--slot-id", "--role"),
     "references/generate-slots.md": ("generate_assets.py", "--slot-id", "--role"),
-    "references/trusted-events.md": ("approvals.py approve-1", "--snapshot", "--event"),
+    "references/candidate-v6.md": ("contract_versions.py init", "1.3", "--outline"),
+    "references/trusted-events.md": ("approvals.py approve-1", "--snapshot", "--reply", "--event"),
+    "references/critic-dispatch.md": ("review_packet.py", "--can-view", "--observe-file"),
+    "references/template-comparison.md": ("--comparison-binding", "--compare-file"),
 }
 COMMAND = re.compile(r"scripts[\\/]([\w-]+\.py)([^`\n]*)")
 OPTION = re.compile(r"--[\w-]+")
@@ -35,6 +38,11 @@ def navigation(copies):
     assert len(copies) == 3 and len(set(copies)) == 1, "Mirror drift"
     entry = copies[0].decode("utf-8")
     assert len(entry.splitlines()) <= 160
+    assert "制作一份 PPT" in entry
+    assert entry.index("references/template-preselection.md") < entry.index("contract_versions.py init")
+    assert entry.index("contract_versions.py init") < entry.index("approvals.py show-1")
+    for gate in (1, 2):
+        assert f"approvals.py approve-{gate} $d --snapshot <id> --reply" in entry
     for gate in (1, 2):
         show, record = f"approvals.py show-{gate}", f"approvals.py approve-{gate}"
         assert show in entry and record in entry and entry.index(show) < entry.index(record)
@@ -91,8 +99,9 @@ def test_documented_routes_reach_real_cli_help():
         "validate.py svg": {"--spec", "--asset-root"},
         "validate.py qa": {"--for-review"},
         "layout_decision.py": {"--slide", "--handoff"},
-        "approvals.py approve-1": {"--snapshot", "--event"},
-        "approvals.py approve-2": {"--snapshot", "--event"},
+        "contract_versions.py": {"--outline"},
+        "approvals.py approve-1": {"--snapshot", "--reply", "--event"},
+        "approvals.py approve-2": {"--snapshot", "--reply", "--event"},
         "template_onboard.py preselect": {"--calibration"},
         "fetch_media.py": {"--slot-id", "--role"},
         "generate_assets.py": {"--slot-id", "--role"},
@@ -100,7 +109,8 @@ def test_documented_routes_reach_real_cli_help():
         "template_onboard.py extract-element": {"--copy-assets-to", "--asset-href-prefix", "--embed-images"},
         "template_onboard.py refresh-brand": {"--json"},
         "build_pptx.py": {"--pilot", "--auto-repair"},
-        "review_packet.py": {"--author", "--critic", "--coordinator", "--isolation"},
+        "review_packet.py": {"--author", "--critic", "--coordinator", "--isolation", "--can-view",
+                             "--observe-file", "--comparison-binding", "--compare-file"},
         "render_qa.py": {"--record-review", "--render-id", "--review-file", "--status"},
         "recover_delivery.py": {"--json"},
         "history.py": set(),

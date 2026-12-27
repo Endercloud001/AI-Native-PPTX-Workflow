@@ -25,8 +25,9 @@ Follow `references/source-research-contract.md` for URL registration and the anc
 .\.venv\Scripts\python.exe scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
 ```
 
-The Coordinator maps each anchor to a slide, validates the outline and presents Gate 1.
-End the turn and wait for explicit human approval before setting `approved_by_user`.
+The Coordinator preselects any designated templates, maps anchors, initializes the
+[new outline](candidate-v6.md), validates it and presents Gate 1.
+End the turn and wait for explicit human approval. Only the approval command sets the flag.
 At both human gates, finish worker tasks before pausing. No polling or timers.
 
 ### Stage 3 · Build the pilot
@@ -41,10 +42,10 @@ At both human gates, finish worker tasks before pausing. No polling or timers.
    ```powershell
    .\.venv\Scripts\python.exe scripts\template_onboard.py search --template <name> --kind background --json
    .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element "templates\<name>\elements\el_<hash12>.svg" --prefix s03 --copy-assets-to "decks\<slug>\04_slides\assets" --asset-href-prefix assets --json
-   .\.venv\Scripts\python.exe scripts\fetch_media.py "decks\<slug>" --slide 3 --local "<image-path>" --credit "<credit>" --json
+   .\.venv\Scripts\python.exe scripts\fetch_media.py "decks\<slug>" --slide 3 --slot-id main --local "<image-path>" --credit "<credit>" --json
    ```
-3. Serialize asset imports. Even without `--update-spec`, `fetch_media.py` writes the
-   media manifest. Only the Coordinator may use `--update-spec` with `fetch_media.py`
+3. Serialize asset imports. In V6, stage proposals before publishing them to the
+   media manifest. Only the Coordinator may use `--update-spec --role coordinator` with `fetch_media.py`
    or `generate_assets.py`. The Coordinator applies staged paths, attribution and modes
    (`local_asset` for local files by default), checks for stale credits and revalidates
    the spec. Release the assets to authors as read-only.
@@ -59,7 +60,8 @@ At both human gates, finish worker tasks before pausing. No polling or timers.
 ### Pre-Gate Critic Pass · Before Gate 2 and again at Stage 5
 
 Start a fresh, read-only context for **each pass**. Disable history inheritance.
-Share no draft discussion, author rationale, prior findings or chat transcript.
+Share no draft discussion, author rationale, prior scores or chat transcript.
+For a recheck give the original issue ID, location, observation digest and affected pages.
 Give the Critic this brief with only the following inputs.
 
 > Read `01_sources/KEY_FACTS_ANCHOR.md`, `03_spec.json`,
@@ -75,7 +77,7 @@ Give the Critic this brief with only the following inputs.
   Gate 2. If issues exist, return them to the owner, revalidate, rebuild and re-render,
   then obtain a fresh review. A clean first pass requires no cosmetic changes.
   Resolve red lines before showing the latest pilot PNGs to the user. End the turn,
-  wait for explicit approval, then set `pilot_approved_by_user`.
+  wait for explicit approval, then verify the flag derived from the receipt.
 - **Final** — Review the actual full-deck PNGs and require visible coverage of every
   anchor. The Coordinator separately checks `static_warnings` and performs visual QA.
   Only the Coordinator records valid FM issues and summarizes semantic findings via
@@ -86,9 +88,9 @@ Give the Critic this brief with only the following inputs.
 
 #### Bind the independent review to the current export
 
-Run `scripts/review_packet.py <deck> --author <id> --critic <id> --coordinator <id> --isolation fresh_read_only --json`.
+Run `scripts/review_packet.py <deck> --author <id> --critic <id> --coordinator <id> --isolation fresh_read_only --can-view --json` with actual session IDs for local V6 after verifying image access. Follow [dispatch](critic-dispatch.md) for raw replies, comparisons, signed projects and legacy versions.
 Repeat `--author` for each creator. The Coordinator keeps this response outside the
-Critic context. Give the Critic only the four attachment categories listed above.
+Critic context. Give the Critic only the four attachment categories listed above and the packet_id, context and page_facts needed to identify the reply. For V6 withhold original template paths during the first pass.
 A new packet invalidates the earlier assignment. Use `--isolation same_context`
 for a non-independent check. It cannot close review. These records document the
 Coordinator's assignment and file integrity. The host must actually isolate the

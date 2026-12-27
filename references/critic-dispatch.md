@@ -1,8 +1,22 @@
 # 1.3 独审派发与改派
 
-主控按构建、渲染和原始页序发包。同一份样稿的两张图可能对应第 3 页和第 1 页。示例中的整页 PNG、联系表、事实锚点、规格和检查表都在签名覆盖范围内。包内只填附件、原页、尺寸、锚点 ID、未决编号和分工，不预填观察、结论或评分。独审只读。
+主控按构建、渲染和原始页序发包。同一份样稿的两张图可能对应第 3 页和第 1 页。示例中的整页 PNG、联系表、事实锚点、规格和检查表都与本轮包绑定。包内只填附件、原页、尺寸、锚点 ID、未决编号和分工，不预填观察、结论或评分。独审只读。
 
-## 派发
+## 默认本地派发
+
+作者和主控用实际上下文 ID。先取得全新只读看图会话的 ID，确认能打开图片，再执行派发。每个作者重复一次 --author。所有步骤由主控完成，不让用户准备文件。缺少独立会话或看图能力时保持待审。
+
+```powershell
+& $py scripts/review_packet.py $d --author $authorId --critic $viewerId --coordinator $ownerId --isolation fresh_read_only --can-view --json
+& $py scripts/review_packet.py $d --observe-file "$d/first.json" --json
+& $py scripts/review_packet.py $d --observations --json
+```
+
+第一条同时准备原页参考图、保存分派并返回包。只把 packet_id、context、page_facts 和[允许的附件](orca-parallel-guide.md)交给独审，首轮屏蔽原版和评分。独审自行打开联系表及每张原图，按下文 pages 格式回复 JSON，顶层原样带回 packet_id 和 context。保存完整原话至 first.json 后执行后两条。仅在状态 ready 时继续。用收件返回的 id 作为主控 review.json 中的 observation_id。若 reference_sha256 非空，必须再执行[第二轮对照](template-comparison.md)。每次重建重新渲染，再派新的隔离上下文。改派在第一条追加 `--supersedes <原 packet_id> --reason "改派原因"`。本地记录只证明内容绑定，真实隔离由宿主负责。
+
+1.1 和 1.2 沿用旧命令，省去 --can-view 与独审事件收件，仍需独立看图与主控复看。
+
+## 仅签名项目的派发
 
 在仓库根目录准备绑定。按实际署名重复 `--author`，涵盖当前批次的所有制稿人。
 
@@ -15,11 +29,11 @@ $people = @('--author','Maker','--critic','Reader','--coordinator','Owner','--is
 & $python scripts\review_packet.py $deck --status --json
 ```
 
-两条派发命令之间，由有权核对项目、制稿分工和隔离会话的外部服务签发 `reviewer` 事件，把第一条输出原样放入 `binding`。适配器见 [trusted_events.py](../scripts/trusted_events.py)。除标准事件字段，必须含独审的可信 `actor`、隔离上下文 `context`、看图能力 `can_view: true` 以及 `creator_contexts`。最后一项以全部作者和主控身份为键、各自的上下文 ID 为值。服务必须从实际调度记录和授权范围核对这些字段，不能照签作者提供的角色表。无身份凭据、缺查看能力、独审与作者或主控共用上下文时保持待审。
+两条派发命令之间，由有权核对项目、制稿分工和隔离会话的外部服务签发 `reviewer` 事件，把第一条输出原样放入 `binding`。验签配置见[签名项目说明](trusted-events.md)。除标准事件字段，必须含独审的可信 `actor`、隔离上下文 `context`、看图能力 `can_view: true` 以及 `creator_contexts`。最后一项以全部作者和主控身份为键、各自的上下文 ID 为值。服务必须从实际调度记录和授权范围核对这些字段，不能照签作者提供的角色表。无身份凭据、缺查看能力、独审与作者或主控共用上下文时保持待审。
 
 第二条命令返回 `packet_id`。同一事件与参数重试返回原编号和首次签发时间。如在写入派发历史后中断，原命令可修复派生的审查包和渲染记录。换图或换包后重新渲染。旧请求不能恢复新批次的签发权。
 
-## 收件与改派
+## 仅签名项目的收件与改派
 
 ```powershell
 & $python scripts\review_packet.py $deck --observation-binding --json
@@ -38,6 +52,8 @@ $people = @('--author','Maker','--critic','Reader','--coordinator','Owner','--is
 
 ```json
 {
+  "packet_id": "<本轮编号>",
+  "context": "<独审会话>",
   "pages": [{
     "slide_number": 26,
     "png_sha256": "<该页原图的 SHA-256>",
@@ -55,13 +71,13 @@ $people = @('--author','Maker','--critic','Reader','--coordinator','Owner','--is
 }
 ```
 
-主控先执行 `--observe`，再用 `--observations --json` 查看每批的 `raw_path`、原消息摘要、逐页记录、问题和格式错误。无法解析的原话仍在原路径，状态为 `pending_organization`。签名原话不可直接修改，证据需补全时重新派审并保留旧记录。中断后以同一事件重试收件。
+主控先执行 `--observe-file`（签名项目用 `--observe`），再用 `--observations --json` 查看每批的 `raw_path`、原消息摘要、逐页记录、问题和格式错误。无法解析的原话仍在原路径，状态为 `pending_organization`。归档原话不可直接修改，证据需补全时重新派审并保留旧记录。中断后以同一事件重试收件。
 
 `ready` 只表示可以提交评分。涉及细字、颜色或压线争议时须回到原尺寸 PNG，`viewed_px` 填实际查看尺寸。仅写“已覆盖”“ok”等内容会被拦截。主控的 `--review-file` 须带上当前 `observation_id`，逐页列出原问题编号和对应处置。错误取色导致写评失败时，从原图重取相邻像素，只修正评分文件。原有的 Q17、Q26 仍可从 `--observations` 查到，重交相同处置不会重复入账。回归见 [观察与评分测试](../tests/test_v6_critic_observations.py)。
 
 ## 跨批次问题与复验
 
-当样页从 1、6、26 换成 1、6、25，Q26 仍出现在新包 `pending_ids` 中。全项目先重放每份签名原件和处置，再检查本轮原页。未评分的发现、未整理原话、待复验 P0、缺少证据的 P1 都会阻断。旧的 `FM-01` 至 `FM-08` 沿用原定义。连续三页同色符号换义用 `code="SEMANTIC"`、`page_numbers=[14,15,16]` 和 `severity="P0"`，在主问题所在页记录一次。缺少必需模板职责用 `TEMPLATE` 和 `P0`。P1 若要保留，当前批次须有对应的独立观察，主控在 `retain` 处置里填具体 `evidence` 和 `reason`。
+当样页从 1、6、26 换成 1、6、25，Q26 仍出现在新包 `pending_ids` 中。全项目先重放每份归档原件和处置，再检查本轮原页。未评分的发现、未整理原话、待复验 P0、缺少证据的 P1 都会阻断。旧的 `FM-01` 至 `FM-08` 沿用原定义。连续三页同色符号换义用 `code="SEMANTIC"`、`page_numbers=[14,15,16]` 和 `severity="P0"`，在主问题所在页记录一次。缺少必需模板职责用 `TEMPLATE` 和 `P0`。P1 若要保留，当前批次须有对应的独立观察，主控在 `retain` 处置里填具体 `evidence` 和 `reason`。
 
 修复后重新构建、渲染和派审。独审在所涉及每一页的 `rechecks` 数组写入下列记录，`previous_event_sha256` 来自原发现所在的 `--observations` 条目。主控在对应页提交同一编号、级别、代码和 `action="resolve"`。仅换审或重渲染同一张图不会结案。
 

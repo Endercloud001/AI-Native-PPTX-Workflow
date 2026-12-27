@@ -10,21 +10,22 @@ $deck = 'decks\<slug>'
 
 ## 第一轮只交成品
 
-按[独审派发](critic-dispatch.md)准备签名绑定、派发及收件。主控准备 `--binding` 时，系统从已核验修订和原页 SVG 读取本地素材，转成原生 PPTX，再调用真实宿主输出参考图。第一轮只传递包中允许的附件。规格与原图索引只给摘要，不向首轮独审开放项目目录。已知上下文可能透露品牌，不能声称匿名盲评。
+按[独审派发](critic-dispatch.md)派发及收件。主控本地派发时（签名项目准备 `--binding` 时），系统从已核验修订和原页 SVG 读取本地素材，转成原生 PPTX，再调用真实宿主输出参考图。第一轮只传递包中允许的附件。规格与原图索引只给摘要，不向首轮独审开放项目目录。已知上下文可能透露品牌，不能声称匿名盲评。
 
-首轮独审必须逐页写清对象、位置、实际查看尺寸和观察。主控执行 `--observe` 固化这份消息。无模板项目一样要完成首轮，`reference_sha256` 为空时无须第二轮。
+首轮独审必须逐页写清对象、位置、实际查看尺寸和观察。主控执行 `--observe-file`（签名项目用 `--observe`） 固化这份消息。无模板项目一样要完成首轮，`reference_sha256` 为空时无须第二轮。
 
 ## 第二轮逐特征对照
 
 ```powershell
 & $python scripts\review_packet.py $deck --comparison-binding --json
-& $python scripts\review_packet.py $deck --compare <comparison-event-id> --json
+& $python scripts\review_packet.py $deck --compare-file "$deck/comparison.json" --json
 ```
 
-第一条命令核对首轮原件，返回 `first_sha256`、`opened_at` 和 `pairs`。每一项包含职责、原页、目标页、必留特征、原图相对路径与两张图的摘要。把对应原图交给同一位隔离独审。受信服务以这份输出为 `binding` 签发 `comparison` 事件，沿用首轮的 `actor`、`context` 和看图能力凭据。下方示例展示 `text` 中的 JSON 内容。实际需逐一覆盖 `pairs` 及每项的 `required_features`。
+第一条命令核对首轮原件，返回 `first_sha256`、`opened_at` 和 `pairs`。每一项包含职责、原页、目标页、必留特征、原图相对路径与两张图的摘要。把对应原图交给同一位隔离独审。独审在 JSON 顶层原样带回 packet_id、context、opened_at 和 comparisons，主控把原文存入 comparison.json 并执行第二条。仅签名项目用 `--compare <comparison-event-id>` 替代第二条，受信服务以这份输出为 `binding` 签发 `comparison` 事件，沿用首轮的 `actor`、`context` 和看图能力凭据。下方示例展示 `text` 中的 JSON 内容。实际需逐一覆盖 `pairs` 及每项的 `required_features`。
 
 ```json
 {
+  "packet_id": "<本轮编号>", "context": "<独审会话>", "opened_at": "<本轮对照开放时间>",
   "comparisons": [{
     "duty_id": "toc",
     "slide_number": 2,

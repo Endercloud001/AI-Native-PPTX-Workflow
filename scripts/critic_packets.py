@@ -1,4 +1,4 @@
-"""Candidate review dispatch. The signed assignment chain owns packet identity."""
+"""Review dispatch. Replay the original assignment chain on every read."""
 from scripts import project_lock, trusted_events
 from scripts.approvals import atomic, digest, local, read, timestamp
 from scripts.contract_versions import CANDIDATE, project_version, require_current
@@ -134,14 +134,26 @@ def _publish(deck, packet):
     return packet
 
 
-def dispatch(deck, report, identities, event_id, supersedes, reason, binding_only):
+def dispatch(deck, report, identities, event_id, supersedes, reason, binding_only, can_view=False):
     require_current(deck)
     if identities["isolation"] != "fresh_read_only":
         raise ValueError("Pending independent visual review")
     with exclusive(deck):
         rows = _history(deck)
-        facts = _facts(deck, report, prepare=binding_only)
+        is_local = trusted_events.evidence_mode(deck) == "local"
+        if is_local and not can_view:
+            raise ValueError("Confirm a fresh viewer with --can-view and actual session IDs")
+        if can_view and (event_id or binding_only or not is_local):
+            raise ValueError("Local dispatch requires a local project and actual viewer context IDs")
+        facts = _facts(deck, report, prepare=binding_only or can_view)
         last = rows[-1]["packet"] if rows else None
+        if can_view:
+            expected = dict(**identities, **facts, supersedes=supersedes, reason=reason)
+            if last and all(last[k] == v for k, v in expected.items()):
+                return _publish(deck, last)
+            if any(r["packet"]["context"].strip().casefold() == identities["critic"].strip().casefold()
+                   for r in rows):
+                raise ValueError("Use a fresh independent context for each assignment")
         if event_id and any(r["packet"]["reviewer_event"] == event_id for r in rows):
             expected = dict(**identities, **facts, supersedes=supersedes, reason=reason)
             if last["reviewer_event"] != event_id or any(last[k] != v for k, v in expected.items()):
@@ -157,6 +169,12 @@ def dispatch(deck, report, identities, event_id, supersedes, reason, binding_onl
                        previous=digest(last) if last else None, supersedes=supersedes, reason=reason)
         if binding_only:
             return request
+        if can_view:
+            # Local identities are actual session IDs, not display names.
+            creators = [*identities["authors"], identities["coordinator"]]
+            event_id = trusted_events.record(deck, "reviewer", request, identities["isolation"],
+                actor=identities["critic"], context=identities["critic"], can_view=can_view,
+                creator_contexts={person: person for person in creators})
         packet = _verified(deck, request, event_id)
         if last and timestamp(packet["issued_at"]) < timestamp(last["issued_at"]):
             raise ValueError("Stale reviewer assignment")
@@ -178,12 +196,35 @@ def current_packet(deck, report):
     return packet
 
 
-def receive(deck, report, event_id):
+def local_reply(deck, packet, kind, binding, path, prior):
+    """Require the critic's own packet and context echoes before attaching a reply."""
+    import json
+    from scripts.critic_observations import _unique_keys
+    if trusted_events.evidence_mode(deck) != "local":
+        raise ValueError("Signed projects require signed critic events")
+    if not path.resolve().is_relative_to(deck.resolve()):
+        raise ValueError("Independent reply must be archived inside the project")
+    text = local(path.absolute()).read_bytes().decode("utf-8-sig")
+    body = json.loads(text, object_pairs_hook=_unique_keys)
+    keys = ("packet_id", "context", "opened_at") if kind == "comparison" else ("packet_id", "context")
+    if not isinstance(body, dict) or any(body.get(k) != binding[k] for k in keys):
+        raise ValueError("Wrong or missing packet, reviewer context or comparison opening")
+    if prior and prior["text"] == text:
+        return prior["id"]
+    return trusted_events.record(deck, kind, binding, text, actor=packet["critic"],
+                                 context=packet["context"], can_view=True)
+
+
+def receive(deck, report, event_id=None, *, reply_file=None):
     require_current(deck)
     with exclusive(deck):
         packet = current_packet(deck, report)
-        event = observation_event(deck, packet, event_id)
         old = _receipt(deck, packet)
+        if reply_file:
+            event_id = local_reply(deck, packet, "observation", observation_binding(packet), reply_file, old)
+        elif trusted_events.evidence_mode(deck) == "local":
+            raise ValueError("Use --observe-file with the original independent reply")
+        event = observation_event(deck, packet, event_id)
         if old is not None and old != event:
             raise ValueError("Already received a different independent reply")
         rows = _history(deck)

@@ -5,6 +5,7 @@ import argparse
 from datetime import datetime, timezone
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import time
@@ -102,20 +103,49 @@ def approved_reply(reply, gate=1):
     }
 
 
+_OBJECT = {1: r"(?:大纲|提纲|纲要|框架)", 2: r"(?:样页|样张|样稿|样片|试做页|示例页)"}
+_ASSENT = (r"(?:(?:同意|批准|认可|接受|确认(?:通过)?|通过|赞成|满意|可以|行"
+           r"|没(?:有)?(?:什么|啥|任何)?(?:问题|意见|异议|毛病)|不错|没错|合适)了?"
+           r"|好(?:的|嘞)?|(?:做得|挺|很|蛮)好(?:的)?|ok(?:ay)?|yes|approved?|👍)")
+_USE = (r"(?:可以|请|那就|就|继续)?(?:按(?:照)?|照着?|用|定|采纳)"
+        r"(?:这(?:一?[个版份]|样)?|当前|目前|上面)(?:的)?(?:方案|版本|风格|设计|内容|思路|方向)?")
+_AMBIGUOUS = re.compile(
+    r"""[?？“”「」『』"'‘’>：:\x60]|如果|是否|能否|要是|除非|只有|只要|前提|的话|吗|(?<!这)么"""
+    r"|难道|怎么|哪能|说|引用|转述|假如|假设")
+
+
 def interpret(reply, gate):
-    import re
-    text = reply.strip().rstrip("。！!.").casefold()
-    if not text or re.search(r"[?？“”「」]|他说|转述|据说|如果|是否|能否", text):
+    """Accept a complete affirmative utterance. Unknown clauses never disappear."""
+    text = reply.strip().casefold().replace("按你说的", "按这个")
+    if not text or _AMBIGUOUS.search(text):
         return "clarify"
-    if re.search("不通过|不同意|拒绝|不批准|否决", text):
+    if re.search(r"不(?:予|能|要|太)?(?:通过|同意|批准|行|可以|接受|满意)|拒绝|否决|反对|先别|暂停|别继续", text):
         return "reject"
-    if re.search("修改|改图|换图|换成|调整|先改|删掉|补充", text):
+    text = re.sub(r"(?:不用|无需|不需要)(?:再)?(?:修改|改动|调整|改)(?:了)?(?=$|[。，！,!\s])", "没问题", text)
+    if re.search(r"改|换|调整|删|补|加上|修订|重做|重排|重来|挪|去掉|缩小|放大", text):
         return "modify"
-    extra = {1: {"通过大纲", "大纲通过", "通过大纲，请继续制作样张"},
-             2: {"同意样页", "通过样页", "样张通过，继续制作"}}
-    if approved_reply(reply, gate) or text in extra[gate] or text == "同意👍":
-        return "approve"
-    return "clarify"
+    target = _OBJECT[gate]
+    subject = rf"(?:(?:这(?:一?[版个份]|次)?|当前|本次)?(?:的)?{target}(?:效果|内容)?|这一?版|这个方案)"
+    next_item = _OBJECT[2] if gate == 1 else (
+        r"(?:整稿|全稿|(?:全套|整套)(?:ppt)?|完整(?:版|稿|的?ppt)|剩下的|后续(?:页面)?|正式稿|成稿|全文)")
+    # 吧 after a judgment asks for confirmation. Only a directive can take it.
+    # Keep 了 attached to its predicate: 做完了 reports a state, 可以继续了 grants permission.
+    assent = (rf"(?:我(?:觉得|看|认为)?|已经?|都)?{subject}?"
+              rf"(?:我|也|都|已经?|完全|很|非常|确认)?{_ASSENT}(?:{subject}了?)?")
+    action = r"(?:制作|做|出|生成|完成|往下做|做完|做下去|做完剩余)"
+    destination = rf"(?:{next_item}|下一步|下个阶段)"
+    # A production verb alone is a fragment. Require either forward intent
+    # or an explicit next deliverable appropriate to the current gate.
+    onward = (rf"(?:(?:继续|往下|接着|推进){action}?{destination}?"
+              rf"|开始{action}{destination}?|(?:开始|进入|进行|{action}){destination}|下一步)")
+    directive = (rf"(?:(?:可以|请|麻烦你?|那就|就|直接|咱们|你)?{onward}"
+                 rf"|{_USE}{target}?(?:来|办|执行|{action}|{onward})?"
+                 rf"|就这样(?:继续)?|就这么[定做办])吧?")
+    affirmative = re.compile(rf"(?:{assent}|{directive}|可以{onward}了)[啦啊呀哦👍]*")
+    clauses = re.split(r"[,，。.!！、;；\r\n]+", text)
+    parts = [re.sub(r"\s+", "", c).replace("iapprove", "approve").replace("looksgood", "ok")
+             for c in clauses if c.strip()]
+    return "approve" if parts and all(affirmative.fullmatch(c) for c in parts) else "clarify"
 
 
 def accepted(approval, gate, version):
@@ -177,6 +207,9 @@ def gate1(deck, args):
             from scripts.template_duties import diff
             current = root / "current.json"
             previous = read(root / read(current)["snapshot"] / "shown.json")["content"]["outline"] if current.exists() else {}
+            if (previous.get("schema_version") == "1.3" and
+                    previous.get("evidence_mode", "signed") != outline.get("evidence_mode", "signed")):
+                raise ValueError("Cannot change the evidence policy of a displayed project")
             from scripts.fulfillment import measure
             from scripts.template_duties import duties
             if previous:
@@ -194,7 +227,7 @@ def gate1(deck, args):
         return {"snapshot": token, "outline": outline, **({"changes": changes} if changes else {}), "source_audit": {
             k: v for k, v in content.items() if k != "outline"}, "status": "awaiting_user"}
     if outline["schema_version"] == "1.3":
-        raise ValueError("Use signed candidate submit")
+        raise ValueError("Use the 1.3 decision publisher")
     if not approved_reply(args.reply):
         raise ValueError("Gate 1 requires explicit approval after presentation")
     shown = gate1_record(deck, outline, pending=args.snapshot)
@@ -340,7 +373,7 @@ def gate2(deck, args):
                     pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
                            for p in report["pages"]])
     if spec["schema_version"] == "1.3":
-        raise ValueError("Use signed candidate submit")
+        raise ValueError("Use the 1.3 decision publisher")
     if not approved_reply(args.reply, 2):
         raise ValueError("Gate 2 requires explicit approval of the displayed pilot")
     shown = gate2_record(deck, pending=args.snapshot)
@@ -359,47 +392,60 @@ def verify_current(archive, approval):
         raise ValueError("Unverified latest display")
     if ((archive / "conflicts").exists() or state.get("decision") != digest(approval)
             or read(archive / "intent.json") != approval):
-        raise ValueError("Missing, conflicting or incomplete decision. Recheck upstream event.")
+        raise ValueError("Missing, conflicting or incomplete decision. Recheck the original message.")
 
 
 def submit(deck, args, gate):
     from scripts.project_lock import exclusive
-    from scripts.trusted_events import decision
+    from scripts.trusted_events import decision, presentation, record as transcript
     root = deck / f"06_output/review/gate{gate}"
     contract_versions.require_current(deck)
     with exclusive(root / "publish.lock"):
         token = args.snapshot
-        if not (root / "current.json").exists():
-            display = read(root / "display.json")
-            if not token.isalnum() or len(token) != 32 or token != display["snapshot"]:
-                raise ValueError("Stale or unknown display")
-            archive = root / token
-            shown = read(archive / "shown.json")
-            saved = read(archive / "approval.json")
-            if (digest(shown) != display["sha256"] or saved != read(archive / "intent.json")
-                    or saved["event"] != decision(deck, gate, shown, args.event)
-                    or (archive / "conflicts").exists()):
-                raise ValueError("Cannot recover the latest signed decision")
-            atomic(root / "current.json", dict(display, decision=digest(saved)))
-        state = read(root / "current.json")
-        if token != state["snapshot"] or len(token) != 32 or not token.isalnum():
-            raise ValueError("Wrong presentation")
+        if not token.isalnum() or len(token) != 32:
+            raise ValueError("Invalid presentation ID")
         archive = root / token
+        current = root / "current.json"
+        state = None
+        if current.exists():
+            state = read(current)
+            if not isinstance(state, dict) or token != state.get("snapshot"):
+                raise ValueError("Wrong presentation")
         shown = read(archive / "shown.json")
-        if (root / "display.json").exists() and read(root / "display.json") != dict(snapshot=token, sha256=digest(shown)):
-            raise ValueError("Superseded or changed display")
+        display = dict(snapshot=token, sha256=digest(shown))
+        is_local = contract_versions.evidence_mode(deck) == "local"
+        if is_local or state is None or (root / "display.json").exists():
+            if read(root / "display.json") != display:
+                raise ValueError("Superseded or changed display")
+        receipt = archive / "approval.json"
+        intent = archive / "intent.json"
+        event_id = getattr(args, "event", None)
+        if is_local:
+            reply = getattr(args, "reply", None)
+            if event_id or not reply:
+                raise ValueError("Use the user's verbatim --reply for this local presentation")
+            prior = read(intent)["event"] if intent.exists() else None
+            event_id = (prior["id"] if prior and prior["text"] == reply else
+                        transcript(deck, "decision", presentation(deck, gate, shown), reply))
+        elif not event_id:
+            raise ValueError("Signed project requires --event")
+        if state is None:
+            saved = read(receipt)
+            if (saved != read(intent) or saved["event"] != decision(deck, gate, shown, event_id)
+                    or (archive / "conflicts").exists()):
+                raise ValueError("Cannot recover the latest decision")
+            state = dict(display, decision=digest(saved))
+            atomic(current, state)
         try:
-            event = decision(deck, gate, shown, args.event)
+            event = decision(deck, gate, shown, event_id)
         except (ValueError, OSError):
-            if (archive / "approval.json").exists() and args.event == read(archive / "approval.json")["event"]["id"]:
-                atomic(archive / "conflicts" / "unverified.json", {"event_id": args.event, "at": now()})
+            if receipt.exists() and event_id == read(receipt)["event"]["id"]:
+                atomic(archive / "conflicts" / "unverified.json", {"event_id": event_id, "at": now()})
             raise
         path, flag = (("02_outline.json", "approved_by_user") if gate == 1
                       else ("03_spec.json", "pilot_approved_by_user"))
         target = deck / path
         doc = read(target)
-        receipt = archive / "approval.json"
-        intent = archive / "intent.json"
         if doc["schema_version"] != "1.3" or (archive / "conflicts").exists():
             raise ValueError("Wrong version or unresolved decision conflict")
         if gate == 1:
@@ -434,7 +480,7 @@ def submit(deck, args, gate):
                 or record["decision"] != interpret(event["text"], gate)
                 or record["digest"] != (shown["digest"] if gate == 1 else digest(shown))
                 or timestamp(record["approved_at"]) < timestamp(event["at"])
-                or decision(deck, gate, shown, args.event) != event):
+                or decision(deck, gate, shown, event_id) != event):
             raise ValueError("Invalid or superseded submission")
         if not receipt.exists():
             atomic(receipt, record)
@@ -452,7 +498,9 @@ def present(deck, args, gate):
     root = deck / f"06_output/review/gate{gate}"
     contract_versions.require_current(deck)
     with exclusive(root / "publish.lock"):
+        mode = contract_versions.evidence_mode(deck)
         result = (gate1 if gate == 1 else gate2)(deck, args)
+        result["evidence_mode"] = mode
         result["buttons"] = ["同意", "要求修改", "不通过"]
         result["binding"] = presentation(deck, gate, read(root / result["snapshot"] / "shown.json"))
         return result

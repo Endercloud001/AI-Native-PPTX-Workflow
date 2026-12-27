@@ -1,5 +1,7 @@
 # Workflow V6 无人值守工程验收
 
+> 本文保留原验收时的版本和发布结论。后续默认路径及其独立验证见 [V6 新稿验收](V6_DEFAULTS.md)。
+
 **工程验收通过。生产仍关闭。** 分支 `workflow-v6`，起点 `2337fa4`，受测实现 `22c4ef2`。未推送、合并、改默认版本、创建迁移登记或写入真实制稿目录。见[逐票索引](V6_ISSUES.md)、[回归分组](v6-evidence/regression.json)、[包与实图摘要](v6-evidence/host.json)和[独立图审原始交接](https://github.com/Endercloud001/AI-Native-PPTX-Workflow/issues/79#issuecomment-8129770991)。
 
 ## 自动化判据

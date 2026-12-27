@@ -121,8 +121,12 @@ def setup_story(deck, outline, spec):
 
 def make_story(deck, outline, spec, upstream, capsys):
     """Gate 1 test event, six real selections, then only original pages 1/2/6."""
-    from scripts import template_skeleton, template_story
     make_toc(deck, outline, spec, upstream, capsys, prepare=setup_story)
+    return measure_story(deck, capsys)
+
+
+def measure_story(deck, capsys):
+    from scripts import template_skeleton, template_story
     directory = deck / "04_slides/measurements"
     directory.mkdir(parents=True, exist_ok=True)
     for n in range(1, 7):
@@ -244,6 +248,13 @@ def synthetic_comparison(deck, report, packet, event, send):
     from scripts import template_comparison as tc
 
     binding = tc.open_comparison(deck, report)
+    rows = synthetic_rows(deck, report, binding)
+    token = "compare" + report["render_id"]
+    send(deck, "comparison", token, binding, json.dumps(dict(comparisons=rows)), actor="viewer")
+    return tc.receive_comparison(deck, report, token)
+
+
+def synthetic_rows(deck, report, binding):
     rows = []
     for pair in binding["pairs"]:
         n = pair["slide_number"]
@@ -268,9 +279,7 @@ def synthetic_comparison(deck, report, packet, event, send):
                 Image.new("RGB", (320,180), color).save(path)
                 rec[state] = dict(ms=ms, path=path.name, sha256=file_digest(path))
             row["playback"] = rec
-    token = "compare" + report["render_id"]
-    send(deck, "comparison", token, binding, json.dumps(dict(comparisons=rows)), actor="viewer")
-    return tc.receive_comparison(deck, report, token)
+    return rows
 
 
 def test_six_page_formal_build_after_bound_comparison(story, upstream, monkeypatch):

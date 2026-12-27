@@ -36,9 +36,9 @@ def final_errors(deck, report, *, verify_receipt=True):
                     sha256=digest(report), render_id=report["render_id"], sealed=True,
                     build_id=report["build_id"], packet_id=report["review"]["packet_id"],
                     pptx_sha256=report["pptx_sha256"]):
-                errors.append("Candidate package has no matching final seal")
+                errors.append("V6 package has no matching final seal")
             if receipt.get("sha256") != digest(report):
-                errors.append("Report differs from the coordinator's signed record")
+                errors.append("Report differs from the coordinator's review record")
     except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as exc:
         errors.append(f"Invalid final evidence: {exc}")
     return errors

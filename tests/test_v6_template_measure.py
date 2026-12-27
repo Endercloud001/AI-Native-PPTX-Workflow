@@ -7,7 +7,7 @@ import pytest
 
 from scripts import approvals as a, layout_decision, layout_fit, typeset, validate
 from scripts.ppt_master_runtime import font_is_installed, get_installed_windows_fonts
-from test_v6_duties import setup_duties, display
+from test_v6_duties import prepare_duties, display
 from test_v6_events import upstream, outline, spec
 from test_validate import write
 
@@ -17,6 +17,14 @@ LONG = "释放的氧气究竟来自哪一种反应物"
 
 
 def make_toc(deck, outline, spec, upstream, capsys, names=None, *, prepare=None):
+    plan_toc(deck, outline, spec, names, prepare=prepare)
+    write(deck / "02_outline.json", outline)
+    write(deck / "03_spec.json", spec)
+    display(deck, upstream, "tocApproval", capsys)
+    return deck
+
+
+def plan_toc(deck, outline, spec, names=None, *, prepare=None):
     names = names or TITLES
     outline["slides"] = outline["slides"][:3]
     outline["target_slide_count"] = 3
@@ -32,7 +40,7 @@ def make_toc(deck, outline, spec, upstream, capsys, names=None, *, prepare=None)
             "mode": "manual", "reason": "固定封面或结尾", "layout_id": "grid"},
             blocks=[dict(block_id=f"b{i}", kind="text_card", content={"text": text})
                     for i, text in enumerate(points, 1)])
-    setup_duties(deck, outline, spec, mode="strict_template")
+    prepare_duties(deck, outline, spec, mode="strict_template")
     page = outline["slides"][1]
     page["key_points"] = list(names)
     for field in ["must_show", "prediction_answers", "speaker_notes_hint"]:
@@ -47,10 +55,6 @@ def make_toc(deck, outline, spec, upstream, capsys, names=None, *, prepare=None)
     write(calibration, geo)
     if prepare:
         prepare(deck, outline, spec)
-    write(deck / "02_outline.json", outline)
-    write(deck / "03_spec.json", spec)
-    display(deck, upstream, "tocApproval", capsys)
-    return deck
 
 
 def run(module, args, capsys, expected=0):

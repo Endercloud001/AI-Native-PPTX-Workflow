@@ -289,7 +289,8 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
     for target in (out / "pages", out / "qa_report.json", out / "contact_sheet.png"):
         render_evidence.local(target)
     versions.require_current(project, report=out / "qa_report.json")
-    if project and versions.project_version(project) in versions.MULTI:
+    # Standalone diagnostic exports have no authoring contract or spec.
+    if project and versions.project_version(project, default=None) in versions.MULTI:
         from scripts.validate import validate_spec
         issues = validate_spec(project / "03_spec.json", allow_unapproved=True)
         if issues:
@@ -377,7 +378,8 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(
-            schema_version=versions.project_version(attempt.deck, report=out / "qa_report.json"),
+            schema_version=versions.project_version(attempt.deck, report=out / "qa_report.json",
+                                                    default=versions.CURRENT),
             pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
             fallback_warning=None if engine == "powerpoint" else
             f"Rendered by {ENGINES[engine]}. Recheck fonts and line breaks in PowerPoint.",
@@ -527,7 +529,7 @@ def record_visual_review(source, **kwargs):
         report = render_evidence.read(path)
         receipt = project / "06_output/review/reviews" / f"{report.get('render_id')}.json"
         if report.get("status") == "passed" or (receipt.exists() and render_evidence.read(receipt).get("sealed")):
-            raise ValueError("Signed report is immutable. Rebuild and render a revision.")
+            raise ValueError("Sealed report is immutable. Rebuild and render a revision.")
         return _record_review(source, **kwargs)
 
 
