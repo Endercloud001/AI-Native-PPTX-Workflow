@@ -112,8 +112,9 @@ def save_records(deck, kind, rows):
         merged = [r for r in existing[k] if _key(r) not in replaced]
         if k == kind:
             merged.extend(rows)
-        if not path.exists() or merged != existing[k]:
-            atomic(path, {"schema_version": "1.2", k: sorted(merged, key=_key)})
+        merged.sort(key=_key)
+        if not path.exists() or merged != sorted(existing[k], key=_key):
+            atomic(path, {"schema_version": "1.2", k: merged})
 
 
 def _selection(spec, requested):
@@ -237,14 +238,16 @@ def set_resolved(deck, spec, row):
     relative = row.get("relative_path")
     source_type = row.get("source_type")
     mode = {"web_photo": "web_photo", "local": "local_asset"}.get(source_type, "ai_generate")
-    if (old.get("resolved_asset_path") != relative or old.get("acquisition_mode") != mode
+    replaced = (old.get("resolved_asset_path") != relative or old.get("acquisition_mode") != mode
             or old.get("source_url") != (row.get("source") if mode == "web_photo" else None)
-            or any(old.get(f) != row.get(f) for f in ("cache_key", "raw_sha256", "final_sha256"))):
+            or any(old.get(f) != row.get(f) for f in ("cache_key", "raw_sha256", "final_sha256")))
+    if replaced:
         for key in ("credit", "watermark_checked", "source_url", "crop"):
             slot.pop(key, None)
     slot["acquisition_mode"] = mode
     if mode != "ai_generate":
-        slot.pop("prompt", None)
+        if replaced:
+            slot.pop("prompt", None)
         slot.pop("credit", None)
         if mode == "web_photo":
             slot["source_url"] = row["source"]

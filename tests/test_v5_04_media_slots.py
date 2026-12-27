@@ -1,5 +1,6 @@
 """T17. Exercise development contracts from the CLI through actual embedded media."""
 from copy import deepcopy
+from contextlib import contextmanager
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -144,6 +145,12 @@ def test_mixed_outline_and_spec_cannot_select_the_writer(tmp_path):
 
 @pytest.fixture
 def web_image(tmp_path):
+    with running_web_image(tmp_path) as fixture:
+        yield fixture
+
+
+@contextmanager
+def running_web_image(tmp_path):
     img = tmp_path / "web.webp"
     Image.new("RGB", (800, 450), "#318245").save(img)
     calls = []

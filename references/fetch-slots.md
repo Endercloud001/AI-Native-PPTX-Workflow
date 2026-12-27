@@ -1,5 +1,7 @@
 # 1.2 同页下载与本地裁切
 
+命中已有网页图时不访问原站。要重新检查同一网址的内容，参见[主动刷新与审批恢复](refresh-gates.md)。
+
 只换第 2 页右图时，用 `--slide 2 --slot-id right`。页码取自设计规格中的 `slide_number`，即使样稿只含这一页，也仍写 2。先在 [1.2 配图规格](media-slots.md) 中声明 `left` 和 `right`，在已有 SVG 的两张 `<image>` 上分别写 `data-slot-id="left"` 和 `data-slot-id="right"`。
 
 ```powershell

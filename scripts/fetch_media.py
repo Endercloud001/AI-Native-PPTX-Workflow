@@ -459,7 +459,7 @@ def _local_bytes(local):
     return path, data
 
 
-def _acquire_slot(deck, number, slot, url, local, credit, timeout, min_width, crop=None):
+def _acquire_slot(deck, number, slot, url, local, credit, timeout, min_width, crop=None, previous=None):
     from scripts.media_slots import _local, local_cache_key
 
     if url is not None:
@@ -485,6 +485,11 @@ def _acquire_slot(deck, number, slot, url, local, credit, timeout, min_width, cr
     _check_width(width, min_width)
     final = hashlib.sha256(data).hexdigest()
     relative = f"04_slides/assets/media_{final}.{ext}"
+    if (previous and slot.get("resolved_asset_path") and previous.get("relative_path") == slot["resolved_asset_path"]
+            and previous.get("source") == source and previous.get("cache_key") == key
+            and previous.get("final_sha256") == final and previous.get("raw_sha256") == raw_sha256):
+        # Projects migrated from 1.1 can still have filenames based on URL rather than content.
+        relative = previous["relative_path"]
     target = _local(deck, relative)
     if not target.exists() or target.read_bytes() != data:
         _atomic_write_bytes(target, data)
@@ -529,7 +534,35 @@ def _slot_requests(spec, *, slide, slot_id, url, local, from_spec, credit):
                 yield number, slot, url, local, credit
 
 
-def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_spec,
+def _slot_cache(deck, previous, n, slot, uri, credit, min_width):
+    """The same URL may have different approved revisions on different slides."""
+    if not uri:
+        return None
+    from scripts.media_slots import _local
+
+    uri = _check_url(uri)
+    key = hashlib.sha256(uri.encode("utf-8")).hexdigest()
+    old = previous.get((n, slot["slot_id"]))
+    if not old or old.get("source") != uri:
+        choices = [r for r in previous.values() if r.get("source") == uri]
+        if len({(r.get("raw_sha256"), r.get("final_sha256")) for r in choices}) != 1:
+            return None
+        old = choices[0]
+    if old.get("source_type") != "web_photo" or old.get("cache_key") != key:
+        raise FetchMediaError("Invalid cache identity")
+    path = _local(deck, old["relative_path"])
+    if (not path.is_relative_to(deck / "04_slides/assets") or not path.is_file()
+            or hashlib.sha256(path.read_bytes()).hexdigest() != old.get("final_sha256")):
+        raise FetchMediaError("Changed or missing cached image")
+    info = _inspect_cached(path)
+    if info != (old.get("format"), old.get("width"), old.get("height")):
+        raise FetchMediaError("Cached dimensions or format changed")
+    _check_width(info[1], min_width)
+    return dict(old, slide_number=n, slot_id=slot["slot_id"], credit=credit,
+                svg_href=path.relative_to(deck / "04_slides").as_posix(), cache_hit=True)
+
+
+def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_spec, refresh,
                  credit, timeout, min_width, update_spec, role, mode):
     from scripts import media_slots
 
@@ -539,6 +572,8 @@ def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_s
         raise FetchMediaError("Mode does not match the 1.2 media source")
     if crop is not None and local is None:
         raise FetchMediaError("--crop requires --local")
+    if refresh and (local is not None or slide is None):
+        raise FetchMediaError("--refresh requires --slide and a web source")
     path = deck / SPEC_FILENAME
     issues = validate.validate_spec(path, check_media=False)
     if issues:
@@ -546,16 +581,28 @@ def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_s
     media_slots.check_resolved_inputs(deck, spec)
     requests_by_slot = list(_slot_requests(spec, slide=slide, slot_id=slot_id, url=url,
                                            local=local, from_spec=from_spec, credit=credit))
+    if refresh and len(requests_by_slot) != 1:
+        raise FetchMediaError("--refresh requires one web slot")
+    report["changes"] = []
+    previous = {(r["slide_number"], r["slot_id"]): r for r in media_slots.records(deck, "media")}
     items = []
     for n, slot, uri, file, attr in requests_by_slot:
         try:
-            items.append(_acquire_slot(deck, n, slot, uri, file, attr, timeout, min_width, crop))
+            cached = None if refresh else _slot_cache(deck, previous, n, slot, uri, attr, min_width)
+            items.append(cached or _acquire_slot(deck, n, slot, uri, file, attr, timeout, min_width, crop,
+                                                 previous.get((n, slot["slot_id"]))))
         except (FetchMediaError, OSError, ValueError) as exc:
             raise FetchMediaError(f"slide {n} slot {slot['slot_id']}: {exc}") from exc
     if items:
-        previous = {(r["slide_number"], r["slot_id"]): r for r in media_slots.records(deck, "media")}
         for item in items:
             old = previous.get((item["slide_number"], item["slot_id"]))
+            if (refresh and old and old.get("source") == item["source"]
+                    and any(old.get(k) != item[k] for k in ("raw_sha256", "final_sha256"))):
+                report["changes"].append({
+                    "slide_number": item["slide_number"], "slot_id": item["slot_id"],
+                    "source": item["source"], "old_raw_sha256": old["raw_sha256"],
+                    "raw_sha256": item["raw_sha256"], "old_final_sha256": old["final_sha256"],
+                    "final_sha256": item["final_sha256"]})
             if not old or credit is not None:
                 continue
             same_image = all(old.get(k) == item[k] for k in (
@@ -565,8 +612,25 @@ def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_s
             elif not same_image and item["credit"] == old.get("credit"):
                 # An unchanged credit in an edited spec still belongs to the old picture.
                 item["credit"] = None
+        # Cache hits are observations about this call, not a change to the registered picture.
+        rows = []
+        for item, (_, slot, *_) in zip(items, requests_by_slot, strict=True):
+            old = previous.get((item["slide_number"], item["slot_id"]))
+            if (old and item["source_type"] == "web_photo" and slot.get("acquisition_mode") == "web_photo"
+                    and slot.get("source_url") == item["source"] and slot.get("credit") == item["credit"]
+                    and slot.get("resolved_asset_path") == item["relative_path"]
+                    and all(old.get(k) == item.get(k) for k in (
+                        "source", "cache_key", "raw_sha256", "final_sha256", "credit"))):
+                # The SVG may have been authored after download. Recheck its binding
+                # without altering metadata from a migrated 1.1 acquisition.
+                rows.append(old)
+                continue
+            rows.append(dict(item, cache_hit=False))
         report["spec_updated"] = media_slots.publish_records(
-            deck, spec, "media", items, update_spec=update_spec, write_spec=_write_spec_atomic, report=report)
+            deck, spec, "media", rows, update_spec=update_spec, write_spec=_write_spec_atomic, report=report)
+        if report["changes"] and update_spec and (deck / "06_output/review/builds/latest-final.json").exists():
+            from scripts.recover_delivery import inspect_delivery
+            report["next_step"] = inspect_delivery(deck)["next_step"]
     report["media"] = items
     return report
 
@@ -577,6 +641,7 @@ def fetch_media(
     slide: int | None = None,
     slot_id: str | None = None,
     crop: list[int] | None = None,
+    refresh: bool = False,
     url: str | None = None,
     local: str | Path | None = None,
     from_spec: bool = False,
@@ -628,14 +693,14 @@ def fetch_media(
     if spec and spec.get("schema_version") == "1.2":
         try:
             return _fetch_slots(deck, spec, report, slide=slide, slot_id=slot_id,
-                                url=url, local=local, crop=crop, from_spec=from_spec,
+                                url=url, local=local, crop=crop, from_spec=from_spec, refresh=refresh,
                                 credit=credit, timeout=timeout_value, min_width=min_width,
                                 update_spec=update_spec, role=role, mode=mode)
         except ValueError as exc:
             raise FetchMediaError(str(exc)) from exc
 
-    if slot_id is not None or crop is not None:
-        raise FetchMediaError("--slot-id and --crop require a 1.2 project")
+    if slot_id is not None or crop is not None or refresh:
+        raise FetchMediaError("--slot-id, --crop and --refresh require a 1.2 project")
 
     if from_spec:
         assert spec is not None
@@ -698,6 +763,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--role", help="1.2 spec writes require an explicit coordinator role")
     source = parser.add_argument_group("source (choose one)")
     source.add_argument("--url", help="http(s) image URL (requires --slide)")
+    source.add_argument("--refresh", action="store_true", help="Re-fetch one 1.2 web image and compare bytes")
     source.add_argument("--local", help="Local image path (requires --slide)")
     source.add_argument("--crop", type=int, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
                         help="1.2 local image rectangle in pixels after EXIF orientation")
@@ -728,6 +794,9 @@ def _format_human_report(report: dict[str, Any]) -> str:
         )
         if item["watermark_warning"]:
             lines.append(f"    WARNING: {item['watermark_warning']}")
+    for change in report.get("changes", []):
+        lines.append(f"  slide {change['slide_number']} slot {change['slot_id']}: "
+                     f"content changed at {change['source']}")
     for skipped in report["skipped"]:
         lines.append(f"  slide {skipped['slide_number']}: skipped ({skipped['reason']})")
     for error in report["errors"]:
@@ -756,7 +825,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = fetch_media(
             args.deck_dir, slide=args.slide, slot_id=args.slot_id, url=args.url, local=args.local,
-            crop=args.crop,
+            crop=args.crop, refresh=args.refresh,
             from_spec=args.from_spec, mode=args.mode, credit=args.credit, timeout=args.timeout,
             min_width=args.min_width, update_spec=args.update_spec, role=args.role,
         )
