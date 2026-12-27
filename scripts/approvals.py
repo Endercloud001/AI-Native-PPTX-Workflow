@@ -179,6 +179,8 @@ def gate1(deck, args):
             previous = read(root / read(current)["snapshot"] / "shown.json")["content"]["outline"] if current.exists() else {}
             changes = shown["changes"] = diff(previous, content["outline"])
         atomic(root / token / "shown.json", shown)
+        if outline["schema_version"] == "1.3":
+            atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
         atomic(root / "current.json", {"snapshot": token})
         outline["approved_by_user"] = False
         atomic(path, outline)
@@ -314,6 +316,8 @@ def gate2(deck, args):
             raise ValueError("Pilot changed during archival")
         shown = dict(snapshot=token, shown_at=now(), content=content, archive=hashes)
         atomic(archive / "shown.json", shown)
+        if spec["schema_version"] == "1.3":
+            atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
         atomic(root / "current.json", {"snapshot": token, "sha256": digest(shown)})
         spec["pilot_approved_by_user"] = False
         atomic(path, spec)
@@ -336,6 +340,8 @@ def gate2(deck, args):
 
 def verify_current(archive, approval):
     state = read(archive.parent / "current.json")
+    if read(archive.parent / "display.json") != dict(snapshot=archive.name, sha256=digest(read(archive / "shown.json"))):
+        raise ValueError("Unverified latest display")
     if ((archive / "conflicts").exists() or state.get("decision") != digest(approval)
             or read(archive / "intent.json") != approval):
         raise ValueError("Missing, conflicting or incomplete decision. Recheck upstream event.")
@@ -347,12 +353,26 @@ def submit(deck, args, gate):
     root = deck / f"06_output/review/gate{gate}"
     contract_versions.require_current(deck)
     with exclusive(root / "publish.lock"):
-        state = read(root / "current.json")
         token = args.snapshot
+        if not (root / "current.json").exists():
+            display = read(root / "display.json")
+            if not token.isalnum() or len(token) != 32 or token != display["snapshot"]:
+                raise ValueError("Stale or unknown display")
+            archive = root / token
+            shown = read(archive / "shown.json")
+            saved = read(archive / "approval.json")
+            if (digest(shown) != display["sha256"] or saved != read(archive / "intent.json")
+                    or saved["event"] != decision(deck, gate, shown, args.event)
+                    or (archive / "conflicts").exists()):
+                raise ValueError("Cannot recover the latest signed decision")
+            atomic(root / "current.json", dict(display, decision=digest(saved)))
+        state = read(root / "current.json")
         if token != state["snapshot"] or len(token) != 32 or not token.isalnum():
             raise ValueError("Wrong presentation")
         archive = root / token
         shown = read(archive / "shown.json")
+        if (root / "display.json").exists() and read(root / "display.json") != dict(snapshot=token, sha256=digest(shown)):
+            raise ValueError("Superseded or changed display")
         try:
             event = decision(deck, gate, shown, args.event)
         except (ValueError, OSError):

@@ -76,3 +76,14 @@ def test_unreturned_archive_never_approves(gate, upstream, monkeypatch, name):
     retry = a.present(deck, SimpleNamespace(action="show-1"), 1)
     assert retry["snapshot"] != shown["snapshot"]
     assert not a.read(deck / "02_outline.json")["approved_by_user"]
+
+
+def test_missing_pointer_and_flag_use_committed_receipt(gate, upstream):
+    deck, shown = gate
+    upstream(deck, "decision", "one", shown["binding"], "通过")
+    args = SimpleNamespace(snapshot=shown["snapshot"], event="one")
+    receipt = a.submit(deck, args, 1)
+    op = deck / "02_outline.json"
+    a.atomic(op, dict(a.read(op), approved_by_user=False))
+    (deck / "06_output/review/gate1/current.json").unlink()
+    assert a.submit(deck, args, 1) == receipt == a.gate1_record(deck, a.read(op))
