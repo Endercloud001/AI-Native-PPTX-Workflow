@@ -58,3 +58,20 @@ def test_conflicts(tmp_path, version, outline):
     if version not in ("1.1", "1.2"):
         with pytest.raises(ValueError):
             cv.schema_dir(version)
+
+
+def test_candidate_creation_requires_explicit_source(tmp_path, outline, monkeypatch):
+    from test_e2e_workflow import _run_cli
+    deck = tmp_path / "new"
+    source = tmp_path / "draft.json"
+    save(source, dict(outline, schema_version="1.3", approved_by_user=False))
+    args = ("contract_versions.py", "init", deck, "--outline", source)
+    monkeypatch.setenv("PPT_DISABLE_13_WRITES", "1")
+    assert _run_cli(*args).returncode != 0 and not deck.exists()
+    monkeypatch.delenv("PPT_DISABLE_13_WRITES")
+    assert _run_cli(*args).returncode == 0
+    target = deck / "02_outline.json"
+    before = target.read_bytes()
+    assert _run_cli(*args).returncode != 0 and before == target.read_bytes()
+    save(source, outline)
+    assert _run_cli("contract_versions.py", "init", tmp_path / "other", "--outline", source).returncode != 0
