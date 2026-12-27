@@ -1,0 +1,180 @@
+"""Bind four read-only attachment categories to a fresh independent review."""
+import argparse
+import json
+from pathlib import Path
+import sys
+import re
+from xml.etree import ElementTree as ET
+from uuid import uuid4
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.approvals import atomic, digest, local, now, read, timestamp
+from scripts.render_evidence import CHECKLIST, check_render
+
+LINES = ("subject", "color", "axes", "cards", "template_and_claims")
+
+
+def _required(deck, report, build):
+    numbers = set(build["pages"])
+    if len(numbers) <= 12 or build["purpose"] == "pilot":
+        return sorted(numbers)
+    spec = read(deck / "03_spec.json")
+    outline = read(deck / "02_outline.json")
+    pages = {w.get("slide_number") for w in report["static_warnings"]}
+    pages.update(w["slide_number"] for w in build.get("manual_review", []))
+    pages.update(p["slide_number"] for p in build.get("density", []) if p["warnings"])
+    for plan, slide in zip(outline["slides"], spec["slides"], strict=True):
+        root = ET.parse(local(deck / "04_slides" / slide["output_svg"])).getroot()
+        artwork = any(node.tag.rsplit("}", 1)[-1] == "image" or node.get("data-template-ref")
+                      for node in root.iter())
+        if (artwork or plan.get("required_claims") or plan["density"] in ("high", "low")
+                or slide.get("image_slot") or slide.get("element_refs") or slide.get("template_layout_ref")
+                or spec["theme"].get("source_type") == "user_template"):
+            pages.add(plan["slide_number"])
+    return sorted(numbers & pages)
+
+
+def _attachments(deck, report):
+    if not report.get("anchor_sha256"):
+        raise ValueError("Missing KEY_FACTS_ANCHOR.md")
+    return {"anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
+            "spec": ["03_spec.json", report["spec_sha256"]],
+            "checklist": [str(CHECKLIST), report["checklist_sha256"]],
+            "images": [["05_qa/" + report["contact_sheet_path"], report["contact_sheet_sha256"]]]
+            + [["05_qa/" + p["png_path"], p["png_sha256"]] for p in report["pages"]]}
+
+
+def bind_review(deck, report, critic, authors, coordinator, isolation):
+    build = check_render(deck, report)
+    people = [critic, coordinator, *authors]
+    if not authors or any(not p.strip() for p in people):
+        raise ValueError("Missing reviewer or author identity")
+    if critic.strip().casefold() in {p.strip().casefold() for p in people[1:]}:
+        raise ValueError("Critic must be independent of authors and coordinator")
+    packet = dict(packet_id=uuid4().hex, render_id=report["render_id"], critic=critic,
+                  authors=authors, coordinator=coordinator, isolation=isolation, issued_at=now(),
+                  attachments=_attachments(deck, report), required_pages=_required(deck, report, build))
+    atomic(deck / "06_output/review/packets" / (report["render_id"] + ".json"), packet)
+    path = deck / "06_output/review/renders" / (report["render_id"] + ".json")
+    atomic(path, {**read(path), "packet_sha256": digest(packet)})
+    return packet
+
+
+def _text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _evidence(value):
+    if not _text(value):
+        return False
+    return not re.fullmatch(
+        r"(?:已?覆盖(?:率)?|coverage|covered|total)?[:：]?\d+/\d+[。.!！]?",
+        "".join(value.split()), flags=re.IGNORECASE)
+
+
+def validate_review(deck, report, review):
+    """Return open red lines. Invalid or incomplete reviews cannot be recorded."""
+    build = check_render(deck, report)
+    packet = read(deck / "06_output/review/packets" / (report["render_id"] + ".json"))
+    if not isinstance(review, dict):
+        raise ValueError("Expected review object")
+    errors, open_lines = [], []
+    saved = read(deck / "06_output/review/renders" / (report["render_id"] + ".json"))
+    if (saved.get("packet_sha256") != digest(packet) or packet["render_id"] != report["render_id"]
+            or packet["required_pages"] != _required(deck, report, build)
+            or packet["critic"].strip().casefold() in {
+                p.strip().casefold() for p in [packet["coordinator"], *packet["authors"]]}):
+        raise ValueError("Review binding changed or author self-review")
+    for field, value in packet.items():
+        if review.get(field) != value:
+            errors.append(f"Missing or changed {field}")
+    if packet["attachments"] != _attachments(deck, report):
+        errors.append("Stale attachments")
+    if review.get("role") != "coordinator" or packet["isolation"] != "fresh_read_only":
+        errors.append("Independent review and coordinator submission required")
+    try:
+        if not (timestamp(report["rendered_at"]) <= timestamp(packet["issued_at"])
+                <= timestamp(review.get("reviewed_at", "")) <= timestamp(review.get("rechecked_at", ""))):
+            errors.append("Review must follow rendering and precede coordinator recheck")
+    except (ValueError, TypeError):
+        errors.append("Missing or invalid reviewed_at or rechecked_at")
+    for key in ("checked_contact_sheet", "checked_warnings"):
+        if review.get(key) is not True:
+            errors.append(f"Missing {key}")
+    required = set(_required(deck, report, build))
+    inspected = review.get("inspected_pages", [])
+    if (not isinstance(inspected, list) or any(type(n) is not int for n in inspected)
+            or not required <= set(inspected) <= set(build["pages"])):
+        errors.append(f"Coordinator must inspect original pages {sorted(required)}")
+    spec = read(deck / "03_spec.json")
+    expected = {s["slide_number"]: {(item["claim_id"], b["block_id"])
+                for b in s["blocks"] for item in b.get("evidence", [])} for s in spec["slides"]}
+    seen = set()
+    for row in review.get("pages", []):
+        n = row.get("slide_number")
+        if type(n) is not int or n not in build["pages"] or n in seen:
+            errors.append(f"Invalid or duplicate original page {n}")
+            continue
+        seen.add(n)
+        actions = {d.get("issue_id") for d in review.get("dispositions", []) if d.get("slide_number") == n}
+        for issue in row.get("issues", []):
+            if not _text(issue) or issue not in actions:
+                errors.append(f"slide {n}: missing disposition {issue}")
+        for key in LINES:
+            check = row.get("red_lines", {}).get(key, {})
+            if check.get("result") not in ("clear", "issue", "not_applicable") or not _evidence(check.get("evidence")):
+                errors.append(f"slide {n}: missing {key} result or evidence")
+            if key == "template_and_claims" and check.get("result") == "not_applicable":
+                errors.append(f"slide {n}: inspect {key} directly")
+            if check.get("result") == "issue":
+                open_lines.append(f"slide {n}: {key}")
+                if not all(_text(check.get(k)) for k in ("location", "fix")):
+                    errors.append(f"slide {n}: missing {key} location or fix")
+        if not isinstance(row.get("issues"), list) or not isinstance(row.get("anchors"), list):
+            errors.append(f"slide {n}: missing issues or anchors")
+        found = set()
+        for anchor in row.get("anchors", []):
+            pair = anchor.get("claim_id"), anchor.get("block_id")
+            if pair in found or not all(_evidence(anchor.get(k)) for k in ("location", "evidence")):
+                errors.append(f"slide {n}: incomplete anchor {pair}")
+            found.add(pair)
+            if anchor.get("visible") is not True:
+                open_lines.append(f"slide {n}: unseen anchor {pair}")
+        if found != expected[n]:
+            errors.append(f"slide {n}: anchor locations differ: {found ^ expected[n]}")
+    if seen != set(build["pages"]):
+        errors.append(f"Missing independent pages {sorted(set(build['pages']) - seen)}")
+    unselected = {(n, *pair) for n, pairs in expected.items() if n not in build["pages"] for pair in pairs}
+    planned = {(item.get("slide_number"), item.get("claim_id"), item.get("block_id"))
+               for item in review.get("planned_anchors", []) if _evidence(item.get("evidence"))}
+    if planned != unselected:
+        errors.append(f"Missing or incorrect spec-only anchor locations {planned ^ unselected}")
+    if errors:
+        raise ValueError(" | ".join(errors))
+    return open_lines
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("deck", type=Path)
+    parser.add_argument("--author", action="append", required=True)
+    parser.add_argument("--critic", required=True)
+    parser.add_argument("--coordinator", required=True)
+    parser.add_argument("--isolation", choices=["fresh_read_only", "same_context"], required=True)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    deck = args.deck.resolve()
+    try:
+        result = bind_review(deck, read(deck / "05_qa/qa_report.json"), args.critic, args.author,
+                             args.coordinator, args.isolation)
+    except (ValueError, OSError, TypeError, KeyError) as exc:
+        print(json.dumps({"ok": False, "errors": [str(exc)]}))
+        return 1
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

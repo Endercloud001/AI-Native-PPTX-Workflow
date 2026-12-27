@@ -512,6 +512,8 @@ def record_visual_review(
     summary=None,
     status=None,
     out_dir=None,
+    render_id=None,
+    review_file=None,
 ):
     """Validate and atomically update visual review findings in qa_report.json."""
     report_path = _resolve_report_path(source, out_dir=out_dir)
@@ -526,6 +528,23 @@ def record_visual_review(
         ).resolve() != Path(source).resolve():
             raise ValueError("Cannot record review for a different PPTX")
         render_evidence.check_render(project, report)
+    if review_file is not None or render_id is not None:
+        from scripts.review_packet import validate_review
+        if not review_file or not render_id or render_id != report.get("render_id"):
+            raise ValueError("Pass the current --render-id and --review-file together")
+        if issues or clear_slides:
+            raise ValueError("Submit page issues in the bound review")
+        path = Path(review_file).absolute()
+        if not path.resolve().is_relative_to(project.resolve()):
+            raise ValueError("Review file outside project")
+        review = render_evidence.read(path)
+        lines = validate_review(project, report, review)
+        if status == "passed":
+            raise ValueError("Pilot review cannot grant final sign-off")
+        report.update(review=review, reviewed_at=review["rechecked_at"], open_red_lines=lines,
+                      status="needs_fix" if lines or report["p0_count"] else status or "pending_visual_review")
+        _atomic_write_json(report_path, report)
+        return report
     slide_count = report.get("slide_count")
     pages = report.get("pages")
     if isinstance(slide_count, bool) or not isinstance(slide_count, int) or slide_count < 1:
@@ -626,6 +645,8 @@ def main(argv=None):
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--timeout", type=float, default=120)
     parser.add_argument("--record-review", action="store_true")
+    parser.add_argument("--render-id")
+    parser.add_argument("--review-file", type=Path)
     parser.add_argument("--issue", action="append", default=[],
                         metavar="SLIDE:FM-XX[:SEVERITY]:DESCRIPTION")
     parser.add_argument("--issues-json", default=None, metavar="JSON_OR_FILE")
@@ -636,6 +657,8 @@ def main(argv=None):
     args = vars(parser.parse_args(argv))
     as_json = args.pop("json")
     record_review = args.pop("record_review")
+    render_id = args.pop("render_id")
+    review_file = args.pop("review_file")
     cli_issues = args.pop("issue")
     issues_json = args.pop("issues_json")
     clear_slides = args.pop("clear_slide")
@@ -648,14 +671,14 @@ def main(argv=None):
                 combined_issues.extend(_load_issues_json(issues_json))
             report = record_visual_review(
                 args["source"],
-                issues=combined_issues,
+                issues=combined_issues, render_id=render_id, review_file=review_file,
                 clear_slides=clear_slides,
                 summary=summary,
                 status=status,
                 out_dir=args["out_dir"],
             )
         else:
-            if any((cli_issues, issues_json is not None, clear_slides,
+            if any((render_id, review_file, cli_issues, issues_json is not None, clear_slides,
                     summary is not None, status is not None)):
                 raise ValueError("Review options require --record-review")
             report = render_qa(**args)

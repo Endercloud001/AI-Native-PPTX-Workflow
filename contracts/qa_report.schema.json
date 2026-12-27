@@ -295,6 +295,21 @@
         "diagnostic",
         "final"
       ]
+    },
+    "review": {
+      "type": "object",
+      "required": [
+        "pages",
+        "role",
+        "render_id",
+        "packet_id"
+      ]
+    },
+    "open_red_lines": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "if": {

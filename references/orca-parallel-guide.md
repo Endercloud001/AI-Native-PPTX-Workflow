@@ -84,6 +84,36 @@ Give the Critic this brief with only the following inputs.
   unresolved issues instead of marking a defective deck passed. Delivery requires
   `validate.py qa` to pass with `status == "passed"` and `p0_count == 0`.
 
+#### Bind the independent review to the current export
+
+Run `scripts/review_packet.py <deck> --author <id> --critic <id> --coordinator <id> --isolation fresh_read_only --json`.
+Repeat `--author` for each creator. The Coordinator keeps this response outside the
+Critic context. Give the Critic only the four attachment categories listed above.
+A new packet invalidates the earlier assignment. Use `--isolation same_context`
+for a non-independent check. It cannot close review. These records document the
+Coordinator's assignment and file integrity. The host must actually isolate the
+session and ensure the assigned person or model opened the images.
+
+After viewing the contact sheet, static warnings and each required original page,
+save a project-local JSON file with the packet fields unchanged. Add these fields.
+
+- `role` must be `coordinator`. Record `reviewed_at` and `rechecked_at` as
+  timezone-aware ISO timestamps. Set `checked_contact_sheet` and `checked_warnings`
+  to true only after checking them. List original page numbers in `inspected_pages`.
+- For each rendered original page add `pages[]` with `slide_number`, `issues`
+  (issue IDs), `anchors` and `red_lines`. Under `red_lines` use `subject`, `color`,
+  `axes`, `cards`, `template_and_claims`. Each needs `result` (`clear`, `issue`,
+  or `not_applicable`) and specific visual `evidence`. Always inspect the last item.
+  For each issue give `location` and `fix`, and append a matching entry to
+  `dispositions`. Use empty arrays for no issues.
+- Each anchor needs `claim_id`, `block_id`, `location`, `evidence`, and `visible`.
+  For claims outside the pilot use `planned_anchors` with `slide_number`, both IDs
+  and the exact spec evidence. The final render must cover every anchor on screen.
+
+Submit with `scripts/render_qa.py <deck> --record-review --render-id <id> --review-file <deck>/review.json --json`.
+The review file must be inside the project. Never combine a submission with a render.
+Open red lines keep the report at `needs_fix`, even when the P0 count is zero.
+
 ### Stage 4 · Parallel slide production after both approvals
 
 The Coordinator partitions the remaining pages into disjoint ranges, excluding pilots.
