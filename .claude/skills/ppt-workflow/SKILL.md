@@ -88,3 +88,5 @@ Only the Coordinator requests `passed` with `--record-review` on a reviewed fina
 ```
 
 Deliver only the verified current package when recovery reports `deliver`. After delivery preview `scripts/clean.py --deck "<slug>"` before any `--apply`.
+
+1.3 试点看 [签名事件](references/trusted-events.md)、[作者分派与可选设计卡](references/author-ready.md) 和 [独审派发](references/critic-dispatch.md)。

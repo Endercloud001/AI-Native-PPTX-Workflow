@@ -397,7 +397,10 @@ def _materials(deck, record):
         elapsed += max(0, stop - max(end, start))
         total += stop - start
         end = max(end, stop)
-    return dict(owners=owners, elapsed=elapsed, overlap=total-elapsed, media=files,
+    from scripts.design_cards import advice
+    pages = [page for page in outline["slides"] if str(page["slide_number"]) in owners]
+    cards = advice(pages, record.get("complexity", {})) if record.get("design_cards") is True else []
+    return dict(cards=cards, owners=owners, elapsed=elapsed, overlap=total-elapsed, media=files,
                 anchor=file_digest(anchor), spec=digest(spec), gate1=digest(first), gate2=digest(second),
                 pending=_ledger(deck)[1]["unresolved"], dispatches=status(deck), review="pending",
                 can_sign_off=False, revision=_git("rev-parse", "HEAD").decode().strip())
