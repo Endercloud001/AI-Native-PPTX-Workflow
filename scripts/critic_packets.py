@@ -182,14 +182,24 @@ def receive(deck, report, event_id):
         old = _receipt(deck, packet)
         if old is not None and old != event:
             raise ValueError("Already received a different independent reply")
+        rows = _history(deck)
+        saved = rows[-1].get("observation_sha256")
+        if saved and saved != digest(event):
+            raise ValueError("Conflicting independent reply")
         if old is None:
             atomic(root(deck) / "observations" / (packet["packet_id"] + ".json"), event)
+        if not saved:
+            rows[-1]["observation_sha256"] = digest(event)
+            atomic(root(deck) / "dispatches.json", rows)
         return event
 
 
 def require_receipt(deck, packet, review):
+    from scripts.critic_observations import validate_submission
     event = _receipt(deck, packet)
-    if not event or review.get("observation_id") != event["id"]:
+    if (not event or review.get("observation_id") != event["id"]
+            or _history(deck)[-1].get("observation_sha256") != digest(event)):
         raise ValueError("Missing independent review receipt")
     if timestamp(review["reviewed_at"]) < timestamp(event["at"]):
         raise ValueError("Review predates independent reply")
+    validate_submission(deck, packet, event, review)

@@ -201,6 +201,7 @@ def main():
     command.add_argument("--binding", action="store_true", help="Prepare the trusted reviewer event binding")
     command.add_argument("--event", help="Verified reviewer assignment ID")
     command.add_argument("--status", action="store_true", help="List review dispatch history")
+    command.add_argument("--observations", action="store_true", help="Read signed originals before scoring")
     command.add_argument("--observation-binding", action="store_true")
     command.add_argument("--observe", help="Archive a verified independent observation event")
     parser.add_argument("--supersedes", help="Explicitly revoke an active packet by ID")
@@ -212,6 +213,9 @@ def main():
         from scripts import critic_packets
         if args.status:
             result = critic_packets.status(deck)
+        elif args.observations:
+            from scripts.critic_observations import history
+            result = history(deck)
         else:
             report = read(deck / "05_qa/qa_report.json")
             if args.observation_binding:

@@ -17,7 +17,11 @@ verify_signed_event = trusted_events.verify
 @pytest.fixture
 def batch(tmp_path, monkeypatch, request):
     purpose = getattr(request, "param", "pilot")
-    deck, spec = make_deck(tmp_path, slide_count=3, pilot_slides=[3, 1])
+    collisions = purpose == "collisions"
+    pages = [17, 26] if collisions else [3, 1]
+    if collisions:
+        purpose = "pilot"
+    deck, spec = make_deck(tmp_path, slide_count=max(pages), pilot_slides=pages)
     spec["schema_version"] = "1.3"
     write_spec(deck, spec)
     (deck / "01_sources").mkdir()
@@ -28,7 +32,11 @@ def batch(tmp_path, monkeypatch, request):
         document.slides.add_slide(document.slide_layouts[6])
     package = deck / "06_output" / ("pilot.pptx" if purpose == "pilot" else "deck.pptx")
     document.save(package)
-    build = dict(build_id=uuid4().hex, purpose=purpose, pages=[3, 1])
+    build = dict(build_id=uuid4().hex, purpose=purpose, pages=pages)
+    if collisions:
+        build["contrast_review"] = [dict(slide_number=17, issue_id="sample-17", text="5",
+                                         glyphs=[[.07, .04, .14, .14]], minimum=4.5,
+                                         foreground=[0, 0, 0])]
     monkeypatch.setattr(render_evidence, "current_build", lambda *args: build)
     monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
     report = render_qa.render_qa(package, renderer="libreoffice", width=320, height=180)

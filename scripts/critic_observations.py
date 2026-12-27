@@ -1,0 +1,111 @@
+"""Read signed originals independently of the coordinator's score and issue ledger."""
+import json
+import re
+
+from scripts.approvals import digest
+from scripts.critic_packets import _history, _receipt, root
+
+EMPTY = re.compile(r"(?:已?覆盖(?:率)?|全部通过|已通过|通过|无问题|ok|pass(?:ed)?|allclear"
+                   r"|(?:coverage|covered|total|已?覆盖(?:率)?)?[:：]?\d+/\d+)[。.!！]*", re.I)
+DETAIL = re.compile(r"颜色|色差|取色|细字|小字|压线|穿字|对比度|color|contrast|fine print|overlap", re.I)
+
+
+def concrete(value):
+    return (isinstance(value, str) and bool(value.strip())
+            and not EMPTY.fullmatch("".join(value.split())))
+
+
+def _unique_keys(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("Duplicate key in independent reply")
+    return data
+
+
+def _invalid_constant(token):
+    raise ValueError(f"Unexpected number {token}")
+
+
+def _inspect(deck, packet, event):
+    path = root(deck) / "observations" / (packet["packet_id"] + ".json")
+    errors, pages, findings = [], [], []
+    try:
+        body = json.loads(event["text"], object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
+        if not isinstance(body, dict) or not isinstance(body.get("pages"), list):
+            raise ValueError("Expected an array of original pages")
+        pages = body["pages"]
+    except (ValueError, RecursionError) as exc:
+        errors.append(str(exc))
+    expected = {p["slide_number"]: p for p in packet["page_facts"]}
+    seen, issue_ids = set(), set()
+    for row in pages:
+        n = row.get("slide_number") if isinstance(row, dict) else None
+        if type(n) is not int or n not in expected or n in seen:
+            errors.append(f"Unknown or repeated original page {n}")
+            continue
+        seen.add(n)
+        original = expected[n]
+        if not all(concrete(row.get(k)) for k in ("object", "location", "observation")):
+            errors.append(f"Page {n} needs a specific object, location and observation")
+        if row.get("png_sha256") != original["png_sha256"]:
+            errors.append(f"Page {n} does not match the original PNG")
+        size = row.get("viewed_px")
+        if (not isinstance(size, list) or len(size) != 2
+                or any(type(v) is not int or v <= 0 for v in size)):
+            errors.append(f"Page {n} needs the actual viewed dimensions")
+        issues = row.get("issues")
+        if not isinstance(issues, list):
+            errors.append(f"Page {n} needs an explicit issues array")
+            continue
+        if issues or row.get("contrast") or DETAIL.search(str(row.get("observation", ""))):
+            if size != [original["width"], original["height"]]:
+                errors.append(f"Page {n} requires inspection at original PNG dimensions")
+        for issue in issues:
+            if (not isinstance(issue, dict) or not all(concrete(issue.get(k)) for k in
+                    ("issue_id", "code", "description")) or issue.get("severity") not in ("P0", "P1")
+                    or issue["issue_id"] in issue_ids):
+                errors.append(f"Page {n} has an invalid or duplicated finding")
+                continue
+            issue_ids.add(issue["issue_id"])
+            findings.append({**issue, **{k: row.get(k) for k in
+                             ("slide_number", "object", "location", "observation", "viewed_px", "png_sha256")}})
+    if missing := expected.keys() - seen:
+        errors.append(f"Missing original pages {sorted(missing)}")
+    return dict(packet_id=packet["packet_id"], render_id=packet["render_id"],
+                build_id=packet["build_id"], event_id=event["id"], event_sha256=digest(event),
+                raw_path=path.relative_to(deck).as_posix(), pages=pages, findings=findings,
+                errors=errors, status="pending_organization" if errors else "ready")
+
+
+def history(deck):
+    """All received messages, including unscored, replaced and unparseable replies."""
+    result = []
+    for entry in _history(deck):
+        packet = entry["packet"]
+        event = _receipt(deck, packet)
+        if entry.get("observation_sha256") and digest(event) != entry["observation_sha256"]:
+            raise ValueError(f"Missing or changed observation receipt {packet['packet_id']}")
+        if event:
+            result.append(_inspect(deck, packet, event))
+    return result
+
+
+def validate_submission(deck, packet, event, review):
+    item = _inspect(deck, packet, event)
+    if item["errors"]:
+        raise ValueError("Pending observation: " + " | ".join(item["errors"]))
+    rows = {p["slide_number"]: p for p in review.get("pages", [])}
+    actions = {d["issue_id"]: d for d in review.get("dispositions", [])}
+    for issue in item["findings"]:
+        key, n = issue["issue_id"], issue["slide_number"]
+        action = actions.get(key)
+        if (key not in rows.get(n, {}).get("issues", []) or not action
+                or action.get("slide_number") != n or action.get("code") != issue["code"]
+                or action.get("action") not in ("open", "escalate", "retain")
+                or issue["severity"] == "P0" and (
+                    action.get("severity") != "P0" or action.get("action") == "retain")):
+            raise ValueError(f"Independent observation {key} requires a matching disposition on page {n}")
+    for row in rows.values():
+        for check in row.get("red_lines", {}).values():
+            if not concrete(check.get("evidence")):
+                raise ValueError(f"Unsubstantiated observation on page {row['slide_number']}")

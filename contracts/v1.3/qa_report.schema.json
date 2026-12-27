@@ -332,8 +332,15 @@
         "pages",
         "role",
         "render_id",
-        "packet_id"
-      ]
+        "packet_id",
+        "observation_id"
+      ],
+      "properties": {
+        "observation_id": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_-]{1,128}$"
+        }
+      }
     },
     "open_red_lines": {
       "type": "array",
