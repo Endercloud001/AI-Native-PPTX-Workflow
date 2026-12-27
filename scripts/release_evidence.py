@@ -191,7 +191,8 @@ def fail_final(deck, token, error):
 
 def check_release(deck: Path, purpose: str) -> list[str]:
     """List all applicable Gate 1, Gate 2 and current package errors."""
-    errors = []
+    from scripts.publish_pair import publication_blockers
+    errors = publication_blockers(deck / "06_output/deck.pptx")
     try:
         gate1_record(deck, read(deck / "02_outline.json"))
     except (OSError, ValueError, KeyError, TypeError) as exc:

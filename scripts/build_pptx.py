@@ -949,9 +949,9 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
 
         if attempt:
             attempt.recheck()
-        os.replace(temp_deck, primary_path)
-        if backup_path is not None and temp_backup is not None:
-            os.replace(temp_backup, backup_path)
+        from scripts.publish_pair import publish_pair
+        expected = (attempt.package_sha256, getattr(attempt, "backup_sha256", None)) if attempt else None
+        publish_pair(temp_deck, primary_path, temp_backup, backup_path, expected=expected)
     except OSError as exc:
         raise BuildError(f"Cannot publish PPTX output: {exc}") from exc
     finally:

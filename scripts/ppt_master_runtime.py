@@ -330,7 +330,14 @@ def fix_cjk_font_bindings(
         except BaseException:
             temp_path.unlink(missing_ok=True)
             raise
-    os.replace(temp_path, path)
+    try:
+        if __package__:
+            from .publish_pair import replace_with_retry
+        else:
+            from publish_pair import replace_with_retry
+        replace_with_retry(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
     return report
 
 
