@@ -82,7 +82,14 @@ def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=No
     try:
         expected = expected or project_version(deck, spec=spec, report=report)
     except ValueError as exc:
-        yield deck or spec or report, str(exc)
+        # Collect all corrupt boundary files for recovery instead of losing the later paths.
+        paths = [spec, *((deck / name) for name in FILES if deck), report]
+        for path in dict.fromkeys(paths):
+            if path and path.is_file():
+                try:
+                    project_version(None, spec=path)
+                except ValueError as invalid:
+                    yield path, str(invalid)
         return
     if expected == "1.0":
         yield deck or spec or report, "Legacy projects are read-only."
