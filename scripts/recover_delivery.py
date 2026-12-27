@@ -8,7 +8,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.approvals import gate1_record, gate2_record, local, read
-from scripts.contract_versions import require_current
+from scripts.contract_versions import project_conflicts
 from scripts.render_evidence import check_render
 from scripts.release_evidence import check_release
 from scripts.validate import validate_qa
@@ -18,7 +18,8 @@ def inspect_delivery(deck):
     deck = Path(deck).resolve()
     result = {"next_step": "gate1", "blockers": [], "history": "06_output/review/issue_history.json"}
     try:
-        require_current(deck)
+        if conflicts := list(project_conflicts(deck)):
+            raise ValueError(" | ".join(message for _, message in conflicts))
         gate1_record(deck, read(deck / "02_outline.json"))
         result["next_step"] = "gate2"
         try:

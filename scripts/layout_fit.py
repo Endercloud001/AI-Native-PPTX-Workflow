@@ -153,13 +153,17 @@ def _report(request, root, template):
 
 
 def main(argv=None) -> int:
+    args_list = list(sys.argv[1:] if argv is None else argv)
+    if args_list and args_list[0] == "measure":
+        from scripts.template_measure import main as measure_main
+        return measure_main(args_list[1:])
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("request", type=Path, nargs="?", help="Single-slide JSON with canvas and blocks")
     parser.add_argument("--trials", type=Path, help="Write the three independent four-stage proofs here")
     parser.add_argument("--templates-root", type=Path, default=REPO_ROOT / "templates")
     parser.add_argument("--template", help="Required brand directory name")
     parser.add_argument("--json", action="store_true")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(args_list)
     try:
         if args.trials:
             from scripts.typeset import trials

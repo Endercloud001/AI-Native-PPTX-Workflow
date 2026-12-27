@@ -17,12 +17,26 @@ def final_errors(deck, report, *, verify_receipt=True):
         check_render(deck, report, purposes=("final",))
         errors.extend(validate_review(deck, report, report["review"]))
         errors.extend(unresolved_blockers(deck, report))
+        if report.get("schema_version") == "1.3":
+            from scripts.fulfillment import coverage
+            from scripts.native_delivery import inspect_package
+            if local(deck / "06_output/review/rejected" / (report["build_id"] + ".json")).exists():
+                errors.append("Unresolved red lines for this build")
+            result = coverage(deck, report)
+            if not result["ready"]:
+                errors.append(f"Required template duties not fulfilled: {result['missing']}")
+            inspect_package(deck, deck / "06_output/deck.pptx", [p["slide_number"] for p in report["pages"]])
         if report["approval_basis"] != basis(deck):
             errors.append("Changed approval basis")
         if report.get("open_red_lines") or report["p0_count"]:
             errors.append("Open red lines or blocking issues")
         if verify_receipt:
             receipt = read(deck / "06_output/review/reviews" / (report["render_id"] + ".json"))
+            if report.get("schema_version") == "1.3" and receipt != dict(
+                    sha256=digest(report), render_id=report["render_id"], sealed=True,
+                    build_id=report["build_id"], packet_id=report["review"]["packet_id"],
+                    pptx_sha256=report["pptx_sha256"]):
+                errors.append("Candidate package has no matching final seal")
             if receipt.get("sha256") != digest(report):
                 errors.append("Report differs from the coordinator's signed record")
     except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as exc:

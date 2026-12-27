@@ -1,143 +1,92 @@
 ---
 name: ppt-workflow
 description: >-
-  Build native editable PowerPoint (.pptx) decks on Windows from a topic, local
-  source files (.pdf/.docx/.md/.txt/.html), web URLs, or a reference .pptx
-  template via a 5-stage deterministic CLI workflow with two human approval
-  gates and real-host visual QA. Use when the user asks to create, design,
-  revise, or render a slide deck in this repository. Do NOT trigger for
-  plain-text summarization, reading/extracting text from an existing .pptx,
-  writing Word/Markdown reports, or developing/testing this repository's Python
-  scripts.
+  Create, revise or render editable PowerPoint decks on Windows from a topic,
+  local documents, URLs or a reference PPTX. Use this five-stage workflow
+  for deck production in this repository. Skip text extraction, summaries,
+  standalone reports and development or testing of the workflow itself.
 ---
 
-# AI Native PPTX Workflow
+# Native editable PowerPoint
 
-Execute all 5 stages strictly in order using `.\.venv\Scripts\python.exe` from the repository root.
-Read `references/orca-parallel-guide.md` for single-Harness role assignments, isolated review and sequential fallback without Subagents.
-The Coordinator alone communicates with the user, writes outline/spec JSON, runs `--update-spec`, builds, renders and records QA.
+Run in order from the repository root. In PowerShell set `$py = ".\.venv\Scripts\python.exe"` and `$d = "decks\<slug>"` with the target slug. Run each command separately and stop on any error. Use `--help` after the script and any subcommand. Write JSON and SVG as UTF-8.
+- **Single-Deck Isolation** — work inside `$d`. Never inspect or copy anything from `decks/<other>/`. Treat designated template sources as read-only.
+- **Gate-Pause Discipline** — at either gate end your turn immediately after presenting. No polling, timers or background work across the pause. Only a later explicit user decision can advance that snapshot.
+- **Coordinator** alone handles user contact, shared files, `--update-spec`, builds, renders and review records. Roles, serial fallback and isolated review follow `references/orca-parallel-guide.md`.
+- **Resume** with `scripts/recover_delivery.py $d --json`. Follow `next_step` and `blockers`. For historical tools use `scripts/history.py 1.2` with the actual version and `references/history-v6.md`. Select 1.3 explicitly per `references/candidate-v6.md`. Preserve the original version and evidence.
 
-- **Single-Deck Isolation**: Work strictly inside `decks/<project-slug>/`. NEVER read, inspect, or copy files, images, or SVGs from sibling `decks/<other>/` directories.
-- **Gate-Pause Discipline**: At GATE 1 and GATE 2, end your turn immediately and wait for human reply; NEVER create background polling loops or self-waking goals/timers across approval gates, and never claim completion from script exit codes alone without visually inspecting rendered slide PNGs.
+## Stage 1 — Research and optional template selection
 
-Deck directory layout under `decks/<project-slug>/`:
-- `00_raw/` (user drop-in for local sources; gitignored except `.gitkeep`) | `01_sources/` (`manifest.json`, `S01_*.md`, ...)
-- `02_outline.json` (Gate 1) | `03_spec.json` (Gate 2) | `04_slides/` (`slide_01.svg`, ..., optional `assets/`)
-- `05_qa/` (`pages/slide_NN.png`, `contact_sheet.png`, `qa_report.json`) | `06_output/` (`deck.pptx`, `deck_svg_backup.pptx`)
+The Researcher follows `references/source-research-contract.md`. For local files pass the whole `00_raw/` directory so quoted filenames survive. For URLs or research notes see `ingest.py --help`.
 
----
+```powershell
+& $py scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
+```
 
-## Stage 1 — Source Ingestion & Optional Research
+Verify `01_sources/manifest.json`. Supplement a single document unless restricted to that source. Record 5–10 indispensable anchors, locators, units, conditions and terminology in `01_sources/KEY_FACTS_ANCHOR.md`.
+With no template, continue to the outline. For a designated template use `references/template-preselection.md` before drafting. Identify the original pages, intended roles, limits and any unmet requirements.
 
-1. The Researcher reads `references/source-research-contract.md`. For local sources, always pass the `00_raw/` directory so PowerShell 5.1 cannot split filenames containing curly quotes. Use `--url` for web sources.
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
-   .\.venv\Scripts\python.exe scripts\ingest.py --url <url> --deck decks\<slug>
-   ```
-2. If researching from a topic alone (or facts are insufficient), gather grounded notes with the active Harness's web capability, and register each note. For concrete/factual topics, even when `00_raw/` already contains a single document, default to supplementing `>= 1` external verification source (`S02`) unless the user explicitly scopes the deck to that file alone:
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\ingest.py --research-note <note.md> --source-url <url> --deck decks\<slug>
-   ```
-3. Write `01_sources/KEY_FACTS_ANCHOR.md` for every deck using the research contract. Include 5–10 indispensable quantitative or literature anchors with source locators and a metaphor/terminology table identifying the actual subject and images to avoid.
+## Stage 2 — Outline and first decision
 
----
+Write `02_outline.json` against the matching outline schema. Map anchors to slides and real `source_refs`. Keep titles, claims, required visible conditions, units and omissions explicit. For prediction slides keep the answer for the reveal. Avoid four consecutive high-density pages. Plan `visual_strategy` and obtain explicit agreement to vector-only work.
 
-## Stage 2 — Outline & GATE 1 (Mandatory Human Pause)
+```powershell
+& $py scripts\validate.py outline "$d\02_outline.json" --sources-dir "$d\01_sources"
+& $py scripts\approvals.py show-1 $d
+```
 
-1. Read `contracts/outline.schema.json` and author `decks/<slug>/02_outline.json` grounded in `01_sources/SNN_*.md`:
-   - Map every anchor to a slide with the matching `source_refs`. Preserve units, periods and qualifying language.
-   - Every slide has an action title (conclusion, not a generic noun label); non-structural slides cite real `source_refs`; avoid `>= 4` consecutive `high` density slides.
-   - Lock `visual_strategy` (`web_photo_count`, `ai_generate_count`, `vector_diagram_count`, `principles`): for concrete/factual topics, default to planning 2–3 real/AI media slides; pure-vector-only decks require explicit user opt-in at GATE 1.
-2. Validate at the boundary:
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
-   ```
-3. Run `scripts/approvals.py show-1 decks/<slug>` after reconciling `required_claims` and `source_decisions` against the anchor sheet per `references/source-research-contract.md`. Retain the snapshot ID.
-4. **GATE 1 — MANDATORY PAUSE**. Present the returned outline page by page, including action titles, claims, sources, units, limitations, density, visual strategy and every omission with its reason. End your turn immediately and **WAIT for explicit user approval**.
-5. On the next turn, record the exact affirmative reply with `scripts/approvals.py approve-1 decks/<slug> --snapshot <id> --reply "<reply>"`. The command sets `approved_by_user` after rechecking the presentation. For edits, rejection or changed evidence, revise and present again.
+**GATE 1 — MANDATORY PAUSE** — Present the archived outline page by page, all claim and source differences, template duties, density, omissions and reasons. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
+On the next turn use `scripts/approvals.py approve-1 $d --snapshot <id> --event <event>` for 1.3 per `references/trusted-events.md`. For 1.1/1.2 use `--reply` with the exact reply instead. Require the receipt and derived `approved_by_user`. Revisions or changed content require a fresh presentation. Never author an approval or use test overrides.
 
----
+## Stage 3 — Spec, pilots and second decision
 
-## Stage 3 — Template, Spec, Dual-Track Media & GATE 2 (Mandatory Human Pause)
+The Art Director selects 2–3 representative `pilot_slides`, semantic colors and installed fonts. The Coordinator locks `03_spec.json` with canvas, theme, approved text, sources, roles, media, layout decisions and speaker notes. For motion set `default_transition`, `default_animation`, `animation_stagger` and per-slide `group_animations`.
 
-1. The Art Director proposes semantic colors, Windows fonts and 2–3 representative pilots. If using a reference `.pptx` template (convention drop-in: `templates/_inbox/`) not yet in `templates/`, onboard it first (produces deduplicated `elements/el_<hash12>.svg`, `elements_index.json`, and externalized `assets/img_<hash12>.<ext>`; external `< 12px` template text is logged in `brand.json` `small_font_warnings` without blocking import, while new slides still strictly fail `FM-01`). Search deduplicated assets, extract offline-portable `<g>` fragments with `--copy-assets-to` (which stamps `data-template-ref`) or `--embed-images`, and refresh stale `brand.json` font warnings when needed:
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\template_onboard.py <reference.pptx> --name <template-name>
-   .\.venv\Scripts\python.exe scripts\template_onboard.py search [--template <template-name>] [--kind background|decor] [--color <#RRGGBB>] [--image-hash <hash>] [--limit <N>] [--json]
-   .\.venv\Scripts\python.exe scripts\template_onboard.py extract-element templates\<template-name>\elements\el_<hash12>.svg --prefix <prefix> [--copy-assets-to decks\<slug>\04_slides\assets [--asset-href-prefix assets] | --embed-images] [--output <path>] [--json]
-   .\.venv\Scripts\python.exe scripts\template_onboard.py refresh-brand <template-name> [--json]
-   ```
-   Paper-only `element_refs` declarations are forbidden: actually embed extracted `<g>` fragments (`data-template-ref`) or hash-matched template assets into slide SVGs, and visually inspect reused assets for leftover unrelated template labels. When validating template SVGs that reference `../assets/` directly, pass `--asset-root templates\<template-name>` to `validate.py svg`.
-2. Read `contracts/spec.schema.json` and `references/svg-authoring-guide.md`, then have the Coordinator author `decks/<slug>/03_spec.json` (locking `canvas`, `theme`, `pilot_slides`, optional `motion` with `default_transition`, `default_animation`, `animation_stagger`, and per-slide `transition`/`animation`/`group_animations`, plus planned anchor facts in `blocks[].content`, `template_layout_ref`, `element_refs`, `image_slot`, and `speaker_notes`). Validate against Gate 1 + schema + templates (`--allow-unapproved` is test-only):
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\validate.py spec decks\<slug>\03_spec.json --outline decks\<slug>\02_outline.json --check-templates
-   ```
-3. **Dual-Track Media Acquisition**. The Art Director stages assets without `--update-spec`. Serialize imports to protect the media manifest. The Coordinator applies paths, credits and modes, then revalidates the spec.
-   - **Track B (`web_photo`) and local files**. Check watermarks. `--local` defaults to `local_asset` when writing the spec, including host-generated images.
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\fetch_media.py decks\<slug> (--slide N --url <url> | --slide N --local <path> | --from-spec) [--credit "..."] [--mode local_asset|web_photo|ai_generate] [--update-spec] [--json]
-     ```
-   - **Track A (`ai_generate`)**. The Coordinator runs `generate_assets.py` for unresolved AI slots (falls back to `vector_only` without an API key).
-     ```powershell
-     .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --json
-     ```
-4. The Art Director authors ONLY `pilot_slides` SVGs under `04_slides/` (when `motion` is enabled, group static chrome under top-level `<g id="bg|header|footer">` and 2–4 animated content groups `<g id="content-1|card-1">`). The Coordinator validates, builds the pilot (pass `--no-motion` for static layout debugging), and renders PNGs:
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
-   .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot [--no-motion] --json
-   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
-   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
-   .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --for-review --json
-   if ($LASTEXITCODE -ne 0) { throw "Pilot evidence is stale" }
-   ```
-5. **Pre-Gate Critic Pass**. Dispatch a fresh, read-only Independent Critic with only the anchor sheet, spec, `references/failure-modes-checklist.md` and rendered PNGs. Apply all five red lines. Check remaining anchors against the full spec. Complete one internal review and correction round. Revalidate, rebuild, render and obtain fresh review after fixes. Clear red lines before presentation.
-6. Bind the current packet and submit the Coordinator review per `references/orca-parallel-guide.md` and `references/issue-history.md`. Run `scripts/approvals.py show-2 decks/<slug>` only after correcting all blockers. Save the returned snapshot ID.
-7. **GATE 2 — MANDATORY PAUSE**. Display only the archived pilot contact sheet and pages returned by the command, labelled with original slide numbers. End your turn immediately and **WAIT for explicit user approval**.
-8. On a later turn, run `scripts/approvals.py approve-2 decks/<slug> --snapshot <id> --reply "<verbatim reply>"`. The CLI rechecks both gates and sets `pilot_approved_by_user`. Changed pilot inputs require a fresh build, render, independent review and presentation.
+```powershell
+& $py scripts\validate.py spec "$d\03_spec.json" --outline "$d\02_outline.json" --check-templates
+```
 
----
+- For approved template imports from `templates/_inbox/`, follow `references/workflow-commands.md`. Use `template_onboard.py search` with `--image-hash`, then `template_onboard.py extract-element` with `--copy-assets-to` and `--asset-href-prefix` or `--embed-images`. Check `elements_index.json`, `el_<hash12>.svg`, `img_<hash12>`, actual `data-template-ref` placement and old labels. Scope `--asset-root` to the template for original checks. Only maintainers run `template_onboard.py refresh-brand` for font diagnostics using `brand.json`. Check imported `small_font_warnings` separately.
+- Serialize `fetch_media.py` for `local_asset` and `web_photo` per `references/fetch-slots.md`. Follow `references/generate-slots.md` for `generate_assets.py` and `ai_generate`. Check credits, watermarks and fallback. Revalidate after updates.
+- Measure the approved text and fonts. Use `scripts/layout_decision.py $d --slide 2 --handoff --json` for the chosen original page per `references/layout-decision.md`. Resolve overflow first.
+- Author only the pilots using `references/svg-authoring-guide.md`. Validate the SVGs with the spec before each build. Use `--no-motion` only for debugging.
 
-## Stage 4 — Full Deck SVG Authoring & Single-Writer Assembly
+```powershell
+& $py scripts\validate.py svg "$d\04_slides" --spec "$d\03_spec.json"
+& $py scripts\build_pptx.py $d --pilot --json
+& $py scripts\render_qa.py "$d\06_output\pilot.pptx" --out-dir "$d\05_qa" --renderer auto --json
+& $py scripts\validate.py qa $d --for-review --json
+```
 
-1. Assign Slide Authors disjoint ranges of remaining `decks/<slug>/04_slides/slide_NN.svg` files strictly following `03_spec.json` and `references/svg-authoring-guide.md` (follow projection density bounds and differentiated motion rhythm via `animation_stagger`, `group_animations`, and per-slide `transition`/`animation`; keep top-level `<g id="bg|header|footer">` + 2–4 content groups `<g id="content-1|card-1">` when `motion` is active; read `references/orca-parallel-guide.md` for parallel chapter authoring). Each author validates every assigned SVG with `validate.py svg` and `--spec` before returning it.
-2. Validate every slide SVG against `03_spec.json` (`viewBox`, safe local `<image>` paths & magic bytes, bounds/font `>= 12px` FM-01, contrast FM-04, no FM-08 rasterization), then assemble the full native editable `.pptx` (enforces Gate 2 `pilot_approved_by_user == true`; pass `--no-motion` for static layout debugging):
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
-   .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> [--no-motion] --json
-   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
-   ```
+**Pre-Gate Critic Pass** — Bind a fresh read-only Independent Critic via `scripts/review_packet.py $d --author <author> --critic <critic> --coordinator <coordinator> --isolation fresh_read_only --json` per `references/workflow-commands.md`. Follow the five red lines and eight checks in `references/failure-modes-checklist.md`. Inspect real PNGs, check original page numbers and anchor coverage. Without an independent viewer keep review pending.
+The Coordinator separately checks `05_qa/qa_report.json`, `static_warnings`, `contact_sheet.png` and the required `pages/` PNGs. Record findings with `--record-review` using the current render ID and review file per `references/issue-history.md`. The frozen checklist's legacy writing examples do not apply to registered renders.
+Inspect every pilot and map all remaining anchors to the spec. Complete internal review, fix blockers and repeat validation, build, rendering and independent inspection after changes. Only then run `scripts/approvals.py show-2 $d`.
 
----
+**GATE 2 — MANDATORY PAUSE** — Present the returned archived contact sheet and every pilot PNG with original slide numbers and any required comparisons. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
+On the next turn use `scripts/approvals.py approve-2 $d --snapshot <id> --event <event>` with the same version rules as Gate 1. Require the matching decision and derived `pilot_approved_by_user`. Changes to pilot inputs or shared styling require fresh pilots and another decision.
 
-## Stage 5 — Real-Host Visual QA & Targeted Revision Loop
+## Stage 4 — Author and assemble
 
-1. Render every slide of `06_output/deck.pptx` to 16:9 PNGs and generate `05_qa/contact_sheet.png` + `05_qa/qa_report.json` (auto-populates `static_warnings`):
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
-   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
-   ```
-2. **Pre-Gate Critic Pass**. Dispatch a fresh, read-only Independent Critic with the same four inputs and the full-deck PNGs. Check all five red lines again and verify every anchor on screen.
-3. The Coordinator follows `references/failure-modes-checklist.md` independently. Inspect `static_warnings` and `05_qa/contact_sheet.png`, then open all flagged, dense, sparse, media, template and anchor pages in `05_qa/pages/`. Inspect every PNG for decks of at most 12 slides.
-4. The Coordinator records FM issues and summarizes semantic findings. Set `--status needs_fix` while any red line remains.
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --render-id <id> --review-file decks\<slug>\review.json [--status passed|needs_fix|pending_visual_review] --json
-   ```
-5. Fix affected slides in order (**content density → layout structure → decorative polish**). Revalidate, rebuild with `--auto-repair`, render, repeat both inspections and record the new review. After **2 automated revision rounds**, report unresolved defects and withhold delivery.
-6. Run the final QA gate before delivering `decks/<slug>/06_output/deck.pptx` (enforces `status == "passed"` and `p0_count == 0` by default; pass `--allow-pending` only for intermediate structural checks):
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json
-   ```
-7. Optional post-delivery cleanup (default dry-run lists whitelisted caches/temp files; `--apply` deletes them and never touches `00_raw/`, `01_sources/`, `02_outline.json`, `03_spec.json`, `04_slides/`, or `06_output/deck.pptx`):
-   ```powershell
-   .\.venv\Scripts\python.exe scripts\clean.py --deck <slug> [--include-backups] [--apply] [--json]
-   ```
+Slide Authors work serially or on disjoint remaining pages. Use the approved spec and ready handoffs. Validate each page. The Coordinator reruns the Stage 3 SVG check on the full set and assembles `06_output/deck.pptx`.
 
----
+```powershell
+& $py scripts\build_pptx.py $d --json
+```
 
-## On-Demand References (Progressive Disclosure)
+## Stage 5 — Render, review and sign off
 
-- Stage 1 research drop-in format: `references/source-research-contract.md`
-- Stages 3–4 SVG & DrawingML authoring rules: `references/svg-authoring-guide.md`
-- Stages 1–5 role assignments, isolated review and optional worktree handoff — `references/orca-parallel-guide.md`
-- Gate 2 and Stage 5 review, five red lines, eight failure modes and fix order — `references/failure-modes-checklist.md`
+```powershell
+& $py scripts\render_qa.py $d --renderer auto --json
+```
+
+**Pre-Gate Critic Pass** — Repeat the Stage 3 procedure with a fresh read-only Independent Critic on this full render. Inspect every PNG for up to 12 pages, otherwise every flagged, dense, sparse, media, template and anchor page. Verify all anchors on screen. Keep unresolved red lines at `needs_fix`. Repair content, then structure, then decoration. After at most two automatic repair rounds with fresh reviews, withhold delivery for any remaining blockers.
+Only the Coordinator requests `passed` with `--record-review` on a reviewed final. Run the following checks with `p0_count` zero. `--allow-pending` is for intermediate diagnostics only.
+
+```powershell
+& $py scripts\validate.py qa $d --json
+& $py scripts\recover_delivery.py $d --json
+```
+
+Deliver only the verified current package when recovery reports `deliver`. After delivery preview `scripts/clean.py --deck "<slug>"` before any `--apply`.
+
+1.3 试点看 [签名事件](references/trusted-events.md)、[作者分派与可选设计卡](references/author-ready.md) 和 [独审派发](references/critic-dispatch.md)。

@@ -1,0 +1,215 @@
+"""Candidate 1.3 Gate 1 changes and the single approved list of template duties."""
+from difflib import SequenceMatcher
+import hashlib
+from itertools import zip_longest
+from pathlib import Path
+import sys
+
+if not __package__:  # validate.py invoked directly
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def duties(outline):
+    return outline.get("visual_strategy", {}).get("template_duties", [])
+
+
+def diff(old_outline, new_outline):
+    """Compare the two displayed outlines, preserving removed text and duty identities."""
+    result = {key: [] for key in ("added", "rewritten", "deleted", "moved_to_notes", "duties")}
+
+    def record(field, before, after, **where):
+        if before == after:
+            return
+        group = "added" if before is None else "deleted" if after is None else "rewritten"
+        result[group].append(dict(field=field, before=before, after=after, **where))
+
+    old_outline = old_outline or {}
+    pages = [{p["slide_number"]: p for p in data.get("slides", [])} for data in (old_outline, new_outline)]
+    for number in sorted(set(pages[0]) | set(pages[1])):
+        previous, current = (p.get(number, {}) for p in pages)
+        for key in ("action_title", "section", "page_type", "speaker_notes_hint", "source_refs", "required_claims"):
+            record(key, previous.get(key), current.get(key), slide_number=number)
+        for key in ("key_points", "must_show", "prediction_answers"):
+            left, right = previous.get(key, []), current.get(key, [])
+            for tag, start, end, new_start, new_end in SequenceMatcher(None, left, right).get_opcodes():
+                if tag == "equal":
+                    continue
+                deleted = []
+                for text in left[start:end]:
+                    notes = current.get("speaker_notes_hint", "")
+                    if text not in right and text in notes and text not in previous.get("speaker_notes_hint", ""):
+                        result["moved_to_notes"].append(dict(slide_number=number, field=key,
+                                                             before=text, after=notes))
+                    else:
+                        deleted.append(text)
+                for before, after in zip_longest(deleted, right[new_start:new_end]):
+                    record(key, before, after, slide_number=number)
+    old, new = ({d["duty_id"]: d for d in duties(data)} for data in (old_outline, new_outline))
+    for key in sorted(set(old) | set(new)):
+        if old.get(key) != new.get(key):
+            result["duties"].append(dict(duty_id=key, before=old.get(key), after=new.get(key)))
+    for key in ("template_mode", "discarded_templates", "require_native_master"):
+        before, after = (data.get("visual_strategy", {}).get(key) for data in (old_outline, new_outline))
+        if before != after:
+            result["duties"].append(dict(field=key, before=before, after=after))
+    for key in ("topic", "audience", "scenario", "language", "target_slide_count", "narrative_arc",
+                "source_decisions"):
+        record(key, old_outline.get(key), new_outline.get(key))
+    return result
+
+
+def library_root(deck):
+    """An isolated project may supply an entire library; never mix two roots by ID."""
+    local = deck / "01_sources/templates"
+    if local.exists() or local.is_symlink():
+        if local.resolve() != local.absolute() or not local.is_dir():
+            raise ValueError("Redirected or invalid project template library")
+        return local
+    return Path(__file__).resolve().parents[1] / "templates"
+
+
+def verify_source(deck, duty):
+    """Return a checked original page path, including a fresh digest of its local images."""
+    from scripts.approvals import read
+    from scripts.template_preselect import _page, _template, verify_calibration
+
+    root = library_root(deck)
+    source = duty["source"]
+    directory = _template(root, source["template_id"])
+    if "calibration" in duty:
+        path = deck / duty["calibration"]
+        if not path.resolve().is_relative_to((deck / "01_sources").absolute()):
+            raise ValueError("Calibration outside this project's 01_sources")
+        data = read(path)
+        if not isinstance(data, dict) or data.get("source") != source:
+            raise ValueError("Calibration identifies a different template, revision or page")
+        verify_calibration(root, data)
+    else:
+        current, _ = _page(directory, source["layout_id"], source["template_layout_ref"])
+        if current != source:
+            raise ValueError("Original page or media changed; repeat preselection")
+    return directory / source["template_layout_ref"]
+
+
+def approval_basis(deck, outline):
+    """Recheck live sources on presentation, submission, replay and downstream readback."""
+    errors = list(check_outline(deck, outline))
+    if errors:
+        raise ValueError(" | ".join(errors))
+    basis = {}
+    for duty in duties(outline):
+        row = {"revision_sha256": duty["source"]["revision_sha256"]}
+        if "calibration" in duty:
+            row["calibration_sha256"] = hashlib.sha256((deck / duty["calibration"]).read_bytes()).hexdigest()
+        basis[duty["duty_id"]] = row
+    return basis
+
+
+def _visible(page):
+    return [page["action_title"], *page["key_points"]]
+
+
+def check_outline(deck, outline):
+    """Run after JSON Schema validation. Duties are keyed in the outline only."""
+    strategy = outline.get("visual_strategy", {})
+    mode = strategy.get("template_mode")
+    rows = duties(outline)
+    discarded = strategy.get("discarded_templates", [])
+    by_number = {page["slide_number"]: page for page in outline["slides"]}
+    for number, page in by_number.items():
+        for fact in page.get("must_show", []):
+            if not any(fact in text for text in _visible(page)):
+                yield f"slide {number}: must_show {fact!r} missing from approved title and key points"
+        for answer in page.get("prediction_answers", []):
+            if any(answer in text for text in _visible(page)):
+                yield f"slide {number}: prediction answer {answer!r} exposed before reveal"
+    if strategy.get("require_native_master"):
+        yield "Native master inheritance cannot be guaranteed by the SVG converter; stop before Gate 1"
+    if not mode:
+        if rows or discarded:
+            yield "Template promises and exclusions require an explicit template_mode"
+        return
+    if not rows and not discarded:
+        yield f"{mode}: missing template mapping"
+    if mode == "strict_template":
+        if not any(d["required"] and d["role"] == "structure" for d in rows):
+            yield "strict_template: missing required structural mapping"
+        if discarded:
+            yield "strict_template: cannot discard a specified template"
+    used = {d["source"]["template_id"] for d in rows}
+    excluded = set()
+    for item in discarded:
+        name = item["template_id"]
+        if name in used or name in excluded:
+            yield f"Template {name!r} is both used and discarded or discarded twice"
+        excluded.add(name)
+    seen, primary, page_roles = set(), {}, {}
+    for duty in rows:
+        key = duty["duty_id"]
+        if key in seen:
+            yield f"{key}: duplicate duty ID"
+        seen.add(key)
+        role, reuse, source = duty["role"], duty["reuse"], duty["source"]
+        if (role == "style") != (reuse == "reference"):
+            yield f"{key}: style reference cannot be claimed as structural or element reuse"
+        if mode == "visual_reference" and role != "style":
+            yield f"{key}: visual_reference only allows style duties"
+        if reuse == "adapted" and not duty.get("reason"):
+            yield f"{key}: state why the original must be adapted"
+        if mode == "strict_template" and role == "structure":
+            if not duty["required"] or reuse != "original" or not duty.get("calibration"):
+                yield f"{key}: strict_template requires the original structure and a verifiable calibration"
+        for number in duty["target_slides"]:
+            if number not in by_number:
+                yield f"{key}: no target slide {number}"
+            elif role == "structure":
+                page_type = by_number[number]["page_type"]
+                if primary.setdefault(page_type, source["template_id"]) != source["template_id"]:
+                    yield f"{key}: {page_type} has more than one primary template"
+                if page_roles.setdefault(number, key) != key:
+                    yield f"{key}: slide {number} already has primary duty {page_roles[number]}"
+        try:
+            verify_source(deck, duty)
+        except (OSError, SyntaxError, TypeError, ValueError, KeyError) as exc:
+            yield f"{key}: cannot verify original page. {exc}"
+
+
+def check_spec(deck, outline, spec):
+    from scripts.claim_evidence import _leaves, _compact
+
+    if outline is None:
+        if any(page.get("duty_refs") for page in spec["slides"]):
+            yield "Duty references require the approved outline"
+        return
+    yield from check_outline(deck, outline)
+    approved = {s["slide_number"]: s for s in outline["slides"]}
+    for page in spec["slides"]:
+        number = page["slide_number"]
+        if number not in approved:
+            continue
+        source_page = approved[number]
+        if page["action_title"] != source_page["action_title"]:
+            yield f"slide {number}: title differs from Gate 1"
+        allowed = {d["duty_id"]: d for d in duties(outline) if number in d["target_slides"]}
+        refs = set(page.get("duty_refs", []))
+        for key in sorted(refs - allowed.keys()):
+            yield f"slide {number}: unknown or misplaced duty {key}"
+        for key, duty in allowed.items():
+            if key not in refs:
+                if duty["required"]:
+                    yield f"slide {number}: missing required duty {key}"
+                continue
+            if duty["role"] == "structure":
+                ref = page.get("template_layout_ref")
+                if ref and ref != duty["source"]["template_layout_ref"]:
+                    yield f"slide {number}: wrong original page for duty {key}"
+                decision = page.get("layout_decision", {})
+                if (decision.get("mode") == "selected"
+                        and decision.get("layout_id") != duty["source"]["layout_id"]):
+                    yield f"slide {number}: layout selection differs from duty {key}"
+        content = [text for block in page["blocks"] for text in _leaves(block["content"])]
+        for field in ("must_show", "prediction_answers"):
+            texts = content + ([_compact(page["action_title"])] if field == "must_show" else [])
+            for phrase in source_page.get(field, []):
+                if not any(_compact(phrase) in text for text in texts):
+                    yield f"slide {number}: {field} {phrase!r} missing from planned block content"

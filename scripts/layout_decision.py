@@ -24,7 +24,7 @@ def _style_digest(spec):
     return digest({"canvas": spec["canvas"], "theme": spec["theme"]})
 
 
-def check_layout_plan(spec: dict) -> list[str]:
+def check_layout_plan(spec: dict, *, deck=None) -> list[str]:
     """A production plan needs exactly one decision per page, including manual matches."""
     errors = []
     for page in spec["slides"]:
@@ -38,6 +38,13 @@ def check_layout_plan(spec: dict) -> list[str]:
             or ("canvas" in spec and decision.get("style_sha256") != _style_digest(spec))
         ):
             errors.append(f"STALE_LAYOUT slide {page['slide_number']}: remeasure and select again")
+        elif (spec.get("schema_version") == "1.3" and decision["mode"] == "selected"
+              and deck is not None):
+            from scripts.template_measure import selected_measurement
+            try:
+                selected_measurement(deck, page)
+            except (OSError, KeyError, TypeError, ValueError, IndexError) as exc:
+                errors.append(f"STALE_LAYOUT slide {page['slide_number']}: {exc}")
     return errors
 
 
@@ -71,6 +78,13 @@ def _lines(path):
 
 def check_layout_svg(page: dict, svg_path: Path) -> list[str]:
     errors = check_layout_plan({"slides": [page]})
+    if not errors and page.get("duty_refs") and page["layout_decision"]["mode"] == "selected":
+        deck = svg_path.parent.parent
+        outline = read(deck / "02_outline.json")
+        number = page["slide_number"]
+        if outline.get("schema_version") == "1.3" and outline["slides"][number - 1]["page_type"] == "toc":
+            from scripts.template_skeleton import check_svg
+            errors.extend(check_svg(deck, number))
     blocks = page["blocks"]
     dual = page["layout_pattern"] == "dual_flow" or any(b["content"].get("flow") for b in blocks)
     if errors or not (dual or any(b["content"].get("keep_together") for b in blocks)):
@@ -179,6 +193,13 @@ def _run(args):
         raise ValueError(f"Unknown slide {args.slide}")
     page = spec["slides"][args.slide-1]
     approved = outline["slides"][args.slide-1]
+    candidate = spec["schema_version"] == contract_versions.CANDIDATE
+    if candidate:
+        from scripts import template_measure
+        duty = template_measure.structure(outline, page)
+        if duty and (duty.get("calibration") or duty["reuse"] != "adapted"):
+            if args.manual or (args.handoff and page.get("layout_decision", {}).get("mode") != "selected"):
+                raise ValueError("STALE_LAYOUT: measure the approved original before authoring")
     if args.handoff:
         from scripts.media_slots import slots_for
         from scripts.typeset import suggest_title
@@ -186,6 +207,18 @@ def _run(args):
             raise ValueError(" | ".join(errors))
         author = {k: page[k] for k in ("slide_number", "output_svg", "action_title", "blocks", "layout_pattern",
                                       "template_layout_ref", "layout_decision")}
+        if candidate and page["layout_decision"]["mode"] == "selected":
+            author["measurement"] = template_measure.selected_measurement(deck, page)
+            author["source"] = duty["source"]
+            if approved["page_type"] == "toc" and (deck / "04_slides" / page["output_svg"]).is_file():
+                from scripts.template_skeleton import check_svg
+                if issues := check_svg(deck, args.slide):
+                    raise ValueError(" | ".join(issues))
+                author["skeleton"] = {"svg": "04_slides/" + page["output_svg"],
+                                      "reserved": read(deck / duty["calibration"])["layout"]["reserved"]}
+        elif candidate and duty and duty["reuse"] == "adapted":
+            author["adaptation"] = {"source": duty["source"], "reason": duty["reason"],
+                                    "required_features": duty["required_features"], "compare_render": True}
         return {**author, "canvas": spec["canvas"], "theme": spec["theme"],
                 "image_slots": slots_for(page), "element_refs": page.get("element_refs", []),
                 "title_suggestion": suggest_title(page, spec["canvas"], spec["theme"]),
@@ -217,8 +250,12 @@ def _run(args):
             page.pop("layout_decision", None)
             atomic(path, {**spec, "pilot_approved_by_user": False})
             return record
+        if candidate:
+            template_measure.verify_report(deck, args.slide, report)
         _choose(page, report, args.select, args.reason)
         page["layout_decision"]["style_sha256"] = _style_digest(spec)
+        if candidate:
+            atomic(template_measure.archive_path(deck, digest(report)), report)
     else:
         page.setdefault("template_layout_ref", "")
         page["layout_decision"] = {"mode": "manual", "layout_id": args.manual, "reason": args.reason}

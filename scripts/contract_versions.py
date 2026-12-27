@@ -1,4 +1,5 @@
 """Version guard shared by project readers and writers. No implicit upgrades."""
+import os
 import hashlib
 import json
 from pathlib import Path
@@ -6,13 +7,22 @@ import re
 
 CURRENT = "1.1"
 DEVELOPMENT = "1.2"
+CANDIDATE = "1.3"
+MULTI = (DEVELOPMENT, CANDIDATE)
 CONTRACTS = Path(__file__).resolve().parents[1] / "contracts"
 FILES = {"02_outline.json": "outline", "03_spec.json": "spec",
          "05_qa/qa_report.json": "qa_report"}
 
 
 def schema_dir(version):
-    return CONTRACTS / "v1.2" if version == DEVELOPMENT else CONTRACTS
+    if version not in ("1.0", CURRENT, *MULTI):
+        raise ValueError(f"Unknown or missing schema_version {version!r}")
+    return CONTRACTS if version == CURRENT else CONTRACTS / f"v{version}"
+
+
+def require_writable(version):
+    if version == CANDIDATE and os.environ.get("PPT_DISABLE_13_WRITES", "0") != "0":
+        raise ValueError("1.3 writes disabled. Preserve evidence and use validate.py for readback.")
 
 
 def project_version(deck, *, spec=None, report=None):
@@ -21,9 +31,9 @@ def project_version(deck, *, spec=None, report=None):
     for path in paths:
         if path and path.is_file():
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-            if isinstance(data, dict) and data.get("schema_version") == DEVELOPMENT:
-                return DEVELOPMENT
-            return CURRENT
+            version = data.get("schema_version") if isinstance(data, dict) else None
+            schema_dir(version)
+            return version
     return CURRENT
 
 
@@ -69,7 +79,21 @@ def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=No
         except (OSError, ValueError) as exc:
             yield deck / ".slot-migration/current.json", str(exc)
             return
-    expected = expected or project_version(deck, spec=spec, report=report)
+    try:
+        expected = expected or project_version(deck, spec=spec, report=report)
+    except ValueError as exc:
+        # Collect all corrupt boundary files for recovery instead of losing the later paths.
+        paths = [spec, *((deck / name) for name in FILES if deck), report]
+        for path in dict.fromkeys(paths):
+            if path and path.is_file():
+                try:
+                    project_version(None, spec=path)
+                except ValueError as invalid:
+                    yield path, str(invalid)
+        return
+    if expected == "1.0":
+        yield deck or spec or report, "Legacy projects are read-only."
+        return
     paths = {deck / name: kind for name, kind in FILES.items()} if deck else {}
     if spec:
         paths[spec] = "spec"
@@ -84,6 +108,10 @@ def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=No
             yield path, f"Expected {expected}, found {version!r}. Legacy projects are read-only."
             continue
         schema = json.loads((schema_dir(version) / f"{kind}.schema.json").read_text(encoding="utf-8"))
+        if version == CANDIDATE:
+            from jsonschema import Draft202012Validator
+            for error in Draft202012Validator(schema).iter_errors(data):
+                yield path, f"{error.json_path}: {error.message}"
         extra = set(data) - schema["properties"].keys()
         if extra:
             yield path, f"Unknown top-level fields: {sorted(extra)}"
@@ -93,8 +121,12 @@ def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=No
             if path.is_file():
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 value = data.get("schema_version") if isinstance(data, dict) else None
-                if (expected == DEVELOPMENT and value != DEVELOPMENT) or (
-                        expected == CURRENT and value == DEVELOPMENT):
+                if expected == CANDIDATE and isinstance(data, dict):
+                    kind = name.split("_")[0]
+                    if set(data) != {"schema_version", kind} or not isinstance(data.get(kind), list):
+                        yield path, "Invalid candidate media manifest fields"
+                if (expected in MULTI and value != expected) or (
+                        expected == CURRENT and value not in (None, "1.0", CURRENT)):
                     yield path, f"Media manifest version {value!r} does not match project {expected}"
 
 
@@ -102,3 +134,39 @@ def require_current(deck, *, report=None, spec=None):
     errors = [f"{path}: {msg}" for path, msg in project_conflicts(deck, report=report, spec=spec)]
     if errors:
         raise ValueError(" | ".join(errors))
+    require_writable(project_version(deck, spec=spec, report=report))
+
+
+def initialize(deck, source):
+    from scripts.approvals import atomic, local, read
+    from scripts.project_lock import exclusive
+    from jsonschema import Draft202012Validator
+    require_writable(CANDIDATE)
+    data = read(source)
+    schema = json.loads((schema_dir(CANDIDATE) / "outline.schema.json").read_bytes())
+    if errors := list(Draft202012Validator(schema).iter_errors(data)):
+        raise ValueError(errors[0].message)
+    if data["approved_by_user"] is not False:
+        raise ValueError("New candidate must begin unsigned")
+    local(deck)
+    with exclusive(deck / ".candidate.lock"):
+        if any((deck / name).exists() for name in (*FILES, "04_slides", "06_output",
+                                                    ".migration", ".slot-migration")):
+            raise ValueError("Refusing to replace a project or migrate historical evidence")
+        require_writable(CANDIDATE)
+        atomic(deck / "02_outline.json", data)
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+    sys.path.insert(0, str(CONTRACTS.parent))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["init"])
+    parser.add_argument("deck", type=Path)
+    parser.add_argument("--outline", required=True, type=Path)
+    args = parser.parse_args()
+    try:
+        initialize(args.deck.absolute(), args.outline.absolute())
+    except (OSError, ValueError, KeyError) as exc:
+        parser.error(str(exc))

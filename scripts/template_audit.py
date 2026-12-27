@@ -186,10 +186,16 @@ def _layout(page, svg, catalog):
             "matches": not deviations, "deviations": deviations}
 
 
-def audit_templates(deck: Path, *, templates_root: Path = REPO_ROOT / "templates") -> dict:
+def audit_templates(deck: Path, *, templates_root: Path = REPO_ROOT / "templates",
+                    package=None, numbers=None) -> dict:
     """Read the declared project only. Report unresolved markers by spec position."""
     deck = deck.resolve()
     spec = read(deck / "03_spec.json")
+    if isinstance(spec, dict) and spec.get("schema_version") == "1.3":
+        from scripts.template_contribution import audit_contributions
+        return audit_contributions(deck, package=package, numbers=numbers)
+    if package is not None or numbers is not None:
+        raise ValueError("Package and page selection require the candidate 1.3 contract")
     theme = spec.get("theme") if isinstance(spec, dict) else None
     if not isinstance(theme, dict) or theme.get("source_type") != "user_template":
         raise ValueError("Expected a user_template theme")
@@ -249,18 +255,24 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("deck", type=Path)
     parser.add_argument("--templates-root", type=Path, default=REPO_ROOT / "templates")
+    parser.add_argument("--package", type=Path, help="1.3 project-local PPTX to check against the SVGs")
+    parser.add_argument("--pages", type=int, nargs="+", help="Original pages in presentation order")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
-        result = audit_templates(args.deck, templates_root=args.templates_root)
-    except (OSError, ValueError, etree.XMLSyntaxError) as exc:
+        if args.package and not args.package.resolve().is_relative_to(args.deck.resolve()):
+            raise ValueError("Package outside the target project")
+        result = audit_templates(args.deck, templates_root=args.templates_root,
+                                 package=args.package, numbers=args.pages)
+    except (OSError, KeyError, TypeError, ValueError, etree.XMLSyntaxError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         else:
             print(str(exc), file=sys.stderr)
         return 1
-    print(json.dumps({"ok": True, **result}, ensure_ascii=False, indent=None if args.json else 2))
-    return 0
+    ok = not result.get("errors")
+    print(json.dumps({"ok": ok, **result}, ensure_ascii=False, indent=None if args.json else 2))
+    return int(not ok)
 
 
 if __name__ == "__main__":

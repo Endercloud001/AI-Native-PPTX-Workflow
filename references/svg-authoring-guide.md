@@ -19,6 +19,21 @@ Load this reference during **Stage 3 (Pilot Slides)** and **Stage 4 (Full Deck A
 - Keep every new SVG font at or above 12 px. Author slide titles at 28–36 px bold and card headings at 20–24 px bold on a 1280 × 720 canvas. Reflow overflowing text before reducing type.
 - Explicit line breaks: SVG does not auto-wrap `<text>`. Keep each `<text>` line short enough to fit its container width with margin, or split lines cleanly into stacked `<text>` / `<tspan>` elements with explicit `y` spacing (`1.35x` to `1.5x` font size).
 
+### Text preflight
+
+Run `validate.py svg 04_slides --spec 03_spec.json --json` with paths relative to
+the project. Each error identifies the original slide and SVG object.
+
+- **TEXT_ANCHOR** accepts `start`, `middle` and `end` on the text frame or its ancestors.
+  Use `font-family="Calibri"` for the typeface. A native run cannot realign its frame.
+- **TEXT_SEGMENT** catches nested baseline jumps. Put each positioned line directly
+  under its text frame. Keep each approved sentence in one frame. With the spec,
+  the validator also detects a single text card, list item or quote value split
+  across sibling frames bearing the same `data-block-id`. Inline emphasis,
+  subscripts and direct line breaks belong in that same frame.
+- **FM-01** in the warnings list estimates point sizes for declared roles.
+  The native run audit still checks the actual exported point sizes.
+
 ### Native sizes and projection
 
 Set `data-block-id` to the block in `03_spec.json`. Put `data-text-role` on each

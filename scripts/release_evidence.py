@@ -88,6 +88,9 @@ def _check_page(page, approved, svg):
     if svg:
         root = ET.parse(svg).getroot()
         visible = set(_painted_text(root))
+        for phrase in approved.get("must_show", []):
+            if not any(_compact(phrase) in text for text in visible):
+                raise ValueError(f"Gate 1 slide {n}: missing visible condition {phrase!r}")
         for text in [approved["action_title"], *approved["key_points"]]:
             if _compact(text) not in visible:
                 raise ValueError(f"Gate 1 slide {n}: missing SVG text {text!r}")

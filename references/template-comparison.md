@@ -1,0 +1,41 @@
+# 1.3 样页代表性与两轮看图
+
+目录和导航可以由同一张样页同时代表。主控先运行选页命令，核对 `pilot_slides` 和 `covered`，再把确认的 2 至 3 页写进规格。若三页仍覆盖不全，命令返回非零并列出 `missing`。先找能兼任的页面，调整承诺须回门 1。终稿要逐个检查全部目标页，样页期间的代表性不抵扣正式覆盖。
+
+```powershell
+$python = '.\.venv\Scripts\python.exe'
+$deck = 'decks\<slug>'
+& $python scripts\review_packet.py $deck --select-pilot --json
+```
+
+## 第一轮只交成品
+
+按[独审派发](critic-dispatch.md)准备签名绑定、派发及收件。主控准备 `--binding` 时，系统从已核验修订和原页 SVG 读取本地素材，转成原生 PPTX，再调用真实宿主输出参考图。第一轮只传递包中允许的附件。规格与原图索引只给摘要，不向首轮独审开放项目目录。已知上下文可能透露品牌，不能声称匿名盲评。
+
+首轮独审必须逐页写清对象、位置、实际查看尺寸和观察。主控执行 `--observe` 固化这份消息。无模板项目一样要完成首轮，`reference_sha256` 为空时无须第二轮。
+
+## 第二轮逐特征对照
+
+```powershell
+& $python scripts\review_packet.py $deck --comparison-binding --json
+& $python scripts\review_packet.py $deck --compare <comparison-event-id> --json
+```
+
+第一条命令核对首轮原件，返回 `first_sha256`、`opened_at` 和 `pairs`。每一项包含职责、原页、目标页、必留特征、原图相对路径与两张图的摘要。把对应原图交给同一位隔离独审。受信服务以这份输出为 `binding` 签发 `comparison` 事件，沿用首轮的 `actor`、`context` 和看图能力凭据。下方示例展示 `text` 中的 JSON 内容。实际需逐一覆盖 `pairs` 及每项的 `required_features`。
+
+```json
+{
+  "comparisons": [{
+    "duty_id": "toc",
+    "slide_number": 2,
+    "features": [
+      {"feature":"四区顺序","result":"pass","location":"左上至右下","observation":"Ⅰ、Ⅱ 沿上排排列，Ⅲ、Ⅳ 沿下排排列"},
+      {"feature":"十字交点","result":"pass","location":"画布中心","observation":"横线与竖线在两行标题之间相交"}
+    ]
+  }]
+}
+```
+
+必需特征出现 `gap` 时仍记录对照，阻止展示为可批准。主控完成原图复核再按现有 `render_qa.py --record-review` 入口写评。有效批次由 `approvals.py show-2` 归档首轮消息、对照绑定与回执、双方原图、QA 中的主控逐页判断以及复验历史。输出中的 `comparisons[].path` 是左原版、右样页的并排图，`original` 和 `pilot` 指向原尺寸图片。原件或已归档对照图被替换时，审批读回拒绝继续。
+
+对照案例见 [test_v6_template_comparison.py](../tests/test_v6_template_comparison.py)。该组使用真实 SVG 转换和隔离的图像导出夹具，生产路径的原图由 `scripts.template_comparison.render_original` 在本机实际宿主上生成。

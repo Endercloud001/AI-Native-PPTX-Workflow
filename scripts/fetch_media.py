@@ -7,7 +7,7 @@ Track A (``image_slot.acquisition_mode == "ai_generate"``) is handled by
   ``acquisition_mode == "web_photo"`` + ``source_url``), or
 * local files (``--local`` defaults to ``local_asset``).
 
-1.2 projects identify each image by original slide and slot. They use the
+1.2 and 1.3 projects identify each image by original slide and slot. They use the
 final content digest for the filename and keep the original bytes' digest
 and optional local crop in the manifest. Only the coordinator can update
 the spec and existing SVG references.
@@ -563,13 +563,14 @@ def _slot_cache(deck, previous, n, slot, uri, credit, min_width):
 
 
 def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_spec, refresh,
-                 credit, timeout, min_width, update_spec, role, mode):
+                 credit, timeout, min_width, update_spec, role, mode, target_box, review_exception):
     from scripts import media_slots
+    from scripts.media_review import check_options, placement_reviews
 
     if update_spec and role != "coordinator":
-        raise FetchMediaError("Only --role coordinator can use --update-spec on a 1.2 project")
+        raise FetchMediaError("Only --role coordinator can use --update-spec on a multi-slot project")
     if mode and mode != ("local_asset" if local is not None else "web_photo"):
-        raise FetchMediaError("Mode does not match the 1.2 media source")
+        raise FetchMediaError("Mode does not match the multi-slot media source")
     if crop is not None and local is None:
         raise FetchMediaError("--crop requires --local")
     if refresh and (local is not None or slide is None):
@@ -583,6 +584,7 @@ def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_s
                                            local=local, from_spec=from_spec, credit=credit))
     if refresh and len(requests_by_slot) != 1:
         raise FetchMediaError("--refresh requires one web slot")
+    check_options(len(requests_by_slot), target_box, review_exception)
     report["changes"] = []
     previous = {(r["slide_number"], r["slot_id"]): r for r in media_slots.records(deck, "media")}
     items = []
@@ -593,6 +595,7 @@ def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_s
                                                  previous.get((n, slot["slot_id"]))))
         except (FetchMediaError, OSError, ValueError) as exc:
             raise FetchMediaError(f"slide {n} slot {slot['slot_id']}: {exc}") from exc
+    report["placement_reviews"] = placement_reviews(deck, spec, items, target_box, review_exception)
     if items:
         for item in items:
             old = previous.get((item["slide_number"], item["slot_id"]))
@@ -648,7 +651,9 @@ def fetch_media(
     mode: str | None = None,
     credit: str | None = None,
     timeout: float = DEFAULT_TIMEOUT,
-    min_width: int = DEFAULT_MIN_WIDTH,
+    min_width: int | None = None,
+    target_box: list[float] | None = None,
+    review_exception: tuple[str, str] | None = None,
     update_spec: bool = False,
     role: str | None = None,
 ) -> dict[str, Any]:
@@ -670,10 +675,13 @@ def fetch_media(
     timeout_value = _timeout_value(timeout)
     assets_dir = deck / SLIDES_DIRNAME / ASSETS_DIRNAME
     spec_path = deck / SPEC_FILENAME
-    from scripts.contract_versions import DEVELOPMENT, project_version
-    if project_version(deck) == DEVELOPMENT and not spec_path.is_file():
-        raise FetchMediaError("A 1.2 project needs 03_spec.json before acquiring media")
+    from scripts.contract_versions import CANDIDATE, MULTI, project_version
+    if project_version(deck) in MULTI and not spec_path.is_file():
+        raise FetchMediaError("A multi-slot project needs 03_spec.json before acquiring media")
     spec = _read_spec(spec_path) if (from_spec or update_spec or spec_path.is_file()) else None
+    if min_width is None:
+        # Released projects retain their existing 640px acquisition policy.
+        min_width = 1 if spec and spec.get("schema_version") == CANDIDATE else DEFAULT_MIN_WIDTH
 
     report: dict[str, Any] = {
         "ok": True,
@@ -690,17 +698,20 @@ def fetch_media(
     }
     items: list[dict[str, Any]] = []
 
-    if spec and spec.get("schema_version") == "1.2":
+    if spec and spec.get("schema_version") in MULTI:
         try:
             return _fetch_slots(deck, spec, report, slide=slide, slot_id=slot_id,
                                 url=url, local=local, crop=crop, from_spec=from_spec, refresh=refresh,
                                 credit=credit, timeout=timeout_value, min_width=min_width,
-                                update_spec=update_spec, role=role, mode=mode)
+                                update_spec=update_spec, role=role, mode=mode,
+                                target_box=target_box, review_exception=review_exception)
         except ValueError as exc:
             raise FetchMediaError(str(exc)) from exc
 
     if slot_id is not None or crop is not None or refresh:
-        raise FetchMediaError("--slot-id, --crop and --refresh require a 1.2 project")
+        raise FetchMediaError("--slot-id, --crop and --refresh require a 1.2 or 1.3 project")
+    if target_box is not None or review_exception is not None:
+        raise FetchMediaError("--target-box and --review-exception require a multi-slot contract")
 
     if from_spec:
         assert spec is not None
@@ -759,14 +770,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("deck_dir", help="Deck directory containing 03_spec.json / 04_slides")
     parser.add_argument("--slide", type=int, help="Target slide number (1-based)")
-    parser.add_argument("--slot-id", help="1.2 image slot on the original --slide")
-    parser.add_argument("--role", help="1.2 spec writes require an explicit coordinator role")
+    parser.add_argument("--slot-id", help="1.2/1.3 image slot on the original --slide")
+    parser.add_argument("--role", help="Multi-slot spec writes require an explicit coordinator role")
     source = parser.add_argument_group("source (choose one)")
     source.add_argument("--url", help="http(s) image URL (requires --slide)")
-    source.add_argument("--refresh", action="store_true", help="Re-fetch one 1.2 web image and compare bytes")
+    source.add_argument("--refresh", action="store_true", help="Re-fetch one web image and compare bytes")
     source.add_argument("--local", help="Local image path (requires --slide)")
     source.add_argument("--crop", type=int, nargs=4, metavar=("LEFT", "TOP", "RIGHT", "BOTTOM"),
-                        help="1.2 local image rectangle in pixels after EXIF orientation")
+                        help="1.2/1.3 local image rectangle in pixels after EXIF orientation")
     source.add_argument("--from-spec", action="store_true",
                         help="Fetch every image_slot with acquisition_mode=web_photo and source_url")
     parser.add_argument("--credit", help="Attribution / license credit string")
@@ -775,8 +786,12 @@ def build_parser() -> argparse.ArgumentParser:
                              "(default: local_asset for --local, web_photo for downloads)")
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
                         help="HTTP timeout in seconds (default 30)")
-    parser.add_argument("--min-width", type=int, default=DEFAULT_MIN_WIDTH,
-                        help="Minimum accepted image width in px (default 640)")
+    parser.add_argument("--min-width", type=int,
+                        help="Minimum accepted width in px (default 640 for 1.1/1.2, 1 for 1.3)")
+    parser.add_argument("--target-box", type=float, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"),
+                        help="Planned canvas pixel box for one slot before its SVG exists")
+    parser.add_argument("--review-exception", nargs=2, metavar=("PLACEMENT_ID", "REASON"),
+                        help="Explain one exact image placement for this advisory report")
     parser.add_argument("--update-spec", action="store_true",
                         help="Atomically write resolved_asset_path back into 03_spec.json")
     parser.add_argument("--json", action="store_true", help="Emit a JSON report")
@@ -794,6 +809,9 @@ def _format_human_report(report: dict[str, Any]) -> str:
         )
         if item["watermark_warning"]:
             lines.append(f"    WARNING: {item['watermark_warning']}")
+    if report.get("placement_reviews"):
+        from scripts.media_review import placement_message
+        lines.extend(f"  {placement_message(r)}" for r in report["placement_reviews"])
     for change in report.get("changes", []):
         lines.append(f"  slide {change['slide_number']} slot {change['slot_id']}: "
                      f"content changed at {change['source']}")
@@ -828,6 +846,7 @@ def main(argv: list[str] | None = None) -> int:
             crop=args.crop, refresh=args.refresh,
             from_spec=args.from_spec, mode=args.mode, credit=args.credit, timeout=args.timeout,
             min_width=args.min_width, update_spec=args.update_spec, role=args.role,
+            target_box=args.target_box, review_exception=args.review_exception,
         )
     except (FetchMediaError, OSError) as exc:
         message = str(exc)

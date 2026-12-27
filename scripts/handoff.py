@@ -335,16 +335,129 @@ def capture(deck, record, before=None):
     return dict(id=token, snapshot=snapshot, changes=changes, can_sign_off=False)
 
 
+def _materials(deck, record):
+    from scripts.approvals import gate1_record, gate2_record
+    from scripts.issue_history import _ledger
+    from scripts.validate import validate_spec
+    from scripts.media_slots import slots_for, check_resolved_inputs
+    from scripts.critic_packets import status
+
+    require_current(deck)
+    spec = read(deck / "03_spec.json")
+    if spec["schema_version"] != "1.3":
+        raise ValueError("Candidate assignments require 1.3")
+    if errors := validate_spec(deck / "03_spec.json"):
+        raise ValueError(" | ".join(i.message for i in errors))
+    outline = read(deck / "02_outline.json")
+    first = gate1_record(deck, outline)
+    check_resolved_inputs(deck, spec)
+    anchor = local(deck / "01_sources/KEY_FACTS_ANCHOR.md")
+    if not anchor.read_text(encoding="utf8").strip():
+        raise ValueError("Empty anchor")
+    pilots = set(spec["pilot_slides"])
+    owners, occupied, files, intervals = {}, {}, {}, []
+    _text(record, "task_id")
+    _text(record, "coordinator")
+    second = None
+    for person in record["roles"]:
+        actor, role = _text(person, "id"), _text(person, "role")
+        start, stop = person["interval"]
+        if any(type(n) is not int for n in (start, stop)) or start < 0 or stop <= start:
+            raise ValueError("Invalid work interval")
+        slots = occupied.setdefault(actor.casefold(), [])
+        if any(start < b and stop > a for a, b in slots):
+            raise ValueError("One person cannot run simultaneous assignments")
+        slots.append((start, stop))
+        intervals.append((start, stop))
+        expected = set()
+        for n in person["pages"]:
+            if type(n) is not int or not 1 <= n <= len(spec["slides"]) or str(n) in owners:
+                raise ValueError("Overlapping or unknown original page")
+            if role != ("art_director" if n in pilots else "author"):
+                raise ValueError("Wrong stage or page ownership")
+            if n not in pilots:
+                second = gate2_record(deck)
+            page = spec["slides"][n-1]
+            from scripts.template_measure import require_ready
+            require_ready(outline, page)
+            owners[str(n)] = actor
+            name = _relative("04_slides/" + page["output_svg"])
+            if name not in (f"04_slides/slide_{n:02d}.svg", f"04_slides/slide_{n:03d}.svg"):
+                raise ValueError("Original page and author output differ")
+            expected.add(name)
+            for slot in slots_for(page):
+                if slot.get("acquisition_mode") != "vector_only":
+                    if not (asset := slot.get("resolved_asset_path")):
+                        raise ValueError(f"Pending media on page {n}")
+                    files[asset] = file_digest(deck / _relative(asset))
+        if not expected or sorted(expected) != sorted(person["writes"]):
+            raise ValueError("Only assigned SVGs can be written. Coordinator owns shared state.")
+    if not intervals:
+        raise ValueError("No assignments")
+    end = elapsed = total = 0
+    for start, stop in sorted(intervals):
+        elapsed += max(0, stop - max(end, start))
+        total += stop - start
+        end = max(end, stop)
+    from scripts.design_cards import advice
+    pages = [page for page in outline["slides"] if str(page["slide_number"]) in owners]
+    cards = advice(pages, record.get("complexity", {})) if record.get("design_cards") is True else []
+    return dict(cards=cards, owners=owners, elapsed=elapsed, overlap=total-elapsed, media=files,
+                anchor=file_digest(anchor), spec=digest(spec), gate1=digest(first), gate2=digest(second),
+                pending=_ledger(deck)[1]["unresolved"], dispatches=status(deck), review="pending",
+                can_sign_off=False, revision=_git("rev-parse", "HEAD").decode().strip())
+
+
+def assign(deck, record, before=None):
+    from scripts.project_lock import exclusive
+    root = local(deck / ".handoff/assignments")
+    require_current(deck)
+    with exclusive(root / "lock"):
+        head = root / "current.json"
+        if (read(head)["id"] if head.exists() else None) != before:
+            raise ValueError("Use the latest assignment ID")
+        attempt = 1
+        if before:
+            old = read(root / f"{before}.json")
+            if digest(old) != before:
+                raise ValueError("Changed previous assignment")
+            attempt += old["attempt"]
+        data = dict(record=record, previous=before, attempt=attempt, **_materials(deck, record))
+        token = digest(data)
+        atomic(root / f"{token}.json", data)
+        atomic(head, {"id": token})
+        return dict(data, id=token)
+
+
+def resume(deck, token):
+    root = local(deck / ".handoff/assignments")
+    if not re.fullmatch("[a-f0-9]{64}", token) or read(root / "current.json") != {"id": token}:
+        raise ValueError("Stale assignment")
+    data = read(root / f"{token}.json")
+    if digest(data) != token or data != {**data, **_materials(deck, data["record"])}:
+        raise ValueError("Assignment inputs changed. Reassign before authoring.")
+    return dict(data, id=token)
+
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("deck", type=Path)
-    parser.add_argument("--record", required=True, help="Project-relative JSON assignment record")
+    options = parser.add_mutually_exclusive_group(required=True)
+    options.add_argument("--assign", help="1.3 project-relative page assignments")
+    options.add_argument("--resume", help="Recheck the latest 1.3 assignment by digest")
+    options.add_argument("--record", help="Project-relative JSON assignment record")
     parser.add_argument("--before", help="ID of the record before interruption")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     try:
         deck = local(args.deck.absolute())
-        result = capture(deck, read(deck / _relative(args.record)), args.before)
+        if args.resume:
+            result = resume(deck, args.resume)
+        elif args.assign:
+            result = assign(deck, read(deck / _relative(args.assign)), args.before)
+        else:
+            result = capture(deck, read(deck / _relative(args.record)), args.before)
     except (ValueError, KeyError, TypeError, OSError, AttributeError, IndexError) as exc:
         result = dict(errors=[str(exc)], can_sign_off=False)
     print(json.dumps(result, ensure_ascii=False, indent=None if args.json else 2))

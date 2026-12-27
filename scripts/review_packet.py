@@ -41,20 +41,34 @@ def _required(deck, report, build):
 def _attachments(deck, report):
     if not report.get("anchor_sha256"):
         raise ValueError("Missing KEY_FACTS_ANCHOR.md")
+    # The candidate signs the spec identity without exposing its original-page paths.
+    spec = [None if report.get("schema_version") == "1.3" else "03_spec.json", report["spec_sha256"]]
     return {"anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
-            "spec": ["03_spec.json", report["spec_sha256"]],
+            "spec": spec,
             "checklist": [report["checklist_ref"], report["checklist_sha256"]],
             "images": [["05_qa/" + report["contact_sheet_path"], report["contact_sheet_sha256"]]]
             + [["05_qa/" + p["png_path"], p["png_sha256"]] for p in report["pages"]]}
 
 
-def bind_review(deck, report, critic, authors, coordinator, isolation):
-    build = check_render(deck, report)
+def bind_review(deck, report, critic, authors, coordinator, isolation, *, event_id=None,
+                supersedes=None, reason=None, binding_only=False):
+    from scripts.contract_versions import CANDIDATE, project_version, require_current
+    require_current(deck)
+    if not authors or not critic or not coordinator or not isolation:
+        raise ValueError("Missing author, critic, coordinator or isolation")
     people = [critic, coordinator, *authors]
     if not authors or any(not p.strip() for p in people):
         raise ValueError("Missing reviewer or author identity")
     if critic.strip().casefold() in {p.strip().casefold() for p in people[1:]}:
         raise ValueError("Critic must be independent of authors and coordinator")
+    if project_version(deck) == CANDIDATE:
+        from scripts.critic_packets import dispatch
+        identities = dict(critic=critic, authors=sorted(set(authors)), coordinator=coordinator,
+                          isolation=isolation)
+        return dispatch(deck, report, identities, event_id, supersedes, reason, binding_only)
+    if event_id or supersedes or reason or binding_only:
+        raise ValueError("Signed dispatch requires a candidate project")
+    build = check_render(deck, report)
     packet = dict(packet_id=uuid4().hex, render_id=report["render_id"], critic=critic,
                   authors=authors, coordinator=coordinator, isolation=isolation, issued_at=now(),
                   attachments=_attachments(deck, report), required_pages=_required(deck, report, build))
@@ -78,14 +92,32 @@ def _evidence(value):
 
 def validate_review(deck, report, review):
     """Return open red lines. Invalid or incomplete reviews cannot be recorded."""
-    build = check_render(deck, report)
-    packet = read(deck / "06_output/review/packets" / (report["render_id"] + ".json"))
     if not isinstance(review, dict):
         raise ValueError("Expected review object")
+    from scripts.contract_versions import CANDIDATE, project_version
+    if project_version(deck) == CANDIDATE:
+        from scripts.critic_packets import current_packet, require_receipt
+        packet = current_packet(deck, report)
+        if packet["packet_id"] != review.get("packet_id"):
+            raise ValueError("Revoked or missing packet")
+        require_receipt(deck, packet, review)
+        build = dict(pages=[p["slide_number"] for p in packet["page_facts"]])
+        expected_pages = sorted(build["pages"])
+    else:
+        build = check_render(deck, report)
+        packet = read(deck / "06_output/review/packets" / (report["render_id"] + ".json"))
+        expected_pages = _required(deck, report, build)
     errors, open_lines = [], []
+    if packet.get("reference_sha256"):
+        from scripts.template_comparison import comparison_results
+        for pair in comparison_results(deck, packet):
+            if timestamp(review.get("reviewed_at", "")) < timestamp(pair["compared_at"]):
+                raise ValueError("Coordinator review predates independent comparison")
+            if pair["required"] and not pair["passed"]:
+                open_lines.append(f"slide {pair['slide_number']}: template gap {pair['duty_id']}")
     saved = read(deck / "06_output/review/renders" / (report["render_id"] + ".json"))
     if (saved.get("packet_sha256") != digest(packet) or packet["render_id"] != report["render_id"]
-            or packet["required_pages"] != _required(deck, report, build)
+            or packet["required_pages"] != expected_pages
             or packet["critic"].strip().casefold() in {
                 p.strip().casefold() for p in [packet["coordinator"], *packet["authors"]]}):
         raise ValueError("Review binding changed or author self-review")
@@ -111,7 +143,7 @@ def validate_review(deck, report, review):
     for key in ("checked_contact_sheet", "checked_warnings"):
         if review.get(key) is not True:
             errors.append(f"Missing {key}")
-    required = set(_required(deck, report, build))
+    required = set(expected_pages)
     inspected = review.get("inspected_pages", [])
     if (not isinstance(inspected, list) or any(type(n) is not int for n in inspected)
             or not required <= set(inspected) <= set(build["pages"])):
@@ -170,21 +202,54 @@ def validate_review(deck, report, review):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("deck", type=Path)
-    parser.add_argument("--author", action="append", required=True)
-    parser.add_argument("--critic", required=True)
-    parser.add_argument("--coordinator", required=True)
-    parser.add_argument("--isolation", choices=["fresh_read_only", "same_context"], required=True)
+    parser.add_argument("--author", action="append")
+    parser.add_argument("--critic")
+    parser.add_argument("--coordinator")
+    parser.add_argument("--isolation", choices=["fresh_read_only", "same_context"])
+    command = parser.add_mutually_exclusive_group()
+    command.add_argument("--binding", action="store_true", help="Prepare the trusted reviewer event binding")
+    command.add_argument("--event", help="Verified reviewer assignment ID")
+    command.add_argument("--status", action="store_true", help="List review dispatch history")
+    command.add_argument("--observations", action="store_true", help="Read signed originals before scoring")
+    command.add_argument("--observation-binding", action="store_true")
+    command.add_argument("--observe", help="Archive a verified independent observation event")
+    command.add_argument("--select-pilot", action="store_true")
+    command.add_argument("--comparison-binding", action="store_true")
+    command.add_argument("--compare", help="Verify the second-pass comparison event")
+    parser.add_argument("--supersedes", help="Explicitly revoke an active packet by ID")
+    parser.add_argument("--reason", help="Revocation reason")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     deck = args.deck.resolve()
     try:
-        result = bind_review(deck, read(deck / "05_qa/qa_report.json"), args.critic, args.author,
-                             args.coordinator, args.isolation)
-    except (ValueError, OSError, TypeError, KeyError) as exc:
+        from scripts import critic_packets
+        from scripts import template_comparison
+        if args.select_pilot:
+            result = template_comparison.select_pilot(read(deck / "02_outline.json"))
+        elif args.status:
+            result = critic_packets.status(deck)
+        elif args.observations:
+            from scripts.critic_observations import history
+            result = history(deck)
+        else:
+            report = read(deck / "05_qa/qa_report.json")
+            if args.observation_binding:
+                result = critic_packets.observation_binding(critic_packets.current_packet(deck, report))
+            elif args.comparison_binding:
+                result = template_comparison.open_comparison(deck, report)
+            elif args.compare:
+                result = template_comparison.receive_comparison(deck, report, args.compare)
+            elif args.observe:
+                result = critic_packets.receive(deck, report, args.observe)
+            else:
+                result = bind_review(deck, report, args.critic, args.author,
+                                     args.coordinator, args.isolation, event_id=args.event,
+                                     supersedes=args.supersedes, reason=args.reason, binding_only=args.binding)
+    except (ValueError, OSError, TypeError, KeyError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}))
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return int(bool(args.select_pilot and result["missing"]))
 
 
 if __name__ == "__main__":

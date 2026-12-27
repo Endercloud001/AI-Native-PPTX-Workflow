@@ -242,7 +242,7 @@ def _select_slide_entries(
 def _validate_selected_svgs(
     plans: Sequence[SlidePlan],
     *,
-    canvas: dict[str, Any] | None = None,
+    canvas: dict[str, Any] | None = None, spec=None,
 ) -> None:
     expected_canvas: tuple[int, int] | None = None
     if canvas is not None:
@@ -262,7 +262,7 @@ def _validate_selected_svgs(
             continue
         try:
             issues.extend(
-                validate.validate_svg(plan.svg_path, canvas=expected_canvas)
+                validate.validate_svg(plan.svg_path, canvas=expected_canvas, spec=spec)
             )
         except OSError as exc:
             issues.append(
@@ -700,6 +700,12 @@ def build_deck(
         raise BuildError(f"Deck directory not found: {deck_path}")
     try:
         contract_versions.check_migration(deck_path)
+        if contract_versions.project_version(deck_path) == contract_versions.CANDIDATE:
+            contract_versions.require_current(deck_path)
+            if allow_unapproved:
+                raise BuildError("1.3 requires isolated signed events even in fixtures")
+    except json.JSONDecodeError as exc:
+        raise BuildError(f"JSON_PARSE: {exc}") from exc
     except (ValueError, OSError) as exc:
         raise BuildError(str(exc)) from exc
     final = not pilot and slides is None and not allow_unapproved
@@ -760,6 +766,22 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         if not isinstance(scenario, str) or not scenario:
             raise BuildError("02_outline.json: missing presentation scenario")
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
+    if spec["schema_version"] == contract_versions.CANDIDATE and outline_path.is_file():
+        from scripts.template_measure import require_ready
+        outline = release_evidence.read(outline_path)
+        for _, page in selected:
+            require_ready(outline, page)
+    if spec["schema_version"] == contract_versions.CANDIDATE and partial:
+        numbers = {n for n, _ in selected}
+        pilots = set(spec["pilot_slides"])
+        if not 2 <= len(pilots) <= 3 or len(pilots) >= len(spec["slides"]):
+            raise BuildError("Gate 2 requires a proper subset of two or three original pages")
+        if not numbers <= pilots:
+            from scripts.approvals import gate2_record
+            try:
+                gate2_record(deck_path)
+            except (ValueError, OSError) as exc:
+                raise BuildError("Only registered pilot pages are available before Gate 2") from exc
     purpose = "pilot" if pilot else "preview" if slides is not None else "final"
     if not allow_unapproved and not outline_path.is_file():
         raise BuildError("Gate 1: missing 02_outline.json")
@@ -806,6 +828,9 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         release_evidence.local(output_root / "deck_svg_backup.pptx")
     if allow_unapproved and (output_root / "review/builds/latest-final.json").exists():
         release_evidence.protect_output(deck_path, primary_path, backup_path)
+    if partial and spec["schema_version"] == contract_versions.CANDIDATE:
+        if primary_path != output_root / f"{purpose}.pptx":
+            raise BuildError("Candidate preview and pilot paths are reserved by purpose")
     if partial:
         try:
             if allow_unapproved:
@@ -821,7 +846,7 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         if not allow_unapproved:
             attempt = release_evidence.BuildAttempt(deck_path, token, purpose,
                                                     plans, primary_path)
-        _validate_selected_svgs(plans, canvas=spec["canvas"])
+        _validate_selected_svgs(plans, canvas=spec["canvas"], spec=spec)
         if attempt:
             from scripts.layout_decision import check_layout_svg
             for plan in plans:
@@ -934,7 +959,25 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             except Exception as exc:
                 raise BuildError(f"Animation package validation failed: {exc}") from exc
         transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
-        if spec["schema_version"] == contract_versions.DEVELOPMENT:
+        if spec["schema_version"] == contract_versions.CANDIDATE:
+            from scripts.template_measure import structure
+            from scripts.template_skeleton import audit_native_toc
+            from scripts.template_duties import duties
+            if duties(outline):
+                from scripts.fulfillment import structural
+                numbers = [p.slide_number for p in plans]
+                structural(slides_dir.parent, temp_deck, numbers)
+                if any(spec["slides"][n-1]["layout_pattern"] in ("navigation", "prediction")
+                       and spec["slides"][n-1].get("duty_refs") for n in numbers):
+                    from scripts.template_story import audit
+                    audit(slides_dir.parent, temp_deck, numbers)
+            for position, plan in enumerate(plans, 1):
+                page = spec["slides"][plan.slide_number-1]
+                approved = outline["slides"][plan.slide_number-1]
+                duty = structure(outline, page)
+                if duty and duty.get("calibration") and approved["page_type"] == "toc":
+                    audit_native_toc(temp_deck, position, approved["action_title"], approved["key_points"])
+        if spec["schema_version"] in contract_versions.MULTI:
             from scripts.media_slots import check_media
             check_media(slides_dir.parent, spec, pages=[p.slide_number for p in plans], package=temp_deck)
         deck_info = inspect_pptx(temp_deck, scenario=scenario)
