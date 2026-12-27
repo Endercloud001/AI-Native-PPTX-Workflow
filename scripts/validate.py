@@ -17,9 +17,11 @@ from jsonschema import Draft202012Validator
 from lxml import etree
 
 if __package__:
+    from .density import svg_density
     from . import contract_versions as versions
     from .ppt_master_runtime import validate_svg_project_gradients
 else:  # python scripts/validate.py
+    from density import svg_density
     import contract_versions as versions
     from ppt_master_runtime import validate_svg_project_gradients
 
@@ -958,13 +960,11 @@ def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
                 f"Underfilled content slide: only {visible_chars} visible text characters "
                 f"(< {FM05_MIN_CHARS}) and no <image>; enrich content or add a visual"))
     # FM-06: density / vector overload.
-    text_count = len(texts)
     line_count = sum(1 for it in items if it["tag"] == "line")
     path_count = sum(1 for it in items if it["tag"] == "path")
     basic_shape_count = sum(1 for it in items if it["tag"] in _BASIC_SHAPES)
-    if text_count > 28:
-        warnings.append(_warning(file_path, page, root, tree, "FM-06",
-                                 f"Dense slide: {text_count} <text> nodes (> 28); consider splitting"))
+    for message in svg_density(root)["warnings"]:
+        warnings.append(_warning(file_path, page, root, tree, "FM-06", message))
     vector_reasons = []
     if line_count > 40:
         vector_reasons.append(f"{line_count} <line> elements (> 40)")

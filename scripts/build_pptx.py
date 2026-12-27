@@ -45,6 +45,7 @@ from pptx.oxml.ns import qn
 from pptx.util import Emu
 
 from scripts import contract_versions, validate
+from scripts.density import native_density
 from scripts.ppt_master_runtime import (
     REPO_ROOT,
     convert_svgs_to_native_pptx,
@@ -337,7 +338,7 @@ def _is_full_page_picture(shape: Any, slide_width: int, slide_height: int) -> bo
     )
 
 
-def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
+def inspect_pptx(pptx_path: Path, *, scenario: str = "live_talk") -> dict[str, Any]:
     """Return structural metrics proving native editable text and vector shapes."""
     prs = Presentation(str(pptx_path))
     slide_width = int(prs.slide_width or 0)
@@ -391,6 +392,7 @@ def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
             {
                 "slide_number": index,
                 "text_count": len(texts),
+                "density": native_density(slide.element, scenario),
                 "sample_texts": texts[:5],
                 "non_picture_shapes": non_picture,
                 "picture_shapes": pictures,
@@ -707,6 +709,12 @@ def build_deck(
         contract_versions.require_current(deck_path)
     except (ValueError, OSError) as exc:
         raise BuildError(str(exc)) from exc
+    outline_path = deck_path / "02_outline.json"
+    scenario = "live_talk"
+    if outline_path.is_file():
+        scenario = json.loads(outline_path.read_text(encoding="utf-8-sig")).get("scenario")
+        if not isinstance(scenario, str) or not scenario:
+            raise BuildError("02_outline.json: missing presentation scenario")
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
     if (
         not partial
@@ -813,7 +821,7 @@ def build_deck(
             except Exception as exc:
                 raise BuildError(f"Animation package validation failed: {exc}") from exc
         transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
-        deck_info = inspect_pptx(temp_deck)
+        deck_info = inspect_pptx(temp_deck, scenario=scenario)
         if deck_info["slide_count"] != len(plans):
             raise BuildError(
                 f"Assembled deck has {deck_info['slide_count']} slide(s), "
@@ -851,6 +859,8 @@ def build_deck(
         "backup_path": str(backup_path) if backup_path is not None else None,
         "slide_count": len(plans),
         "slides_built": [plan.slide_number for plan in plans],
+        "density": [{"slide_number": plan.slide_number, **item["density"]}
+                    for plan, item in zip(plans, deck_info["slides"])],
         "notes_written": notes_written,
         "is_native_editable": bool(deck_info["is_native_editable"]),
         "transitions_applied": transitions_applied,

@@ -313,6 +313,7 @@ def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -
         "backup_path",
         "slide_count",
         "slides_built",
+        "density",
         "notes_written",
         "is_native_editable",
         "transitions_applied",
@@ -403,6 +404,8 @@ def test_natural_numeric_slide_order_for_ten_slides(tmp_path: Path) -> None:
     result = build_cli(deck, "--slides", "10,2", "--output", partial, "--json")
     payload = json.loads(result.stdout)
     assert payload["slides_built"] == [2, 10]
+    assert [s["slide_number"] for s in payload["density"]] == [2, 10]
+    assert all(s["text_objects"] > 0 for s in payload["density"])
     assert payload["slide_count"] == 2
     partial_texts = assert_notes_and_order(partial, spec, [2, 10])
     assert "SLIDE-MARKER-02" in partial_texts[0]
