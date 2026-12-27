@@ -1,0 +1,319 @@
+{
+  "pilot": {
+    "package": "1feb08ce2364314debe172e9a0a7e5f39479f4dce6e0d633b299c35c959f7595",
+    "pages": [
+      {
+        "slide_number": 1,
+        "native_runs": 1,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "99c8abd42c9901d5d6a8472836c90e393de84b2433e520b66d56b7c513128c23",
+        "timing": false
+      },
+      {
+        "slide_number": 2,
+        "native_runs": 9,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "fd61dc76e80ac5f9fc2aaac8c50edfd6c4c32d395ace7cfb26a49a109cd4d7e4",
+        "timing": false
+      },
+      {
+        "slide_number": 3,
+        "native_runs": 1,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "d7e4ab86a90b5bdcf2dbe41047f50b0eedbdd9ef9b679d11ef8f97ae52d10fc8",
+        "timing": false
+      }
+    ],
+    "renderer": "wps_com",
+    "probe": {
+      "powerpoint": "unregistered",
+      "wps": "registered",
+      "libreoffice": false,
+      "poppler": false
+    },
+    "edit": {
+      "host": "wps",
+      "chapter": 2,
+      "text": "能量的转移",
+      "notes_equal": true,
+      "geometry_equal": true,
+      "separators_equal": true,
+      "sha256": "7d8347e94fab8770044b2c08ec182b2817a5eec9680c79611e318e7e77b06cce"
+    },
+    "toc": {
+      "text": {
+        "toc-title": "沿四个问题理解光合作用",
+        "number-1": "Ⅰ",
+        "chapter-1": "氧从哪里来",
+        "number-2": "Ⅱ",
+        "chapter-2": "光能的转化",
+        "number-3": "Ⅲ",
+        "chapter-3": "碳的去向",
+        "number-4": "Ⅳ",
+        "chapter-4": "光合速率"
+      },
+      "lines": {
+        "toc-horizontal": [
+          0,
+          3429000,
+          12192000,
+          1
+        ],
+        "toc-vertical": [
+          6096000,
+          0,
+          1,
+          6858000
+        ]
+      },
+      "geometry": {
+        "Line 2": [
+          0,
+          3429000,
+          12192000,
+          1
+        ],
+        "Line 3": [
+          6096000,
+          0,
+          1,
+          6858000
+        ],
+        "toc-title": [
+          521208,
+          298450,
+          3578352,
+          469392
+        ],
+        "number-1": [
+          746760,
+          1016000,
+          198882,
+          440055
+        ],
+        "chapter-1": [
+          741426,
+          1536700,
+          2254758,
+          645414
+        ],
+        "number-2": [
+          6842760,
+          1016000,
+          198882,
+          440055
+        ],
+        "chapter-2": [
+          6837426,
+          1536700,
+          2254758,
+          645414
+        ],
+        "number-3": [
+          746760,
+          4159250,
+          198882,
+          440055
+        ],
+        "chapter-3": [
+          741426,
+          4679950,
+          1810512,
+          645414
+        ],
+        "number-4": [
+          6842760,
+          4159250,
+          198882,
+          440055
+        ],
+        "chapter-4": [
+          6837426,
+          4679950,
+          1810512,
+          645414
+        ],
+        "toc-image-1-1": [
+          11353800,
+          6143625,
+          228600,
+          228600
+        ]
+      }
+    },
+    "images": {
+      "pilot-sheet.png": "b08580be7349420396151ec24117735a6ce3fd8427bb9749b0f2de62b697930f",
+      "pilot-edited.png": "9114e27dc764f0d6e47710659cfac61ebfb56d49567d4268b1104201e75efe40"
+    }
+  },
+  "story": {
+    "package": "2451f58646106d5ed27cf5c485c77c1611faabb8dff26c8b8c88fef2ca7cde73",
+    "pages": [
+      {
+        "slide_number": 1,
+        "native_runs": 9,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "dcde29c5f2c11abf88f411768159f6dd4a50d5dfd363b9fc5313088b6d122ac5",
+        "timing": false
+      },
+      {
+        "slide_number": 2,
+        "native_runs": 11,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "a740ebf7f1a67e23177e70fc9cd69afa6cf22997f84cac4565a33efa0c9815fd",
+        "timing": false
+      },
+      {
+        "slide_number": 3,
+        "native_runs": 11,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "ca574f77a1c60d77d69afb1843469057cae7545b7f5f2d76a7a92c943ac90042",
+        "timing": false
+      },
+      {
+        "slide_number": 4,
+        "native_runs": 11,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "7e413f4afe0e4834ce769a18d665b10a7b7f1530ddcd526fd319f0b41e1ed5b9",
+        "timing": false
+      },
+      {
+        "slide_number": 5,
+        "native_runs": 11,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "0a94f8e81fb8655b5f3a23a71ad34c3e7632118ed4e9e062884778aecc95e4a3",
+        "timing": false
+      },
+      {
+        "slide_number": 6,
+        "native_runs": 10,
+        "fonts": [
+          "Microsoft YaHei"
+        ],
+        "notes_sha256": "c9a83f37424f05309419c983c3d9cad8d62d3268e5630b8708f376003a66d30c",
+        "timing": true
+      }
+    ],
+    "renderer": "wps_com",
+    "probe": {
+      "powerpoint": "unregistered",
+      "wps": "registered",
+      "libreoffice": false,
+      "poppler": false
+    },
+    "playback": {
+      "host": "WPS",
+      "pptx_sha256": "2451f58646106d5ed27cf5c485c77c1611faabb8dff26c8b8c88fef2ca7cde73",
+      "slide_number": 6,
+      "first": {
+        "path": "host/first.png",
+        "sha256": "078e0641a4e5e641126f3d2dc53ea091f2964c89029f2addaf30a868c69be17d",
+        "ms": 94
+      },
+      "click_ms": 141,
+      "revealed": {
+        "path": "host/revealed.png",
+        "sha256": "90850e912bbc8852ebfb093c0e5e07f7ae870b14ea3b689b12ae87cff9298e96",
+        "ms": 1204
+      }
+    },
+    "coverage": {
+      "pairs": [
+        6,
+        6
+      ],
+      "duties": [
+        3,
+        3
+      ],
+      "missing": [],
+      "ready": true,
+      "snapshot": "4a59edea3f624ef898a8341455bf9c71",
+      "previous": null,
+      "native": {
+        "navigation": [
+          {
+            "slide_number": 2,
+            "current": 1,
+            "completed": 0
+          },
+          {
+            "slide_number": 3,
+            "current": 2,
+            "completed": 1
+          },
+          {
+            "slide_number": 4,
+            "current": 3,
+            "completed": 2
+          },
+          {
+            "slide_number": 5,
+            "current": 4,
+            "completed": 3
+          }
+        ],
+        "prediction": {
+          "slide_number": 6,
+          "native_click": true,
+          "host_timing": "unverified",
+          "widths": [
+            341,
+            800
+          ],
+          "original_textures": 1,
+          "rebuilt_panels": 2
+        },
+        "pptx_sha256": "2451f58646106d5ed27cf5c485c77c1611faabb8dff26c8b8c88fef2ca7cde73"
+      }
+    },
+    "first_draft": {
+      "pairs": [
+        3,
+        6
+      ],
+      "duties": [
+        2,
+        3
+      ],
+      "missing": [
+        [
+          "nav",
+          3
+        ],
+        [
+          "nav",
+          4
+        ],
+        [
+          "nav",
+          5
+        ]
+      ],
+      "ready": false,
+      "snapshot": "a90a16a765c9451584442ffb2da4a84d",
+      "previous": null
+    },
+    "images": {
+      "story-sheet.png": "0a6d29f7a9c54abf94ef304550c9da3c7ca460124cfc71220aa7b0857621eb46",
+      "story-first.png": "078e0641a4e5e641126f3d2dc53ea091f2964c89029f2addaf30a868c69be17d",
+      "story-revealed.png": "90850e912bbc8852ebfb093c0e5e07f7ae870b14ea3b689b12ae87cff9298e96"
+    }
+  }
+}

@@ -1,0 +1,224 @@
+{
+  "revision": "22c4ef2",
+  "initial_failed": "tests/test_v5_04_generated_main.py::test_generated_main_tracks_provider_bytes_through_native_picture",
+  "rerun_group": 6,
+  "groups": [
+    {
+      "batch": 0,
+      "seconds": 129.36,
+      "exit": 0,
+      "passed": 116,
+      "files": [
+        "tests/test_build_pptx.py",
+        "tests/test_e2e_workflow.py",
+        "tests/test_render_qa.py",
+        "tests/test_smoke_svg_to_pptx.py",
+        "tests/test_v5_02_numeric.py"
+      ]
+    },
+    {
+      "batch": 1,
+      "seconds": 92.95,
+      "exit": 0,
+      "passed": 49,
+      "files": [
+        "tests/test_v5_01_build.py",
+        "tests/test_v5_01_gate1.py",
+        "tests/test_v5_01_gate2.py",
+        "tests/test_v5_01_source_audit.py"
+      ]
+    },
+    {
+      "batch": 2,
+      "seconds": 209.75,
+      "exit": 0,
+      "passed": 18,
+      "files": [
+        "tests/test_v5_01_final.py",
+        "tests/test_v5_01_recovery.py",
+        "tests/test_v5_01_render.py",
+        "tests/test_v5_01_signoff.py"
+      ]
+    },
+    {
+      "batch": 3,
+      "seconds": 46.81,
+      "exit": 0,
+      "passed": 32,
+      "files": [
+        "tests/test_v5_01_issue_history.py",
+        "tests/test_v5_01_review.py"
+      ]
+    },
+    {
+      "batch": 4,
+      "seconds": 56.39,
+      "exit": 0,
+      "passed": 72,
+      "files": [
+        "tests/test_v5_02_claim_evidence.py",
+        "tests/test_v5_02_contrast.py",
+        "tests/test_v5_02_density.py",
+        "tests/test_v5_02_native_text.py"
+      ]
+    },
+    {
+      "batch": 5,
+      "seconds": 227.88,
+      "exit": 0,
+      "passed": 162,
+      "files": [
+        "tests/test_v5_03_layout_decision.py",
+        "tests/test_v5_03_layout_fit.py",
+        "tests/test_v5_03_layout_geometry.py",
+        "tests/test_v5_03_migrate.py",
+        "tests/test_v5_03_migrate_transaction.py",
+        "tests/test_v5_03_release_registry.py",
+        "tests/test_v5_03_typeset.py"
+      ]
+    },
+    {
+      "batch": 6,
+      "seconds": 127.53,
+      "exit": 0,
+      "passed": 52,
+      "files": [
+        "tests/test_v5_04_fetch_slots.py",
+        "tests/test_v5_04_generate_slots.py",
+        "tests/test_v5_04_generated_main.py",
+        "tests/test_v5_04_media_publication.py",
+        "tests/test_v5_04_media_slots.py"
+      ]
+    },
+    {
+      "batch": 7,
+      "seconds": 206.5,
+      "exit": 0,
+      "passed": 74,
+      "files": [
+        "tests/test_v5_04_migrate_slots.py",
+        "tests/test_v5_04_publish_build.py",
+        "tests/test_v5_04_publish_pair.py",
+        "tests/test_v5_04_refresh.py",
+        "tests/test_v5_04_refresh_gates.py"
+      ]
+    },
+    {
+      "batch": 8,
+      "seconds": 128.47,
+      "exit": 0,
+      "passed": 52,
+      "files": [
+        "tests/test_v5_04_release_12.py",
+        "tests/test_v5_04_release_flow.py",
+        "tests/test_v5_04_release_paths.py",
+        "tests/test_v5_04_source_identity.py",
+        "tests/test_v5_04_template_audit.py",
+        "tests/test_v5_04_upgrade_guard.py"
+      ]
+    },
+    {
+      "batch": 9,
+      "seconds": 92.8,
+      "exit": 0,
+      "passed": 49,
+      "files": [
+        "tests/test_v5_05_handoff.py"
+      ]
+    },
+    {
+      "batch": 10,
+      "seconds": 139.19,
+      "exit": 0,
+      "passed": 77,
+      "files": [
+        "tests/test_v5_05_composition.py",
+        "tests/test_v5_05_density_holdout.py",
+        "tests/test_v5_05_motion_audit.py"
+      ]
+    },
+    {
+      "batch": 11,
+      "seconds": 309.45,
+      "exit": 0,
+      "passed": 4,
+      "files": [
+        "tests/test_v6_coverage.py"
+      ]
+    },
+    {
+      "batch": 12,
+      "seconds": 186.17,
+      "exit": 0,
+      "passed": 13,
+      "files": [
+        "tests/test_v6_pilot.py",
+        "tests/test_v6_release.py",
+        "tests/test_v6_story.py",
+        "tests/test_v6_template_comparison.py"
+      ]
+    },
+    {
+      "batch": 13,
+      "seconds": 138.56,
+      "exit": 0,
+      "passed": 73,
+      "files": [
+        "tests/test_v6_critic_issues.py",
+        "tests/test_v6_critic_observations.py",
+        "tests/test_v6_critic_packets.py",
+        "tests/test_v6_events.py",
+        "tests/test_v6_history.py",
+        "tests/test_v6_read_cost.py",
+        "tests/test_v6_ready.py",
+        "tests/test_v6_receipts.py"
+      ]
+    },
+    {
+      "batch": 14,
+      "seconds": 101.0,
+      "exit": 0,
+      "passed": 174,
+      "files": [
+        "tests/test_clean.py",
+        "tests/test_ingest.py",
+        "tests/test_template_onboard.py",
+        "tests/test_validate.py"
+      ]
+    },
+    {
+      "batch": 15,
+      "seconds": 17.69,
+      "exit": 0,
+      "passed": 55,
+      "files": [
+        "tests/test_fetch_media.py",
+        "tests/test_generate_assets.py"
+      ]
+    },
+    {
+      "batch": 16,
+      "seconds": 140.86,
+      "exit": 0,
+      "passed": 218,
+      "files": [
+        "tests/test_v6_build.py",
+        "tests/test_v6_cards.py",
+        "tests/test_v6_contribution.py",
+        "tests/test_v6_duties.py",
+        "tests/test_v6_language.py",
+        "tests/test_v6_media_review.py",
+        "tests/test_v6_navigation.py",
+        "tests/test_v6_skeleton.py",
+        "tests/test_v6_svg_text.py",
+        "tests/test_v6_template_measure.py",
+        "tests/test_v6_template_preselect.py",
+        "tests/test_v6_trials.py",
+        "tests/test_v6_versions.py"
+      ]
+    }
+  ],
+  "passed": 1290,
+  "failures": 0,
+  "skipped": 0
+}
