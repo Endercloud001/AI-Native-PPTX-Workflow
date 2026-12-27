@@ -605,6 +605,25 @@
               ]
             }
           },
+          "template_elements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["duty_id", "element_ref"],
+              "properties": {
+                "duty_id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+                "element_ref": {"type": "string", "minLength": 1},
+                "adapted_object": {"type": "string", "pattern": "^[^\\s]+$"},
+                "resize_px": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {"type": "integer", "minimum": 1, "maximum": 16384}
+                }
+              }
+            }
+          },
           "duty_refs": {
             "type": "array",
             "uniqueItems": true,

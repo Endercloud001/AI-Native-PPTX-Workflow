@@ -163,6 +163,23 @@ def _inside(root, name):
 
 def check_template_refs(path, spec, templates_root):
     """Resolve template_dir under templates_root and all files under template_dir."""
+    candidate = spec.get("schema_version") == versions.CANDIDATE
+    if candidate and any(s.get("duty_refs") for s in spec["slides"]):
+        # Duty-owned paths are validated against each approved original below.
+        # Historical string declarations still belong to the one theme directory.
+        if not spec["theme"].get("template_dir") and not any(
+            s.get("element_refs") or (s.get("template_layout_ref") and not s.get("duty_refs"))
+            for s in spec["slides"]
+        ):
+            return []
+        if __package__:
+            from .template_duties import library_root
+        else:
+            from template_duties import library_root
+        try:
+            templates_root = library_root(path.parent)
+        except ValueError as exc:
+            return [Issue(path, "$.theme.template_dir", "TEMPLATE_DIR", str(exc))]
     root = Path(templates_root).resolve()
     name = spec["theme"].get("template_dir", "").strip()
     if name.lower().startswith(("templates/", "templates\\")):
@@ -181,7 +198,7 @@ def check_template_refs(path, spec, templates_root):
                                 f"Missing {filename} under {directory}"))
     for i, slide in enumerate(spec["slides"]):
         ref = slide.get("template_layout_ref")
-        if ref:
+        if ref and not (candidate and slide.get("duty_refs")):
             layout = _inside(directory, ref)
             if not layout or not layout.is_file():
                 errors.append(Issue(path, f"$.slides[{i}].template_layout_ref", "LAYOUT_REF",
@@ -307,6 +324,10 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
             from template_duties import check_spec
         errors.extend(Issue(path, "$.slides", "TEMPLATE_DUTY", message)
                       for message in check_spec(path.parent, other, data))
+        if any(s.get("template_elements") or s.get("duty_refs") for s in slides):
+            from scripts.template_contribution import check_declarations
+            errors.extend(Issue(path, field, code, message, n) for n, field, code, message
+                          in check_declarations(path.parent, other, data))
     return errors
 
 
