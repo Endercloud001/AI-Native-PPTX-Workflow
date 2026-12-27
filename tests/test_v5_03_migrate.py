@@ -229,7 +229,8 @@ def test_complete_preview_never_applies_or_carries_over_approvals(legacy):
     inputs = _inputs()
     inputs["pages"].extend([{"slide_number": 1}, {"slide_number": 3}])
     for page in inputs["pages"]:
-        page["layout_decision"] = {"method": "manual", "reason": "单列呈现结论与限制"}
+        page["layout_decision"] = {"mode": "manual", "layout_id": "single_column",
+                                   "reason": "单列呈现结论与限制"}
     _write(legacy / "known.json", inputs)
     report = _preview(legacy, "--inputs", "known.json")
     assert report["status"] == "preview" and not report["missing"]

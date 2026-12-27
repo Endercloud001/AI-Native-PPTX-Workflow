@@ -242,6 +242,12 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
                     if outline_path.resolve() != (path.parent / "02_outline.json").resolve():
                         raise ValueError("Use this project's 02_outline.json")
                     gate1_record(path.parent, other)
+                    if __package__:
+                        from .layout_decision import check_layout_plan
+                    else:
+                        from layout_decision import check_layout_plan
+                    for message in check_layout_plan(data):
+                        errors.append(Issue(path, "$.slides", "LAYOUT_DECISION", message))
                 except (KeyError, ValueError, OSError, TypeError) as exc:
                     errors.append(Issue(outline_path, "$.approved_by_user", "GATE1",
                                         f"Repeat Gate 1 presentation and approval: {exc}"))

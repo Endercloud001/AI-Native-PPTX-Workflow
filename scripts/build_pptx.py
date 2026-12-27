@@ -781,6 +781,11 @@ def build_deck(
                                                     plans, primary_path)
         _validate_selected_svgs(plans, canvas=spec["canvas"])
         if attempt:
+            from scripts.layout_decision import check_layout_svg
+            for plan in plans:
+                errors = check_layout_svg(spec["slides"][plan.slide_number-1], plan.svg_path)
+                if errors:
+                    raise BuildError(errors)
             attempt.capture(spec)
         report = _assemble(spec, plans, slides_dir, primary_path, backup_path, token,
                            motion, verbose, scenario, attempt)

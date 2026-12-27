@@ -18,6 +18,8 @@ def project(folder, n=3, pilot=None):
     for i, page in enumerate(spec["slides"], 1):
         title, point = f"核验第 {i} 页的条件", f"保留第 {i} 项限制"
         page["action_title"] = title
+        page.update(template_layout_ref="", layout_decision={
+            "mode": "manual", "layout_id": page["layout_pattern"], "reason": "固定两行测试版式"})
         page["blocks"][0]["content"] = {"text": point}
         outline["slides"].append(dict(slide_number=i, section="A", page_type="content",
             action_title=title, key_points=[point], density="medium", source_refs=[],
@@ -121,3 +123,10 @@ def test_v5_01_fixture_override_never_registers_a_production_build(tmp_path):
     result = build(deck, "--pilot", "--allow-unapproved")
     assert result["purpose"] == "fixture"
     assert not (deck / "06_output/review/builds" / (result["build_id"] + ".json")).exists()
+
+
+def test_v5_03_unselected_layout_blocks_pilot(tmp_path):
+    deck, spec = project(tmp_path)
+    spec["slides"][0].pop("layout_decision", None)
+    write_spec(deck, spec)
+    assert "LAYOUT_DECISION" in str(build(deck, "--pilot", ok=False)["errors"])

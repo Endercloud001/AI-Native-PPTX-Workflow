@@ -27,6 +27,9 @@ def project(tmp_path, outline, spec):
         numbers=["50%"], statement="已完成 50%", unit="%", time_range="首周",
         limitations=["仍须人工授权"])]
     op = write(tmp_path / "02_outline.json", outline)
+    for page in spec["slides"]:
+        page.update(template_layout_ref="", layout_decision={
+            "mode": "manual", "layout_id": "grid", "reason": "采用已核对的固定几何"})
     block = spec["slides"][1]["blocks"][0]
     block["evidence"] = deepcopy(slide["required_claims"])
     block["content"] = {"points": ["首周 已完成 50%，仍须人工授权"]}

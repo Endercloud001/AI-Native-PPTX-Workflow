@@ -218,6 +218,20 @@
           "template_layout_ref": {
             "type": "string"
           },
+          "layout_decision": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mode", "layout_id", "reason"],
+            "properties": {
+              "mode": {"enum": ["manual", "selected"]},
+              "layout_id": {"type": "string", "pattern": "\\S"},
+              "reason": {"type": "string", "pattern": "\\S"},
+              "assignments": {"type": "object", "additionalProperties": {"type": "string", "pattern": "\\S"}},
+              "report_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "style_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "input_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+            }
+          },
           "element_refs": {
             "type": "array",
             "items": {

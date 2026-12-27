@@ -31,6 +31,11 @@
   "pages": [
     {
       "slide_number": 2,
+      "layout_decision": {
+        "mode": "manual",
+        "layout_id": "single_column",
+        "reason": "同一列展示进度和首周仅含一组的限制"
+      },
       "required_claims": [
         {
           "claim_id": "K01",
@@ -71,7 +76,7 @@
 
 - `--inputs` 相对于项目目录解析。补充文件与三份契约均须位于项目内，禁止通过链接重定向。
 - 构建用途只能来自可核对的记录。`pilot` 表示审样，`preview` 表示选页预览，`final` 表示正式构建。用途不明时省略 `build_purpose`。填写 `final` 不会让旧包取得签收资格。
-- 按 `pages[].slide_number` 填原页，按 `blocks[].block_id` 找同页内容块。`evidence` 必须保留相应子断言的来源、数字、单位、时间范围和限定条件。已确定版式时，可在对应页提供 `layout_decision`，写明选择理由 `reason`。原文取舍见 [来源核对规则](source-research-contract.md) 的 `source_decisions`。
+- 按 `pages[].slide_number` 填原页，按 `blocks[].block_id` 找同页内容块。`evidence` 必须保留相应子断言的来源、数字、单位、时间范围和限定条件。已确定版式时，在对应页提供 `layout_decision`，写明选择方式 `mode`、版式编号 `layout_id` 和理由 `reason`。未知决定留空，重新试排后由主控[记录选版](layout-decision.md)。原文取舍见 [来源核对规则](source-research-contract.md) 的 `source_decisions`。
 
 | 返回值 | 含义 |
 | --- | --- |

@@ -316,6 +316,8 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
                 "output_svg": f"slide_{idx:02d}.svg",
                 "layout_pattern": "standard_card",
                 "template_layout_ref": "layouts/layout_01.svg",
+                "layout_decision": {"mode": "manual", "layout_id": "standard_card",
+                                    "reason": "本地模板第一张样页可容纳一行标题和一行正文"},
                 "element_refs": [element_files[0]],
                 "action_title": slide_item["action_title"],
                 "blocks": [{"block_id": "b1", "kind": "text_card",
