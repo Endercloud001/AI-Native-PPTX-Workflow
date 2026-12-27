@@ -52,7 +52,9 @@ Deck directory layout under `decks/<project-slug>/`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
    ```
-3. **GATE 1 — MANDATORY PAUSE**: Present the slide-by-slide outline (page count, action titles, key points, density rhythm, `visual_strategy`, and source coverage) to the user, end your turn immediately, and **WAIT for explicit user approval** before Stage 3. Once approved, set `"approved_by_user": true` in `02_outline.json`.
+3. Run `scripts/approvals.py show-1 decks/<slug>` after reconciling `required_claims` and `source_decisions` against the anchor sheet per `references/source-research-contract.md`. Retain the snapshot ID.
+4. **GATE 1 — MANDATORY PAUSE**. Present the returned outline page by page, including action titles, claims, sources, units, limitations, density, visual strategy and every omission with its reason. End your turn immediately and **WAIT for explicit user approval**.
+5. On the next turn, record the exact affirmative reply with `scripts/approvals.py approve-1 decks/<slug> --snapshot <id> --reply "<reply>"`. The command sets `approved_by_user` after rechecking the presentation. For edits, rejection or changed evidence, revise and present again.
 
 ---
 
@@ -83,10 +85,16 @@ Deck directory layout under `decks/<project-slug>/`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
    .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot [--no-motion] --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
+   .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --for-review --json
+   if ($LASTEXITCODE -ne 0) { throw "Pilot evidence is stale" }
    ```
 5. **Pre-Gate Critic Pass**. Dispatch a fresh, read-only Independent Critic with only the anchor sheet, spec, `references/failure-modes-checklist.md` and rendered PNGs. Apply all five red lines. Check remaining anchors against the full spec. Complete one internal review and correction round. Revalidate, rebuild, render and obtain fresh review after fixes. Clear red lines before presentation.
-6. **GATE 2 — MANDATORY PAUSE**: Show `05_qa/pages/` and `05_qa/contact_sheet.png` to the user, end your turn immediately, and **WAIT for explicit user approval** before Stage 4. Once approved, set `"pilot_approved_by_user": true` in `03_spec.json`.
+6. Bind the current packet and submit the Coordinator review per `references/orca-parallel-guide.md` and `references/issue-history.md`. Run `scripts/approvals.py show-2 decks/<slug>` only after correcting all blockers. Save the returned snapshot ID.
+7. **GATE 2 — MANDATORY PAUSE**. Display only the archived pilot contact sheet and pages returned by the command, labelled with original slide numbers. End your turn immediately and **WAIT for explicit user approval**.
+8. On a later turn, run `scripts/approvals.py approve-2 decks/<slug> --snapshot <id> --reply "<verbatim reply>"`. The CLI rechecks both gates and sets `pilot_approved_by_user`. Changed pilot inputs require a fresh build, render, independent review and presentation.
 
 ---
 
@@ -97,6 +105,7 @@ Deck directory layout under `decks/<project-slug>/`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
    .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> [--no-motion] --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
    ```
 
 ---
@@ -106,14 +115,15 @@ Deck directory layout under `decks/<project-slug>/`:
 1. Render every slide of `06_output/deck.pptx` to 16:9 PNGs and generate `05_qa/contact_sheet.png` + `05_qa/qa_report.json` (auto-populates `static_warnings`):
    ```powershell
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
    ```
 2. **Pre-Gate Critic Pass**. Dispatch a fresh, read-only Independent Critic with the same four inputs and the full-deck PNGs. Check all five red lines again and verify every anchor on screen.
 3. The Coordinator follows `references/failure-modes-checklist.md` independently. Inspect `static_warnings` and `05_qa/contact_sheet.png`, then open all flagged, dense, sparse, media, template and anchor pages in `05_qa/pages/`. Inspect every PNG for decks of at most 12 slides.
 4. The Coordinator records FM issues and summarizes semantic findings. Set `--status needs_fix` while any red line remains.
    ```powershell
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review [--issue SLIDE:FM-XX:DESC ...] [--clear-slide N ...] [--summary "..."] [--status passed|needs_fix|pending_visual_review] --json
+   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --render-id <id> --review-file decks\<slug>\review.json [--status passed|needs_fix|pending_visual_review] --json
    ```
-5. Fix affected slides in order (**content density → layout structure → decorative polish**). Revalidate, rebuild, render, repeat both inspections and record the new review. After **2 automated revision rounds**, report unresolved defects and withhold delivery.
+5. Fix affected slides in order (**content density → layout structure → decorative polish**). Revalidate, rebuild with `--auto-repair`, render, repeat both inspections and record the new review. After **2 automated revision rounds**, report unresolved defects and withhold delivery.
 6. Run the final QA gate before delivering `decks/<slug>/06_output/deck.pptx` (enforces `status == "passed"` and `p0_count == 0` by default; pass `--allow-pending` only for intermediate structural checks):
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json

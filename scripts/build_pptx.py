@@ -44,7 +44,10 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Emu
 
-from scripts import validate
+from scripts import contract_versions, motion_audit, release_evidence, validate
+from scripts.density import native_density
+from scripts.native_text import audit_native_text
+from scripts.claim_evidence import audit_claims
 from scripts.ppt_master_runtime import (
     REPO_ROOT,
     convert_svgs_to_native_pptx,
@@ -154,10 +157,12 @@ def _validate_spec_boundary(
     *,
     check_templates: bool,
     templates_root: Path,
+    allow_unapproved: bool,
 ) -> dict[str, Any]:
     try:
         issues = validate.validate_spec(
             spec_path,
+            allow_unapproved=allow_unapproved,
             templates_root=templates_root,
             check_templates=False,
         )
@@ -179,6 +184,7 @@ def _validate_spec_boundary(
         try:
             issues = validate.validate_spec(
                 spec_path,
+                allow_unapproved=allow_unapproved,
                 templates_root=templates_root,
                 check_templates=True,
             )
@@ -337,7 +343,7 @@ def _is_full_page_picture(shape: Any, slide_width: int, slide_height: int) -> bo
     )
 
 
-def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
+def inspect_pptx(pptx_path: Path, *, scenario: str = "live_talk") -> dict[str, Any]:
     """Return structural metrics proving native editable text and vector shapes."""
     prs = Presentation(str(pptx_path))
     slide_width = int(prs.slide_width or 0)
@@ -391,6 +397,8 @@ def inspect_pptx(pptx_path: Path) -> dict[str, Any]:
             {
                 "slide_number": index,
                 "text_count": len(texts),
+                "density": native_density(slide.element, scenario),
+                "motion": motion_audit.native_motion(slide.element),
                 "sample_texts": texts[:5],
                 "non_picture_shapes": non_picture,
                 "picture_shapes": pictures,
@@ -682,6 +690,7 @@ def build_deck(
     check_templates: bool = False,
     templates_root: str | Path | None = None,
     verbose: bool = False,
+    auto_repair: bool = False,
 ) -> dict[str, Any]:
     """Validate boundaries and assemble an editable native PPTX for a deck."""
     deck_path = Path(deck_dir).expanduser().resolve()
@@ -689,6 +698,42 @@ def build_deck(
         raise BuildError("Use either --slides or --pilot, not both")
     if not deck_path.is_dir():
         raise BuildError(f"Deck directory not found: {deck_path}")
+    try:
+        contract_versions.check_migration(deck_path)
+    except (ValueError, OSError) as exc:
+        raise BuildError(str(exc)) from exc
+    final = not pilot and slides is None and not allow_unapproved
+    repair_round = None
+    if auto_repair:
+        if not final:
+            raise BuildError("--auto-repair requires a production final")
+        from scripts.signoff import start_repair
+        try:
+            repair_round = start_repair(deck_path)
+        except (ValueError, OSError, KeyError) as exc:
+            raise BuildError(str(exc)) from exc
+    token = uuid.uuid4().hex
+    if final:
+        try:
+            release_evidence.start_final(deck_path, token)
+        except (ValueError, OSError) as exc:
+            raise BuildError(str(exc)) from exc
+    try:
+        result = _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
+                              check_templates, templates_root, verbose, token)
+        if auto_repair:
+            result["repair_round"] = repair_round
+        return result
+    except Exception as exc:
+        if final:
+            release_evidence.fail_final(deck_path, token, exc)
+        if isinstance(exc, BuildError):
+            raise
+        raise BuildError(str(exc)) from exc
+
+
+def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
+                   check_templates, templates_root, verbose, token):
     spec_path = deck_path / "03_spec.json"
     if not spec_path.is_file():
         raise BuildError(f"Deck spec not found: {spec_path}")
@@ -702,18 +747,28 @@ def build_deck(
         spec_path,
         check_templates=bool(check_templates),
         templates_root=templates_path,
+        allow_unapproved=allow_unapproved,
     )
+    try:
+        contract_versions.require_current(deck_path)
+    except (ValueError, OSError) as exc:
+        raise BuildError(str(exc)) from exc
+    outline_path = deck_path / "02_outline.json"
+    scenario = "live_talk"
+    if outline_path.is_file():
+        scenario = json.loads(outline_path.read_text(encoding="utf-8-sig")).get("scenario")
+        if not isinstance(scenario, str) or not scenario:
+            raise BuildError("02_outline.json: missing presentation scenario")
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
-    if (
-        not partial
-        and not allow_unapproved
-        and spec.get("pilot_approved_by_user") is not True
-    ):
-        raise BuildError(
-            "Gate 2 approval required for full deck assembly: 03_spec.json must set "
-            "pilot_approved_by_user=true (use --pilot or --slides before approval, "
-            "or pass --allow-unapproved for testing)."
-        )
+    purpose = "pilot" if pilot else "preview" if slides is not None else "final"
+    if not allow_unapproved and not outline_path.is_file():
+        raise BuildError("Gate 1: missing 02_outline.json")
+    if not partial and not allow_unapproved:
+        blockers = release_evidence.check_release(deck_path, "build")
+        if blockers:
+            raise BuildError(blockers)
+        if output is not None and Path(output).resolve() != deck_path / "06_output/deck.pptx":
+            raise BuildError("Production final requires 06_output/deck.pptx")
     slides_dir = deck_path / "04_slides"
     plans = [
         SlidePlan(
@@ -730,7 +785,6 @@ def build_deck(
     ]
     if not plans:
         raise BuildError("No slides selected for assembly")
-    _validate_selected_svgs(plans, canvas=spec["canvas"])
 
     output_root = deck_path / "06_output"
     if output is not None:
@@ -740,13 +794,55 @@ def build_deck(
         primary_path = primary_path.resolve()
     else:
         primary_path = (
-            output_root / ("pilot.pptx" if partial else "deck.pptx")
+            output_root / (f"{purpose}.pptx" if partial else "deck.pptx")
         ).resolve()
     backup_path = (
         primary_path.with_name(f"{primary_path.stem}_svg_backup.pptx")
         if backup
         else None
     )
+    if not partial and not allow_unapproved:
+        release_evidence.local(output_root / "deck.pptx")
+        release_evidence.local(output_root / "deck_svg_backup.pptx")
+    if allow_unapproved and (output_root / "review/builds/latest-final.json").exists():
+        release_evidence.protect_output(deck_path, primary_path, backup_path)
+    if partial:
+        try:
+            if allow_unapproved:
+                # Fixtures may target a temporary directory outside the project.
+                if primary_path.is_relative_to(output_root):
+                    release_evidence.protect_output(deck_path, primary_path, backup_path)
+            else:
+                release_evidence.protect_output(deck_path, primary_path, backup_path)
+        except ValueError as exc:
+            raise BuildError(str(exc)) from exc
+    attempt = None
+    try:
+        if not allow_unapproved:
+            attempt = release_evidence.BuildAttempt(deck_path, token, purpose,
+                                                    plans, primary_path)
+        _validate_selected_svgs(plans, canvas=spec["canvas"])
+        if attempt:
+            from scripts.layout_decision import check_layout_svg
+            for plan in plans:
+                errors = check_layout_svg(spec["slides"][plan.slide_number-1], plan.svg_path)
+                if errors:
+                    raise BuildError(errors)
+            attempt.capture(spec)
+        report = _assemble(spec, plans, slides_dir, primary_path, backup_path, token,
+                           motion, verbose, scenario, attempt)
+        if attempt:
+            attempt.finish(primary_path, backup_path, report)
+        return dict(report, purpose="fixture" if allow_unapproved else purpose, build_id=token)
+    except (ValueError, KeyError, OSError, ET.ParseError, BuildError) as exc:
+        if attempt:
+            attempt.fail(exc)
+        if isinstance(exc, BuildError):
+            raise
+        raise BuildError(str(exc)) from exc
+
+
+def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion, verbose, scenario, attempt):
     output_directory = primary_path.parent
     try:
         output_directory.mkdir(parents=True, exist_ok=True)
@@ -755,7 +851,6 @@ def build_deck(
             f"Cannot create output directory {output_directory}: {exc}"
         ) from exc
 
-    token = uuid.uuid4().hex
     temp_deck = _temporary_pptx_path(primary_path, token)
     temp_backup = (
         _temporary_pptx_path(backup_path, token) if backup_path is not None else None
@@ -803,17 +898,56 @@ def build_deck(
             )
 
         notes_written = _finalize_deck_notes(temp_deck, plans)
+        if attempt:
+            attempt.package_sha256 = release_evidence.file_digest(temp_deck)
+        try:
+            native_text = audit_native_text(temp_deck, [(p.slide_number, p.svg_path) for p in plans])
+        except ValueError as exc:
+            raise BuildError(f"Native text audit failed: {exc}") from exc
+        if native_text["errors"]:
+            raise BuildError(native_text["errors"])
+        outline_path = slides_dir.parent / "02_outline.json"
+        claim_evidence = {"errors": [], "manual_review": [], "landings": []}
+        outline = {}
+        if outline_path.exists():
+            outline = release_evidence.read(outline_path)
+            if attempt:
+                release_evidence.check_approved_sizes(outline, plans, native_text)
+            claim_evidence = audit_claims(slides_dir.parent, outline,
+                                          spec, [p.slide_number for p in plans], native_text)
+            if claim_evidence["errors"]:
+                raise BuildError(claim_evidence["errors"])
+        from scripts.contrast import audit_contrast
+        contrast = audit_contrast(temp_deck, [(p.slide_number, p.svg_path) for p in plans], native_text)
+        if contrast["errors"]:
+            raise BuildError(contrast["errors"])
+        from scripts.numeric_evidence import audit_numeric_evidence
+        numeric = audit_numeric_evidence(slides_dir.parent, spec, [p.slide_number for p in plans],
+                                         native_text, temp_deck)
+        if numeric["errors"]:
+            raise BuildError(numeric["errors"])
+        claim_evidence["numeric_checks"] = numeric["checks"]
+        claim_evidence["manual_review"].extend(numeric["manual_review"])
         if motion_enabled:
             try:
                 validate_animation_package(temp_deck)
             except Exception as exc:
                 raise BuildError(f"Animation package validation failed: {exc}") from exc
         transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
-        deck_info = inspect_pptx(temp_deck)
+        if spec["schema_version"] == contract_versions.DEVELOPMENT:
+            from scripts.media_slots import check_media
+            check_media(slides_dir.parent, spec, pages=[p.slide_number for p in plans], package=temp_deck)
+        deck_info = inspect_pptx(temp_deck, scenario=scenario)
         if deck_info["slide_count"] != len(plans):
             raise BuildError(
                 f"Assembled deck has {deck_info['slide_count']} slide(s), "
                 f"expected {len(plans)}"
+            )
+        motion_report = {}
+        if motion_enabled:
+            motion_report["motion_audit"] = motion_audit.native_summary(
+                spec, outline, [p.slide_number for p in plans],
+                (item["motion"] for item in deck_info["slides"]),
             )
 
         if backup_path is not None and temp_backup is not None:
@@ -825,11 +959,15 @@ def build_deck(
                 height_px=int(canvas["height_px"]),
                 theme=spec["theme"],
             )
+            if attempt:
+                attempt.backup_sha256 = release_evidence.file_digest(temp_backup)
             _verify_backup(temp_backup, plans)
 
-        os.replace(temp_deck, primary_path)
-        if backup_path is not None and temp_backup is not None:
-            os.replace(temp_backup, backup_path)
+        if attempt:
+            attempt.recheck()
+        from scripts.publish_pair import publish_pair
+        expected = (attempt.package_sha256, getattr(attempt, "backup_sha256", None)) if attempt else None
+        publish_pair(temp_deck, primary_path, temp_backup, backup_path, expected=expected)
     except OSError as exc:
         raise BuildError(f"Cannot publish PPTX output: {exc}") from exc
     finally:
@@ -847,10 +985,16 @@ def build_deck(
         "backup_path": str(backup_path) if backup_path is not None else None,
         "slide_count": len(plans),
         "slides_built": [plan.slide_number for plan in plans],
+        "native_text": native_text,
+        "contrast": contrast,
+        "claim_evidence": claim_evidence,
+        "density": [{"slide_number": plan.slide_number, **item["density"]}
+                    for plan, item in zip(plans, deck_info["slides"])],
         "notes_written": notes_written,
         "is_native_editable": bool(deck_info["is_native_editable"]),
         "transitions_applied": transitions_applied,
         "animated_slides": animated_slides,
+        **motion_report,
     }
 
 
@@ -909,6 +1053,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the machine-readable assembly report",
     )
+    parser.add_argument("--auto-repair", action="store_true", help="Consume one of two reviewed final repair rounds")
     parser.add_argument("--verbose", action="store_true", help="Enable converter diagnostics")
     return parser
 
@@ -920,7 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
         report = build_deck(
             args.deck_dir,
             slides=args.slides,
-            pilot=args.pilot,
+            pilot=args.pilot, auto_repair=args.auto_repair,
             allow_unapproved=bool(args.allow_unapproved),
             output=args.output,
             backup=not args.no_backup,
@@ -962,6 +1107,8 @@ def main(argv: list[str] | None = None) -> int:
             "Native editable: "
             + ("yes" if report["is_native_editable"] else "no")
         )
+        for warning in report.get("motion_audit", {}).get("warnings", []):
+            print(f"WARNING [{warning['code']}] {motion_audit.warning_message(warning)}", file=sys.stderr)
     return 0
 
 

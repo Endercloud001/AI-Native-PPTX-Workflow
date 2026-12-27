@@ -1,0 +1,71 @@
+"""Read-only recovery advice. Never replace user approvals or review decisions."""
+import argparse
+import json
+from pathlib import Path
+import sys
+
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.approvals import gate1_record, gate2_record, local, read
+from scripts.contract_versions import require_current
+from scripts.render_evidence import check_render
+from scripts.release_evidence import check_release
+from scripts.validate import validate_qa
+
+
+def inspect_delivery(deck):
+    deck = Path(deck).resolve()
+    result = {"next_step": "gate1", "blockers": [], "history": "06_output/review/issue_history.json"}
+    try:
+        require_current(deck)
+        gate1_record(deck, read(deck / "02_outline.json"))
+        result["next_step"] = "gate2"
+        try:
+            gate2_record(deck)
+        except ValueError as exc:
+            if "Gate 1" in str(exc):
+                result["next_step"] = "gate1"
+            raise
+        result["next_step"] = "build"
+        if errors := check_release(deck, "render"):
+            result["blockers"] = errors
+            return result
+        from scripts.issue_history import _ledger
+
+        archive = deck / "06_output/review"
+        build = read(archive / "builds/current-final.json")["build_id"]
+        rejected = local(archive / "rejected" / (build + ".json"))
+        if rejected.exists():
+            result["blockers"].extend(read(rejected)["open_red_lines"])
+        _, history = _ledger(deck)
+        for key, issue in history["unresolved"].items():
+            if issue["severity"] == "P0" and issue["build_id"] == build:
+                result["blockers"].append(f"slide {issue['slide_number']}: {key} {issue['description']}")
+        if result["blockers"]:
+            return result
+        result["next_step"] = "render"
+        report = read(deck / "05_qa/qa_report.json")
+        check_render(deck, report, purposes=("final",))
+        result["next_step"] = "review"
+        result["blockers"] = [e.message for e in validate_qa(deck)]
+        if not result["blockers"]:
+            result["next_step"] = "deliver"
+    except (KeyError, OSError, ValueError, TypeError, IndexError) as exc:
+        result["blockers"].append(str(exc))
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("deck", type=Path)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args()
+    result = inspect_delivery(args.deck)
+    print(json.dumps(result, ensure_ascii=False) if args.json else
+          "\n".join([result["next_step"], *result["blockers"], result["history"]]))
+    return 0 if args.deck.is_dir() else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

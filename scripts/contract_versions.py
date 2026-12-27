@@ -1,0 +1,104 @@
+"""Version guard shared by project readers and writers. No implicit upgrades."""
+import hashlib
+import json
+from pathlib import Path
+import re
+
+CURRENT = "1.1"
+DEVELOPMENT = "1.2"
+CONTRACTS = Path(__file__).resolve().parents[1] / "contracts"
+FILES = {"02_outline.json": "outline", "03_spec.json": "spec",
+         "05_qa/qa_report.json": "qa_report"}
+
+
+def schema_dir(version):
+    return CONTRACTS / "v1.2" if version == DEVELOPMENT else CONTRACTS
+
+
+def project_version(deck, *, spec=None, report=None):
+    """Only an explicit project contract selects the development format."""
+    paths = [spec, *((deck / name) for name in FILES if deck), report]
+    for path in paths:
+        if path and path.is_file():
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
+            if isinstance(data, dict) and data.get("schema_version") == DEVELOPMENT:
+                return DEVELOPMENT
+            return CURRENT
+    return CURRENT
+
+
+def check_migration(deck, *, expected=None, structural=False):
+    """Reject historical roots and detect a live tree swapped across batches."""
+    deck = deck.resolve()
+    if any(part.casefold() in {".slot-migration", ".migration"} for part in deck.parts):
+        if structural and deck.name in ("stage", "restore"):
+            return
+        raise ValueError(f"Read-only migration history cannot be a live project: {deck}")
+    marker = deck / ".slot-migration/current.json"
+    binding = deck / "06_output/.slot-migration-active.json"
+    if not marker.exists() and not marker.is_symlink():
+        if binding.exists() or binding.is_symlink():
+            raise ValueError("Missing .slot-migration/current.json for upgraded output")
+        return
+    if marker.resolve() != marker or binding.resolve() != binding:
+        raise ValueError("Redirected slot migration state")
+    state = json.loads(marker.read_text(encoding="utf-8-sig"))
+    phase = state.get("phase") if isinstance(state, dict) else None
+    if phase not in ("active", "rolled_back"):
+        raise ValueError(f"Incomplete 1.2 migration ({phase!r}). Run migrate_slots.py --recover")
+    token = state.get("batch_id")
+    if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+        raise ValueError("Invalid migration batch")
+    manifest = marker.parent / token / "manifest.json"
+    if manifest.resolve() != manifest or hashlib.sha256(manifest.read_bytes()).hexdigest() != state.get("manifest_sha256"):
+        raise ValueError("Different slot migration manifest")
+    if (expected or project_version(deck)) != ("1.2" if phase == "active" else "1.1"):
+        raise ValueError("Project version disagrees with its migration batch")
+    if phase == "active":
+        label = {k: state[k] for k in ("batch_id", "manifest_sha256")}
+        if not binding.is_file() or label != json.loads(binding.read_text(encoding="utf-8-sig")):
+            raise ValueError("Missing or changed active slot migration binding")
+    elif binding.exists():
+        raise ValueError("Rolled-back project still has active 1.2 output")
+
+
+def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=None, structural=False):
+    if deck:
+        try:
+            check_migration(deck, expected=expected, structural=structural)
+        except (OSError, ValueError) as exc:
+            yield deck / ".slot-migration/current.json", str(exc)
+            return
+    expected = expected or project_version(deck, spec=spec, report=report)
+    paths = {deck / name: kind for name, kind in FILES.items()} if deck else {}
+    if spec:
+        paths[spec] = "spec"
+    if report:
+        paths[report] = "qa_report"
+    for path, kind in paths.items():
+        if path == exclude or not path.is_file():
+            continue
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        version = data.get("schema_version") if isinstance(data, dict) else None
+        if version != expected:
+            yield path, f"Expected {expected}, found {version!r}. Legacy projects are read-only."
+            continue
+        schema = json.loads((schema_dir(version) / f"{kind}.schema.json").read_text(encoding="utf-8"))
+        extra = set(data) - schema["properties"].keys()
+        if extra:
+            yield path, f"Unknown top-level fields: {sorted(extra)}"
+    if deck:
+        for name in ("media_manifest.json", "assets_manifest.json"):
+            path = deck / "04_slides/assets" / name
+            if path.is_file():
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                value = data.get("schema_version") if isinstance(data, dict) else None
+                if (expected == DEVELOPMENT and value != DEVELOPMENT) or (
+                        expected == CURRENT and value == DEVELOPMENT):
+                    yield path, f"Media manifest version {value!r} does not match project {expected}"
+
+
+def require_current(deck, *, report=None, spec=None):
+    errors = [f"{path}: {msg}" for path, msg in project_conflicts(deck, report=report, spec=spec)]
+    if errors:
+        raise ValueError(" | ".join(errors))

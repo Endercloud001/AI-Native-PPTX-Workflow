@@ -69,13 +69,25 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
    ```
    - 脚本会自动拦截编号不连续、非结构页缺少真实 `source_refs`，以及连续 `>= 4` 页 `high` 密度排布。
-2. **Gate 1 人工确认清单**：此时 Agent 会暂停并向你展示逐页大纲，请重点确认：
+2. 主控按 [来源核对规则](../references/source-research-contract.md) 登记每页的 `required_claims`，为原文数表中未采用的条目在 `source_decisions` 说明理由。运行以下命令，保存结果中的 `snapshot`，逐页展示原文依据、必留数字、单位、时间范围和限制，列出全部差异及取舍，然后立即停下。
+   ```powershell
+   .\.venv\Scripts\python.exe -X utf8 scripts\approvals.py show-1 "decks\<slug>"
+   ```
+   确认时逐项核对
    - **总页数与叙事主线**是否符合汇报时长与听众预期；
    - **每页 `action_title`** 是否为直接表达结论的完整句，而非“背景介绍”“方案概述”这类空泛名词；
    - **来源覆盖与密度节奏**是否合理（高密度数据页与低密度缓冲页交替）。
-3. 你明确回复同意（或修改满意）后，Agent 将 `02_outline.json` 中的 `"approved_by_user"` 设为 `true`（未审批时，后续 `validate.py spec --outline` 会硬拦截）。
+3. 下一轮收到明确批准，主控将原话和展示编号分别放入 `$reply`、`$snapshot`。若要求修改，先改稿再展示。主控不得代填同意。命令重新核对大纲、来源和锚点，成功后才写入批准记录及 `approved_by_user`。
+   ```powershell
+   .\.venv\Scripts\python.exe -X utf8 scripts\approvals.py approve-1 "decks\<slug>" --snapshot $snapshot --reply $reply
+   ```
+   可直接回复“同意”“确认通过”或“批准大纲”。脚本拒绝含修改条件的回复。
 
 ### Stage 3：模板拆解、规格锁定与过 Gate 2（人工锁视觉）
+
+门 1 通过后，按大纲逐页保留行动式标题和每条 `key_points` 原文。每条要点在 `blocks[].content` 中占一个完整值，在 SVG 中用一个 `text` 承载，可用 `tspan` 换行。修改标题、主张或页序须重新展示大纲。
+
+`--pilot` 默认写入 `06_output/pilot.pptx`，`--slides 1-3` 默认写入 `06_output/preview.pptx`，即使三页全选也只能预览。自定义输出放在本项目 `06_output` 内，避开正式包、备份和 `review` 目录。按构建返回的 `build_id` 在 `06_output/review/builds` 查原页、用途、输入及成品摘要。失败或中断后先排查该次记录，禁止用旧文件继续交付。
 
 1. **可选：拆解用户 `.pptx` 模板、跨模板检索与离线提取**  
    若已将参考模板放到 `templates/_inbox/<file>.pptx`，先拆解到 `templates/<template-name>/`（自动产出去重后的 `elements/el_<hash12>.svg`、`elements_index.json` 与外链 `assets/img_<hash12>.<ext>`；外部模板 `< 12px` 小字号记入 `brand.json` 的 `small_font_warnings` 不再阻断导入，新制稿件仍严格拦截 `FM-01`）。推荐先用 `search` 检索去重后的唯一素材，再用 `extract-element --copy-assets-to` 迁移依赖图片（或 `--embed-images` 内嵌），确保移走源模板后仍可离线编辑和构建：
@@ -135,7 +147,8 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    - 主色/辅色、字体阶梯与留白比例是否符合预期；
    - 标题、正文、卡片与页脚的对齐与对比度是否清晰；
    - 若复用企业模板，页眉/装饰元素与品牌色调是否还原准确。
-6. 你明确批准后，Agent 将 `03_spec.json` 中的 `"pilot_approved_by_user"` 设为 `true`（未批准时，全量 `build_pptx.py` 会硬拦截）。
+6. 主控按[独审交接](../references/orca-parallel-guide.md)和[处置历史](../references/issue-history.md)提交本轮逐页复看。红线或 P0 未清，先返修、重建并重新独审。运行 `scripts\approvals.py show-2 "decks\<slug>"` 归档已核对的包、实图和记录，展示返回的联系表及原页，立即停下。
+7. 你看过样页并明确回复“批准样稿”或“同意”后，主控才运行 `scripts\approvals.py approve-2 "decks\<slug>" --snapshot $snapshot --reply $reply`，参数分别使用展示编号和回复原文。样稿或素材变更、归档缺失均需回到门 2。改变主张先回门 1。
 
 ### Stage 4：按页码分工，主控统一组装
 
@@ -163,14 +176,12 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    - 先检查 `05_qa/qa_report.json` 中的 `static_warnings`（如 `TEMPLATE_NAME_LEAK_WARNING`），再结合 `05_qa/contact_sheet.png` 对每一页被标记的或高密度的 `05_qa/pages/slide_NN.png` 进行逐页多模态放大核验。
    - 再由新的只读审稿人核对全稿配图、语义色、图表单位和量级、卡片文案、模板名及核心锚点覆盖。主控记录问题和复查结果。
    - 对照 `references/failure-modes-checklist.md` 的 8 类失败模式（`FM-01`–`FM-08`），发现问题时必须遵守修复铁律：**先删减内容密度 → 再调版式结构 → 最后微调装饰**，严禁把字号缩到 `12px`/`12pt` 以下掩盖溢出；仅修改缺陷页 SVG 后重跑校验、组装与渲染（最多 2 轮自动返工）。
-3. **原子记录巡检结果（支持幂等去重）**：
+3. 主控按[逐页复看规则](../references/orca-parallel-guide.md)核对本轮 PNG 和告警，将五条红线、锚点落点与[问题处置](../references/issue-history.md)写入项目内的 `review.json`。下面的命令只在明确请求签收时使用。省略 `--status passed` 只登记审查。
    ```powershell
-   # 记录缺陷（同一页重复提交相同 (code, severity, description) 会自动去重，不虚增 p0_count）
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --issue 4:FM-01:"副标题超出右侧边框" --summary "第 4 页需精简文案" --json
-
-   # 修复并重渲染核验无误后清零该页缺陷并置为 passed
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --clear-slide 4 --summary "全部页面通过视觉验收，零 P0 缺陷" --status passed --json
+   .\.venv\Scripts\python.exe scripts\render_qa.py "decks\<slug>" --record-review --render-id $renderId --review-file "decks\<slug>\review.json" --status passed --json
+   if ($LASTEXITCODE -ne 0) { throw "Review rejected" }
    ```
+   未解决的红线或 P0 会保留 `needs_fix`。每次自动返修用 `build_pptx.py "decks\<slug>" --auto-repair`，重新出图、独审和复看。两轮后仍未解决，按原页列出阻断项并停下。
 4. **终审 QA 门禁校验**：
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json
@@ -180,7 +191,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      ```powershell
      .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --allow-pending --json
      ```
-5. **清理临时与缓存产物（默认只预览不删除）**：  
+5. **清理与恢复**。清理会让本轮签收失效，预览中的 `invalidated_renders` 列出将标记失效的记录。两门批准、样稿归档、问题历史和正式包均保留。用 `scripts/recover_delivery.py "decks/<slug>" --json` 查最早需要恢复的步骤。仅缺图证可直接重渲染，随后重新独审、复看和显式签收。未解决的红线与同包 P0 仍须先修稿重建。
    确认 `decks/<slug>/06_output/deck.pptx` 交付无误后，可用 `scripts/clean.py` 安全清理渲染图、样页与缓存：
    ```powershell
    # 1. 默认 dry-run：仅列出将清理的白名单路径与预计释放字节数，绝不删除任何文件
@@ -250,9 +261,62 @@ $env:GEMINI_API_KEY = "<your-key>"
 
 | 报错现象 | 原因 | 解决方法 |
 | :--- | :--- | :--- |
-| `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 完成 Gate 1 审阅并确认后再设为 `true`（生产流程禁止使用 `--allow-unapproved`） |
+| `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 用 `show-1` 重新展示，再按回复运行 `approve-1`。单改布尔值没有批准效力 |
 | `build_pptx.py` 全量组装被拒 | `03_spec.json` 中 `"pilot_approved_by_user"` 不为 `true` | 先运行 `--pilot` 渲染样页完成 Gate 2 确认后再设为 `true` |
 | `validate.py qa` 退出非 0 | `qa_report.json` 仍为 `pending_visual_review` 或 `needs_fix`，或仍有 `p0_count > 0` | 看图验收并通过 `render_qa.py --record-review --status passed` 闭环；中间态校验请显式加 `--allow-pending` |
 | 正文页触发 `SHORT_SPEAKER_NOTES_WARNING` | 备注缺失或不足 25 个有效字符 | 补充讲解所需的数字口径或上下文 |
 | `validate.py svg` 拦截径向渐变 | 焦点越界、半径非正或色标少于两个 | 按转换器返回的诊断修改 `<radialGradient>`，再跑 SVG 校验 |
 | `validate.py svg --spec` 拦截 | SVG `viewBox` 与 `03_spec.json` `canvas` 不一致、`<image>` 路径越界、字号 `< 12px` 或含禁用滤镜 | 按报错路径与错误码修正对应 `04_slides/slide_NN.svg` 后重检；若是在单独校验引用 `../assets/` 的模板 SVG，需补充 `--asset-root templates\<name>` |
+
+## 4. 实验记录样表 · 中断交接
+
+交接前先停写。主控在目标项目根目录准备 `before.json`，恢复时另存 `after.json`。下例是三页合成项目的填表样例，模型名和耗时均为示意值。人员 ID 要与当轮独审包一致，换模型只改 `model`。
+
+```json
+{
+  "task_id": "trial-17",
+  "active_seconds": 70,
+  "waiting_seconds": 40,
+  "revision_budget": {"limit": 3, "used": 1},
+  "roles": [
+    {"role": "coordinator", "id": "Owner", "model": "fixture-1", "pages": [], "writes": []},
+    {"role": "researcher", "id": "Research", "model": "fixture-1", "pages": [], "counterexample": "01_sources/counterexample.png", "writes": ["01_sources/KEY_FACTS_ANCHOR.md", "01_sources/counterexample.png"]},
+    {"role": "art_director", "id": "Designer", "model": "fixture-1", "pages": [1, 2], "writes": []},
+    {"role": "author", "id": "Writer", "model": "fixture-1", "pages": [3], "writes": ["04_slides/slide_03.svg"]},
+    {"role": "critic", "id": "Critic", "model": "fixture-1", "pages": [], "writes": []}
+  ]
+}
+```
+
+研究者须交非空的必留项文档，并在 `counterexample` 指向可解码的反例图。首次登记时两份文件均须列入研究者的 `writes`。多人制作样页时，每人填一条 `art_director`，原页不能重复。例如主控返修样页 2，就把上例的 `[1, 2]` 拆成 `Designer` 领 `[1]`、`Owner` 领 `[2]`，独审包列出全部实际制页者。门 2 有效后，作者才可互斥领取其余原页。主控独占大纲、规格、构建、渲染和签收。独审不能兼任研究者、制页者或主控，另开只读隔离会话，只给[职责指南](../references/orca-parallel-guide.md)规定的四类附件。交接记录留在主控侧。
+
+```powershell
+$deck = "decks\<slug>"
+$result = .\.venv\Scripts\python.exe scripts\handoff.py $deck --record before.json --json
+if ($LASTEXITCODE -ne 0) { throw ($result -join "`n") }
+$before = $result | ConvertFrom-Json
+$before.id
+# 恢复时从上次记录取回 64 位 ID，填好 after.json 后运行
+.\.venv\Scripts\python.exe scripts\handoff.py $deck --record after.json --before $before.id --json
+if ($LASTEXITCODE -ne 0) { throw "交接复核失败，请按上方错误修正登记。" }
+```
+
+| 核对项 | 中断前 | 恢复后 |
+| --- | --- | --- |
+| 提交与入口技能 | `snapshot.commit` 和 `skills` 三份 SHA-256 | 核对提交及技能差异，镜像失配即停止 |
+| 原页、角色和模型版本 | 样页 1、2，作者领原页 3 | 换模型后复核 `owners`，重复领页或自审即停止 |
+| 素材与写入 | `files` 中的原件、反例图、清单及 SVG 摘要 | 对照 `changes.files`，各角色在 `writes` 中列新增、修改的相对路径，另用 `deletes` 列出上次有、本次已删的文件 |
+| 人工修订预算、累计活跃与等待 | 已用 1/3 轮，70 秒、40 秒 | 例示为 1/3 轮，70 秒、70 秒。自动返修轮次另查 `evidence.repairs` |
+| 两门、构建、图证与历史结论 | 保存 `id` 和 `evidence` | 查 `recovery.valid`、`next_step`、`redo` 和 `blockers`。丢失原页 3 的 PNG 后要重渲染、独审与签收 |
+
+同一 `task_id` 仅首次登记可省略 `--before`。每次成功后保存返回的 `id`，下次使用本任务最新的 ID。活跃秒数、等待秒数和已用修订轮次均为累计值。脚本逐条核验 `.handoff/<id>.json`，并在 `.handoff/heads/` 按任务另存最新 ID。旧档没有索引时仍按 `previous` 追溯。记录断裂、分叉或与索引冲突时停止，先从备份还原交接记录。
+
+人员、模型、工时和写入者由主控登记，脚本核对文件字节和授权范围，不能识别实际操作键盘的人。当前独审包在待审时也要核对 `creators`。换人领页不会改掉现有 SVG 的作者。开发副本从 1.1 迁至 1.2 后，先清空作者领页和写入列表，按同一任务 ID 核对迁移前后清单，从门 1 重启。自动添加图片槽位标记后，原作者仍不能独审该页。旧报告留作追溯，交接命令无签收权限。
+
+**人工观察单列。** 另记实机、原页、审查者、画面证据及退回意见。用鲸鱼照片解释“养鱼”软件的反例，须由独立审查者看图判断，并指出哪张产品界面能证明功能。自动化测试不计入这项实测。
+
+### T20 真机反例记录
+
+2026 年 12 月 27 日，研究者 `trialresearch` 提供“设置投喂计划”和“查看投喂记录”两项事实，以及 [NOAA Fisheries 的座头鲸照片](https://www.fisheries.noaa.gov/species/humpback-whale)。美术负责人 `t20art` 将照片放在原页 1 右侧。主控用 WPS COM 渲染 1920 × 1080 的诊断页，批次为 `c05e04c580ac4f21aacac7db0e4b3e7a`。
+
+独审 `featurecritic` 只收到事实锚点、规格、检查表和实图。两项文字都可读，但图中只有跃出海面的鲸，无法核实软件功能。独审退回原页 1，要求展示能看清投喂计划和投喂记录两个入口的产品界面。主控复看联系表和原图后维持退回结论。此例只测错误画面能否被识别，未取得交付签收。

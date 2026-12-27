@@ -1,4 +1,5 @@
 """Stage 5 CLI contracts and live desktop integration."""
+import hashlib
 import json
 import shutil
 import subprocess
@@ -52,7 +53,7 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
     out = tmp_path / "05_qa"
     report = json.loads((out / "qa_report.json").read_text("utf-8"))
     assert report == json.loads(result.stdout)
-    assert report["schema_version"] == "1.0"
+    assert report["schema_version"] == "1.1"
     assert report["pptx_path"] == "../06_output/deck.pptx"
     assert report["renderer"] in qa.ENGINES.values()
     assert bool(report["fallback_warning"]) == (report["renderer"] != "powerpoint_com")
@@ -65,7 +66,7 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
     for n, record in enumerate(report["pages"], 1):
         path = out / "pages" / f"slide_{n:02d}.png"
         assert record == dict(slide_number=n, png_path=f"pages/{path.name}", width=1920,
-                              height=1080, non_blank=True, issues=[])
+                              height=1080, non_blank=True, issues=[], png_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         with Image.open(path) as image:
             assert image.format == "PNG" and image.size == (1920, 1080)
             assert image.convert("RGB").getcolors(2) is None
@@ -73,7 +74,7 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
             assert (blue > red) == (n == 1)
     assert report["contact_sheet_path"] == "contact_sheet.png"
     with Image.open(out / report["contact_sheet_path"]) as sheet:
-        assert sheet.size == (1008, 366)
+        assert sheet.size == (1008, 398)
         sheet.verify()
 
 
@@ -93,13 +94,13 @@ def test_reviewed_deck_survives_move(monkeypatch, deck, tmp_path):
     assert report["pptx_path"] == "../06_output/deck.pptx"
     assert report["contact_sheet_path"] == "contact_sheet.png"
     assert [p["png_path"] for p in report["pages"]] == ["pages/slide_01.png", "pages/slide_02.png"]
-    assert qa.main([str(original), "--record-review", "--status", "passed"]) == 0
+    assert qa.main([str(original), "--record-review", "--status", "passed"]) == 1
     moved = tmp_path / "迁移后 deck"
     shutil.move(original, moved)
     reviewed = json.loads((moved / "05_qa/qa_report.json").read_text("utf-8"))
     for field in ("pptx_path", "contact_sheet_path", "pages"):
         assert reviewed[field] == report[field]
-    result = subprocess.run([sys.executable, validate.__file__, "qa", str(moved), "--json"],
+    result = subprocess.run([sys.executable, validate.__file__, "qa", str(moved), "--allow-pending", "--json"],
                             capture_output=True, timeout=30)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert json.loads(result.stdout)["ok"]
@@ -194,7 +195,7 @@ def test_reject_bad_exports(monkeypatch, deck, error):
 
 
 @pytest.mark.parametrize("count,size,cols", [
-    (1, (512, 366), 1), (2, (1008, 366), 2), (5, (1504, 652), 3),
+    (1, (512, 398), 1), (2, (1008, 398), 2), (5, (1504, 716), 3),
 ])
 def test_contact_sheet(tmp_path, count, size, cols):
     paths = []
@@ -208,9 +209,10 @@ def test_contact_sheet(tmp_path, count, size, cols):
         assert sheet.crop((0, 0, size[0], 64)).getcolors(2) is None
         badges = set()
         for i in range(count):
-            x, y = 16 + i % cols * 496, 80 + i // cols * 286
+            x, y = 16 + i % cols * 496, 80 + i // cols * 318
             assert sheet.getpixel((x + 240, y + 135)) == (30*i, 100, 80)
-            badge = sheet.crop((x + 10, y + 10, x + 50, y + 30))
+            assert sheet.crop((x, y, x+480, y+270)).getcolors(1) is not None
+            badge = sheet.crop((x, y+270, x+54, y+301))
             assert badge.getcolors(2) is None
             badges.add(badge.tobytes())
         assert len(badges) == count
@@ -281,7 +283,7 @@ def _make_qa_report(base_dir: Path, slide_count: int = 2, *, nested: bool = True
     sheet = qa_dir / "contact_sheet.png"
     Image.new("RGB", (512, 366), "#dce3ec").save(sheet)
     report = dict(
-        schema_version="1.0",
+        schema_version="1.1",
         pptx_path=str(base_dir / "06_output" / "deck.pptx"),
         renderer="wps_com",
         fallback_warning="Rendered by wps_com. Recheck fonts and line breaks in PowerPoint.",
@@ -323,7 +325,7 @@ def test_record_visual_review_source_resolution_and_schema(tmp_path):
     r1 = qa.record_visual_review(deck_dir)
     assert set(r1.keys()) == EXPECTED_REQUIRED_KEYS | {"reviewed_at"}
     assert datetime.fromisoformat(r1["reviewed_at"]).tzinfo is not None
-    assert r1["status"] == "passed"
+    assert r1["status"] == "pending_visual_review"
     assert r1["p0_count"] == 0 and r1["p1_count"] == 0
 
     # 2. Source as 05_qa directory, with summary
@@ -337,7 +339,7 @@ def test_record_visual_review_source_resolution_and_schema(tmp_path):
         issues=[{"slide_number": 2, "code": "FM-06", "description": "Icon used instead of chart"}],
     )
     assert r3["p0_count"] == 0 and r3["p1_count"] == 1
-    assert r3["status"] == "passed"
+    assert r3["status"] == "pending_visual_review"
     assert r3["pages"][1]["issues"] == [
         {"code": "FM-06", "severity": "P1", "description": "Icon used instead of chart"}
     ]
@@ -382,18 +384,15 @@ def test_record_visual_review_default_severities_and_overrides(tmp_path):
     # Override FM-05 (default P1) -> P0, and FM-01 (default P0) -> P1
     deck_dir2 = tmp_path / "override_deck"
     _make_qa_report(deck_dir2, slide_count=2)
-    r_p1 = qa.record_visual_review(
-        deck_dir2,
-        issues=[{"slide_number": 1, "code": "FM-01", "severity": "P1", "description": "Minor clip"}],
-    )
-    assert r_p1["p0_count"] == 0 and r_p1["p1_count"] == 1
-    assert r_p1["status"] == "passed"
+    for code in ("FM-01", "FM-04"):
+        with pytest.raises(ValueError, match="P0"):
+            qa.record_visual_review(deck_dir2, issues=[f"1:{code}:P1:Cannot demote"])
 
     r_p0 = qa.record_visual_review(
         deck_dir2,
         issues=[{"slide_number": 2, "code": "FM-05", "severity": "P0", "description": "Nearly blank"}],
     )
-    assert r_p0["p0_count"] == 1 and r_p0["p1_count"] == 1
+    assert r_p0["p0_count"] == 1 and r_p0["p1_count"] == 0
     assert r_p0["status"] == "needs_fix"
 
 
@@ -419,7 +418,7 @@ def test_record_visual_review_clear_slides_and_recount(tmp_path):
         summary="Fixed overflow on slide 1",
     )
     assert r2["p0_count"] == 0 and r2["p1_count"] == 2
-    assert r2["status"] == "passed"
+    assert r2["status"] == "pending_visual_review"
     assert r2["pages"][0]["issues"] == [
         {"code": "FM-05", "severity": "P1", "description": "Slightly underfilled"}
     ]
@@ -430,7 +429,7 @@ def test_record_visual_review_clear_slides_and_recount(tmp_path):
     # Clear both slides -> 0 issues
     r3 = qa.record_visual_review(deck_dir, clear_slides=[1, 2])
     assert r3["p0_count"] == 0 and r3["p1_count"] == 0
-    assert r3["status"] == "passed"
+    assert r3["status"] == "pending_visual_review"
     assert all(page["issues"] == [] for page in r3["pages"])
 
 
@@ -539,10 +538,10 @@ def test_cli_record_review_flags_and_issues_json(tmp_path, capsys):
     ])
     assert rc2 == 0
     stdout2 = capsys.readouterr().out
-    assert "passed" in stdout2
+    assert "pending_visual_review" in stdout2
     final_report = json.loads(report_path.read_text("utf-8"))
     assert final_report["p0_count"] == 0 and final_report["p1_count"] == 2
-    assert final_report["status"] == "passed"
+    assert final_report["status"] == "pending_visual_review"
     assert final_report["pages"][1]["issues"] == []
 
 
@@ -634,7 +633,7 @@ def test_record_visual_review_deduplicates_issues_idempotently(tmp_path, capsys)
     extra_json = json.dumps([
         {"slide_number": 1, "code": "FM-05", "description": "slightly sparse"},
         {"slide_number": 1, "code": "FM-01", "description": "overflow"},
-        {"slide_number": 1, "code": "FM-01", "severity": "P1", "description": "overflow"},
+        {"slide_number": 1, "code": "FM-07", "severity": "P1", "description": "inconsistent spacing"},
         {"slide_number": 2, "code": "FM-01", "description": "overflow"},
     ])
     assert qa.main([
@@ -651,7 +650,7 @@ def test_record_visual_review_deduplicates_issues_idempotently(tmp_path, capsys)
     assert third["pages"][0]["issues"] == [
         {"code": "FM-01", "severity": "P0", "description": "overflow"},
         {"code": "FM-05", "severity": "P1", "description": "slightly sparse"},
-        {"code": "FM-01", "severity": "P1", "description": "overflow"},
+        {"code": "FM-07", "severity": "P1", "description": "inconsistent spacing"},
     ]
     assert third["pages"][1]["issues"] == [
         {"code": "FM-01", "severity": "P0", "description": "overflow"},
@@ -692,10 +691,10 @@ def test_render_qa_populates_and_preserves_static_warnings(monkeypatch, tmp_path
     assert report["static_warnings"][0]["slide_number"] == 1
     assert validate.validate_qa(deck_dir, allow_pending=True) == []
 
-    # record_visual_review preserves static_warnings and passes final QA gate
-    updated = qa.record_visual_review(deck_dir, status="passed", summary="Inspected")
+    # record_visual_review preserves static_warnings without silently signing off
+    updated = qa.record_visual_review(deck_dir, summary="Inspected")
     assert updated["static_warnings"] == report["static_warnings"]
-    assert validate.validate_qa(deck_dir) == []
+    assert validate.validate_qa(deck_dir)
 
     # Bare .pptx outside a deck directory yields static_warnings == []
     bare_out = tmp_path / "bare_qa"
@@ -721,4 +720,16 @@ def test_render_qa_static_warnings_include_unused_template_ref(tmp_path):
     spec_path.write_text(json.dumps(spec), encoding="utf-8")
     found = qa._collect_static_warnings(deck_dir, True)
     assert [w["code"] for w in found] == ["UNUSED_TEMPLATE_REF_WARNING"]
-    assert found[0]["file"] == str(spec_path)
+    assert found[0]["file"] == str(spec_path)
+
+
+def test_v5_01_legacy_writer_protection(tmp_path, deck, monkeypatch):
+    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    path = _make_qa_report(tmp_path, slide_count=2)
+    old = json.loads(path.read_text("utf8"))
+    old["schema_version"] = "1.0"
+    path.write_text(json.dumps(old), encoding="utf8")
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    for args in [["--record-review"], ["--renderer", "libreoffice"]]:
+        assert qa.main([str(tmp_path), *args]) != 0
+        assert before == {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}

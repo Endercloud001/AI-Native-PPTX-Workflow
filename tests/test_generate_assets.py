@@ -156,7 +156,7 @@ def make_spec(
             }
         slides.append(slide)
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "project_slug": "issue07-demo",
         "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
         "theme": {
@@ -187,7 +187,7 @@ def make_svg(number: int, *, image_href: str | None = None) -> str:
   <text x="104" y="252" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="26" font-weight="700" fill="#1E293B">Card {number:02d} 卡片</text>
   <text x="104" y="312" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="18" fill="#334155">原生可编辑文本框与矢量形状</text>
   <rect x="668" y="190" width="540" height="304" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />{image}
-  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · SLIDE-{number:02d}</text>
+  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="16" fill="#64748B">AI Native PPTX Workflow · SLIDE-{number:02d}</text>
 </svg>
 """
 
@@ -301,7 +301,7 @@ def test_no_key_graceful_fallback_and_pure_vector_downstream(tmp_path, capsys):
     assert svg_validation.returncode == 0, svg_validation.stderr
     assert json.loads(svg_validation.stdout)["ok"] is True
 
-    build = run_script(BUILD_SCRIPT, deck, "--no-backup", "--json", env=env)
+    build = run_script(BUILD_SCRIPT, deck, "--allow-unapproved", "--no-backup", "--json", env=env)
     assert build.returncode == 0, f"STDOUT:\n{build.stdout}\nSTDERR:\n{build.stderr}"
     build_report = json.loads(build.stdout)
     assert build_report["slide_count"] == 3
@@ -519,7 +519,7 @@ def test_generated_asset_resolves_in_svg_and_pptx(tmp_path, monkeypatch, capsys)
     assert validate.validate_svg(svg_path) == []
 
     env = clean_subprocess_env()
-    build = run_script(BUILD_SCRIPT, deck, "--no-backup", "--json", env=env)
+    build = run_script(BUILD_SCRIPT, deck, "--allow-unapproved", "--no-backup", "--json", env=env)
     assert build.returncode == 0, f"STDOUT:\n{build.stdout}\nSTDERR:\n{build.stderr}"
     build_report = json.loads(build.stdout)
     assert build_report["slide_count"] == 3
@@ -1000,3 +1000,11 @@ def test_mixed_acquisition_modes_processes_only_ai_and_preserves_web_photo(
         reloaded["slides"][2]["image_slot"]["resolved_asset_path"]
         == "04_slides/assets/media_abcdef012345.jpg"
     )
+
+
+def test_v5_01_custom_legacy_spec_is_read_only(tmp_path, capsys):
+    spec = tmp_path / "prior.json"
+    spec.write_text('{"schema_version":"1.0","slides":[]}', encoding="utf-8")
+    assert generate_assets.main([str(spec), "--update-spec"]) != 0
+    assert "read-only" in capsys.readouterr().err
+    assert list(tmp_path.iterdir()) == [spec]

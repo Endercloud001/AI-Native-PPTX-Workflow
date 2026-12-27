@@ -5,7 +5,6 @@ position even when the declared number is wrong. I/O errors propagate to main.
 """
 import argparse
 from dataclasses import asdict, dataclass
-import hashlib
 import json
 from pathlib import Path, PureWindowsPath
 import re
@@ -17,8 +16,12 @@ from jsonschema import Draft202012Validator
 from lxml import etree
 
 if __package__:
+    from .density import svg_density
+    from . import contract_versions as versions
     from .ppt_master_runtime import validate_svg_project_gradients
 else:  # python scripts/validate.py
+    from density import svg_density
+    import contract_versions as versions
     from ppt_master_runtime import validate_svg_project_gradients
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,7 +56,13 @@ def _load(path, errors, kind=None):
         errors.append(Issue(path, "$", "JSON_PARSE", str(exc)))
         return
     if kind:
-        schema = ROOT / "contracts" / f"{kind}.schema.json"
+        directory = versions.schema_dir(data.get("schema_version") if isinstance(data, dict) else None)
+        if isinstance(data, dict) and data.get("schema_version") == "1.0":
+            directory /= "v1.0"
+            errors.append(Issue(path, "$.schema_version", "LEGACY_READ_ONLY",
+                                "Version 1.0 is read-only. Matching tools: 8c08936. "
+                                "Preview with migrate_deck.py. Writes require the registered 1.1 tools."))
+        schema = directory / f"{kind}.schema.json"
         validator = Draft202012Validator(json.loads(schema.read_text(encoding="utf-8")))
         for error in validator.iter_errors(data):
             field = error.json_path
@@ -169,7 +178,7 @@ def check_template_refs(path, spec, templates_root):
 
 
 def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", check_templates=False,
-                  allow_unapproved=False):
+                  allow_unapproved=False, check_media=True):
     path = Path(path)
     errors = []
     data = _load(path, errors, "spec")
@@ -177,6 +186,14 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
         return errors
     slides = data["slides"]
     errors.extend(_numbering(path, slides))
+    if __package__:
+        from .numeric_evidence import check_numeric_plan
+        from . import media_slots
+    else:
+        from numeric_evidence import check_numeric_plan
+        import media_slots
+    for message in check_numeric_plan(data):
+        errors.append(Issue(path, "$.slides", "NUMERIC_EVIDENCE", message))
     names = set()
     for i, slide in enumerate(slides):
         name = slide["output_svg"]
@@ -188,10 +205,22 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
             errors.append(Issue(path, f"$.slides[{i}].output_svg", "SVG_NUMBER",
                                 f"Filename must match slide {slide['slide_number']}", i + 1))
         pattern = slide.get("layout_pattern")
-        if pattern in MEDIA_LAYOUT_PATTERNS and not slide.get("image_slot"):
-            errors.append(Issue(path, f"$.slides[{i}].image_slot", "IMAGE_SLOT_REQUIRED",
-                                f"layout_pattern {pattern!r} requires an image_slot", i + 1))
+        field = "image_slots" if data["schema_version"] == versions.DEVELOPMENT else "image_slot"
+        try:
+            slots = media_slots.slots_for(slide)
+            if pattern in MEDIA_LAYOUT_PATTERNS and not slots:
+                errors.append(Issue(path, f"$.slides[{i}].{field}", "IMAGE_SLOT_REQUIRED",
+                                    f"layout_pattern {pattern!r} requires {field}", i + 1))
+        except ValueError as exc:
+            errors.append(Issue(path, f"$.slides[{i}].{field}", "IMAGE_SLOT", str(exc), i + 1))
+    if data["schema_version"] == versions.DEVELOPMENT and check_media and not errors:
+        try:
+            media_slots.check_media(path.parent, data)
+        except (OSError, ValueError) as exc:
+            errors.append(Issue(path, "$.slides", "MEDIA_EVIDENCE", str(exc)))
     numbers = {s["slide_number"] for s in slides}
+    if len(set(data["pilot_slides"])) > 3:
+        errors.append(Issue(path, "$.pilot_slides", "PILOT", "Select at most three distinct pilot pages"))
     for i, number in enumerate(data["pilot_slides"]):
         if number not in numbers:
             errors.append(Issue(path, f"$.pilot_slides[{i}]", "PILOT", "Slide does not exist", int(number)))
@@ -205,15 +234,50 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
         s.get("template_layout_ref") or s.get("element_refs") for s in slides
     )):
         errors.extend(check_template_refs(path, data, templates_root))
+    if outline is None and (path.parent / "06_output/review/gate1/current.json").exists() and not (
+        path.parent / "02_outline.json"
+    ).is_file():
+        errors.append(Issue(path, "$", "GATE1", "Missing Gate 1 outline: 02_outline.json"))
+    if outline is None and (path.parent / "02_outline.json").is_file():
+        outline = path.parent / "02_outline.json"
     if outline:
         outline_path = Path(outline)
+        if outline_path.resolve() != outline_path.absolute():
+            return errors + [Issue(outline_path, "$", "GATE1", "Redirected outline")]
         related = []
         other = _load(outline_path, related, "outline")
         errors.extend(related)
         if not related:
+            if other["schema_version"] != data["schema_version"]:
+                errors.append(Issue(outline_path, "$.schema_version", "VERSION_MISMATCH",
+                                    f"Outline and spec versions differ from {data['schema_version']}"))
             if not allow_unapproved and other.get("approved_by_user") is not True:
                 errors.append(Issue(outline_path, "$.approved_by_user", "OUTLINE_UNAPPROVED",
                                     "Outline must have approved_by_user: true before spec validation"))
+            elif not allow_unapproved:
+                if __package__:
+                    from .approvals import gate1_record
+                else:
+                    from approvals import gate1_record
+                try:
+                    if outline_path.resolve() != (path.parent / "02_outline.json").resolve():
+                        raise ValueError("Use this project's 02_outline.json")
+                    gate1_record(path.parent, other)
+                    if __package__:
+                        from .layout_decision import check_layout_plan
+                    else:
+                        from layout_decision import check_layout_plan
+                    for message in check_layout_plan(data):
+                        errors.append(Issue(path, "$.slides", "LAYOUT_DECISION", message))
+                except (KeyError, ValueError, OSError, TypeError) as exc:
+                    errors.append(Issue(outline_path, "$.approved_by_user", "GATE1",
+                                        f"Repeat Gate 1 presentation and approval: {exc}"))
+            if __package__:
+                from .claim_evidence import check_claim_plan
+            else:
+                from claim_evidence import check_claim_plan
+            for message in check_claim_plan(other, data):
+                errors.append(Issue(path, "$.slides", "CLAIM_EVIDENCE", message))
             if data["project_slug"] != other["project_slug"]:
                 errors.append(Issue(path, "$.project_slug", "SLUG", f"Does not match {outline}"))
             if len(slides) != len(other["slides"]) or len(slides) != other["target_slide_count"]:
@@ -326,7 +390,10 @@ _NUM = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
 _TRANSLATE_RE = re.compile(r"\s*translate\(\s*(" + _NUM + r")(?:\s*[,\s]\s*(" + _NUM + r"))?\s*\)\s*,?")
 _HEX_RE = re.compile(r"^#(?:[0-9a-f]{3}|[0-9a-f]{6})$", re.I)
 _LENGTH_RE = re.compile(r"^\s*(" + _NUM + r")\s*(px|pt)?\s*$", re.I)
-FM04_MIN_CONTRAST = 3.0
+if __package__:
+    from .contrast import svg_threshold
+else:
+    from contrast import svg_threshold
 
 
 def _local(node):
@@ -660,7 +727,7 @@ def _background_at(items, upto, point, canvas):
                     return None  # inside the rounded-corner zone: uncertain
                 continue
             opacity = item["opacity"]
-            if fill[0] != "solid" or opacity is None or opacity < 0.85:
+            if fill[0] != "solid" or opacity is None or opacity < 1:
                 return None
             return fill[1]
         if tag in {"circle", "ellipse", "image", "polygon", "polyline", "path", "use"}:
@@ -702,7 +769,7 @@ def _contrast_issues(items, canvas, has_css_fill):
         info = _text_info(item, lower_bound=True)
         if fg is None or info is None or info["fill_override"] or not info["content"]:
             continue
-        if item["opacity"] is None or item["opacity"] < 0.85:
+        if item["opacity"] is None or item["opacity"] < 1:
             continue
         left = min(l for l, _ in info["lines"])
         right = max(r for _, r in info["lines"])
@@ -713,9 +780,10 @@ def _contrast_issues(items, canvas, has_css_fill):
             continue
         bg = next(iter(backgrounds))
         ratio = _contrast(fg, bg)
-        if ratio < FM04_MIN_CONTRAST:
+        minimum = svg_threshold(item["node"], info["size"])
+        if ratio < minimum:
             yield item, (f"Text {info['content'][:40]!r} fill {item['fill'].strip()} on solid "
-                         f"#{bg[0]:02X}{bg[1]:02X}{bg[2]:02X} has contrast {ratio:.2f}:1 (< {FM04_MIN_CONTRAST:g}:1)")
+                         f"#{bg[0]:02X}{bg[1]:02X}{bg[2]:02X} has contrast {ratio:.2f}:1 (< {minimum:g}:1)")
 
 
 def _css_has_fill(root):
@@ -951,13 +1019,11 @@ def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
                 f"Underfilled content slide: only {visible_chars} visible text characters "
                 f"(< {FM05_MIN_CHARS}) and no <image>; enrich content or add a visual"))
     # FM-06: density / vector overload.
-    text_count = len(texts)
     line_count = sum(1 for it in items if it["tag"] == "line")
     path_count = sum(1 for it in items if it["tag"] == "path")
     basic_shape_count = sum(1 for it in items if it["tag"] in _BASIC_SHAPES)
-    if text_count > 28:
-        warnings.append(_warning(file_path, page, root, tree, "FM-06",
-                                 f"Dense slide: {text_count} <text> nodes (> 28); consider splitting"))
+    for message in svg_density(root)["warnings"]:
+        warnings.append(_warning(file_path, page, root, tree, "FM-06", message))
     vector_reasons = []
     if line_count > 40:
         vector_reasons.append(f"{line_count} <line> elements (> 40)")
@@ -972,63 +1038,12 @@ def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
     return warnings
 
 
-def _sha256_file(path):
-    digest = hashlib.sha256()
-    try:
-        with Path(path).open("rb") as stream:
-            for chunk in iter(lambda: stream.read(1 << 20), b""):
-                digest.update(chunk)
-    except OSError:
-        return None
-    return digest.hexdigest()
-
-
-def _svg_has_template_ref(file_path):
-    try:
-        tree = etree.parse(str(file_path), etree.XMLParser(resolve_entities=False, no_network=True))
-        return bool(tree.xpath("//@data-template-ref"))
-    except (OSError, etree.XMLSyntaxError):
-        try:
-            return b"data-template-ref" in Path(file_path).read_bytes()
-        except OSError:
-            return False
-
-
 def _template_grounding_warnings(files, spec, svg_dir, templates_root):
-    """UNUSED_TEMPLATE_REF_WARNING when a user_template deck never reuses template elements."""
-    spec_label = str(svg_dir)
-    if isinstance(spec, (str, Path)):
-        spec_label = str(spec)
-        try:
-            spec = json.loads(Path(spec).read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError, RecursionError):
-            return []
-    if not files or not isinstance(spec, dict):
-        return []
-    theme = spec.get("theme")
-    slides = spec.get("slides")
-    if not isinstance(theme, dict) or theme.get("source_type") != "user_template":
-        return []
-    if not isinstance(slides, list) or not any(
-            isinstance(s, dict) and s.get("element_refs") for s in slides):
-        return []
-    if any(_svg_has_template_ref(f) for f in files):
-        return []
-    template_dir = str(theme.get("template_dir", "")).strip()
-    root = Path(templates_root).resolve()
-    directory = _inside(root, template_dir) if template_dir else None
-    deck_assets = Path(svg_dir) / "assets"
-    if directory is not None and (directory / "assets").is_dir() and deck_assets.is_dir():
-        template_hashes = {_sha256_file(p) for p in (directory / "assets").rglob("*") if p.is_file()}
-        template_hashes.discard(None)
-        for asset in deck_assets.rglob("*"):
-            if asset.is_file() and _sha256_file(asset) in template_hashes:
-                return []
-    return [{"slide_number": None, "file": spec_label, "code": "UNUSED_TEMPLATE_REF_WARNING",
-             "path": "$.slides",
-             "message": "Spec declares element_refs for a user_template theme, but no slide SVG carries "
-                        "data-template-ref and no 04_slides/assets file matches the template assets; "
-                        "reuse template elements via template_onboard.py extract-element"}]
+    if __package__:
+        from .template_audit import template_grounding_warnings
+    else:
+        from template_audit import template_grounding_warnings
+    return template_grounding_warnings(files, spec, svg_dir, templates_root)
 
 
 def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templates") -> list[dict]:
@@ -1140,8 +1155,8 @@ def collect_spec_warnings(path, *, outline=None) -> list[dict]:
     slides = data.get("slides")
     if not isinstance(slides, list) or not all(isinstance(slide, dict) for slide in slides):
         return []
-    warnings = _motion_warnings(path, slides, data.get("motion"))
     outline_slides = (_load_spec_dict(outline) or {}).get("slides")
+    warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
     for i, slide in enumerate(slides):
         if _is_structural_slide(slide):
             continue
@@ -1161,7 +1176,25 @@ def collect_spec_warnings(path, *, outline=None) -> list[dict]:
     return warnings
 
 
-def _motion_warnings(path, slides, motion):
+def _motion_warnings(path, slides, motion, outline_slides=None):
+    warnings = _monotonous_motion_warnings(path, slides, motion)
+    if not any("transition" in s or s.get("group_animations") for s in slides):
+        return warnings
+    if __package__:
+        from .motion_audit import planned_warnings, warning_message
+    else:
+        from motion_audit import planned_warnings, warning_message
+    chapters = outline_slides if isinstance(outline_slides, list) else []
+    for issue in planned_warnings(slides, motion, chapters):
+        number = issue["pages"][-1]
+        field = "group_animations" if "groups" in issue else "transition"
+        warnings.append({**issue, "file": str(path), "slide_number": number,
+                         "path": f"$.slides[{number - 1}].{field}", "evidence": "plan",
+                         "message": "Planned motion. " + warning_message(issue)})
+    return warnings
+
+
+def _monotonous_motion_warnings(path, slides, motion):
     if not isinstance(motion, dict) or len(slides) < 6:
         return []
     default_transition = str(motion.get("default_transition", "fade"))
@@ -1406,15 +1439,15 @@ def _qa_asset_exists(report_path, raw_path):
     return candidate is not None and candidate.is_file()
 
 
-def validate_qa(path, *, allow_pending=False):
+def validate_qa(path, *, allow_pending=False, for_review=False):
     path = Path(path)
     if path.is_dir():
         direct = path / "qa_report.json"
         nested = path / "05_qa" / "qa_report.json"
-        if direct.is_file():
-            report_path = direct
-        elif nested.is_file():
+        if nested.is_file():
             report_path = nested
+        elif direct.is_file():
+            report_path = direct
         else:
             raise FileNotFoundError(f"Expected qa_report.json or 05_qa/qa_report.json under {path}")
     elif path.is_file():
@@ -1427,12 +1460,23 @@ def validate_qa(path, *, allow_pending=False):
     data = _load(report_path, errors, "qa_report")
     if errors:
         return errors
+    project = report_path.parent.parent if report_path.parent.name == "05_qa" else report_path.parent
+    for other, message in versions.project_conflicts(
+            project, exclude=report_path, expected=data["schema_version"],
+            structural=allow_pending and data.get("status") == "pending_visual_review"):
+        errors.append(Issue(other, "$.schema_version", "VERSION_MISMATCH", message))
+    if data["schema_version"] == versions.DEVELOPMENT and not errors:
+        errors.extend(validate_spec(project / "03_spec.json", allow_unapproved=True))
     pages = data["pages"]
     if len(pages) != data["slide_count"]:
         errors.append(Issue(report_path, "$.slide_count", "COUNT",
                             f"Found {len(pages)} pages, expected {data['slide_count']}"))
     for i, page in enumerate(pages):
-        if page["slide_number"] != i + 1:
+        if data.get("purpose") in {"pilot", "preview"}:
+            if i and page["slide_number"] <= pages[i-1]["slide_number"]:
+                errors.append(Issue(report_path, f"$.pages[{i}].slide_number", "SEQUENCE",
+                                    "Expected unique original pages in ascending order"))
+        elif page["slide_number"] != i + 1:
             errors.append(Issue(report_path, f"$.pages[{i}].slide_number", "SEQUENCE",
                                 f"Expected {i + 1}, got {page['slide_number']}", i + 1))
     for field in ("pptx_path", "contact_sheet_path"):
@@ -1445,11 +1489,11 @@ def validate_qa(path, *, allow_pending=False):
     for i, page in enumerate(pages):
         if not _qa_asset_exists(report_path, page["png_path"]):
             errors.append(Issue(report_path, f"$.pages[{i}].png_path", "MISSING_FILE",
-                                f"Page PNG missing or outside QA root: {page['png_path']}", i + 1))
+                                f"Page PNG missing or outside QA root: {page['png_path']}", page["slide_number"]))
         if page["non_blank"] is not True:
             has_blank = True
             errors.append(Issue(report_path, f"$.pages[{i}].non_blank", "BLANK_PAGE",
-                                f"Slide {page['slide_number']} is blank", i + 1))
+                                f"Slide {page['slide_number']} is blank", page["slide_number"]))
         for item in page["issues"]:
             if item["severity"] == "P0":
                 actual_p0 += 1
@@ -1464,10 +1508,32 @@ def validate_qa(path, *, allow_pending=False):
     if data["status"] == "passed" and (data["p0_count"] > 0 or actual_p0 > 0 or has_blank):
         errors.append(Issue(report_path, "$.status", "QA_STATUS",
                             "status cannot be 'passed' while P0 issues or blank pages exist"))
-    elif not allow_pending and data["status"] != "passed":
+    elif not allow_pending and not for_review and data["status"] != "passed":
         errors.append(Issue(report_path, "$.status", "QA_STATUS",
                             f"status must be 'passed' for final QA gate, got {data['status']!r} "
                             "(pass --allow-pending for intermediate states)"))
+    if for_review and not errors:
+        if not __package__:
+            sys.path.insert(0, str(ROOT))
+        from scripts.render_evidence import check_render
+        try:
+            check_render(project, data)
+        except (OSError, ValueError, TypeError, KeyError, ParseError) as exc:
+            errors.append(Issue(report_path, "$", "RENDER_EVIDENCE", str(exc)))
+    if data["status"] == "passed" and not errors:
+        if [r["slide_number"] for r in data["page_reviews"]] != [p["slide_number"] for p in pages]:
+            errors.append(Issue(report_path, "$.page_reviews", "REVIEW_PAGES",
+                                "Review each original page exactly once in order"))
+        if not allow_pending:
+            if not __package__:
+                sys.path.insert(0, str(ROOT))
+            from scripts.signoff import final_errors
+            if report_path.resolve() != project.resolve() / "05_qa/qa_report.json" or data.get("purpose") != "final":
+                errors.append(Issue(report_path, "$", "RELEASE_EVIDENCE",
+                                    "A current registered final is required for sign-off"))
+            else:
+                for message in final_errors(project.resolve(), data):
+                    errors.append(Issue(report_path, "$", "RELEASE_EVIDENCE", message))
     return errors
 
 
@@ -1508,6 +1574,7 @@ def main(argv=None):
             command.add_argument("--asset-root", type=Path, default=None,
                                  help="Allow relative image hrefs that resolve strictly within this directory.")
         elif name == "qa":
+            command.add_argument("--for-review", action="store_true", help="Verify current pilot or final images")
             command.add_argument("--allow-pending", action="store_true",
                                  help="Allow intermediate QA statuses (pending_visual_review / needs_fix) "
                                       "to pass structural validation.")

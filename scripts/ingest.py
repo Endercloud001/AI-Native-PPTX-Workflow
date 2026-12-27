@@ -27,8 +27,9 @@ Manifest entry contract (``manifest.json``)::
     {
       "schema_version": "1.0",
       "stage": "01_sources",
-      "output_dir": "<absolute 01_sources dir>",
-      "deck_dir": "<absolute deck dir or null>",
+      "output_dir": "01_sources",
+      "deck_dir": ".",
+      "project_slug": "<when declared in the project>",
       "created_at": "<UTC ISO-8601>",
       "updated_at": "<UTC ISO-8601>",
       "sources": [
@@ -36,7 +37,7 @@ Manifest entry contract (``manifest.json``)::
           "id": "S01",
           "filename": "S01_<slug>.md",
           "source_type": "pdf|docx|markdown|text|html|url|research",
-          "original_ref": "<canonical absolute path or canonical URL>",
+          "original_ref": "<project-relative path, external absolute path or canonical URL>",
           "title": "<human readable title>",
           "sha256": "<sha256 of raw source bytes>",
           "ingested_at": "<UTC ISO-8601>",
@@ -47,8 +48,8 @@ Manifest entry contract (``manifest.json``)::
 
 Identity and idempotency rules:
 
-* A source matches an existing entry first by raw-content ``sha256`` and then
-  by canonical ``original_ref`` (normalized path or canonical URL).
+* A registered ``original_ref`` keeps its ID even if its new content matches
+  another registered source. New references deduplicate by raw ``sha256``.
 * Matching by ``sha256`` with the same ref is a no-op when the output file is
   present; matching by ``sha256`` with a different ref is skipped as duplicate
   content and never receives a new ``SNN``.
@@ -63,6 +64,11 @@ Identity and idempotency rules:
 from __future__ import annotations
 
 import argparse
+
+if __package__:
+    from .contract_versions import require_current
+else:
+    from contract_versions import require_current
 import hashlib
 import io
 import json
@@ -158,6 +164,11 @@ class IngestResult:
             "manifest_updated": self.manifest_updated,
             "added": self.added,
             "updated": self.updated,
+            "warnings": [
+                {"code": "SOURCE_REVIEW_REQUIRED", "source_id": entry["id"],
+                 "message": f"{entry['id']} 原文已更新，请复核引用、必留数字和限定条件。"}
+                for entry in self.updated
+            ],
             "restored": self.restored,
             "skipped": self.skipped,
             "ignored": self.ignored,
@@ -279,11 +290,9 @@ def _canonical_key(source_type: str, original_ref: str) -> str:
             return "url:" + canonicalize_url(ref)
         except IngestError:
             return "url:" + ref.lower()
-    try:
-        resolved = Path(ref).expanduser().resolve()
-        return "path:" + os.path.normcase(str(resolved))
-    except OSError:
-        return "path:" + os.path.normcase(ref)
+    # Discovery resolves live files. Persisted paths are lexical identities:
+    # do not dereference a legacy location or resolve a project path against CWD.
+    return "path:" + os.path.normcase(os.path.normpath(ref))
 
 
 def _decode_text(raw: bytes, ref: Any) -> str:
@@ -613,7 +622,7 @@ def _convert_html(ref: str, raw: bytes) -> tuple[str, str]:
     return title, body
 
 
-def _convert_local_file(path: Path) -> SourcePayload:
+def _convert_local_file(path: Path, project: Path | None = None) -> SourcePayload:
     extension = path.suffix.lower()
     source_type = LOCAL_EXTENSION_TYPES.get(extension)
     if source_type is None:
@@ -626,6 +635,8 @@ def _convert_local_file(path: Path) -> SourcePayload:
     except OSError:
         resolved = path.absolute()
     ref = str(resolved)
+    if project and resolved.is_relative_to(project):
+        ref = resolved.relative_to(project).as_posix()
     raw = _read_source_bytes(resolved)
     if not raw:
         raise IngestError(f"{ref}: empty file (0 bytes); nothing to ingest")
@@ -801,6 +812,8 @@ def _validate_manifest_structure(manifest: Any, ref: Any) -> None:
     sources = manifest.get("sources")
     if not isinstance(sources, list):
         raise IngestError(f"{ref}: manifest is missing a 'sources' array")
+    if manifest.get("deck_dir") is not None and not isinstance(manifest["deck_dir"], str):
+        raise IngestError(f"{ref}: deck_dir must be a path or null")
     seen_ids: set[str] = set()
     for index, entry in enumerate(sources):
         if not isinstance(entry, dict):
@@ -816,6 +829,8 @@ def _validate_manifest_structure(manifest: Any, ref: Any) -> None:
             )
         if entry["id"] in seen_ids:
             raise IngestError(f"{ref}: duplicate source id {entry['id']!r} in manifest")
+        if not re.fullmatch(rf"{entry['id']}_[^/\\:]+\.md", entry["filename"]):
+            raise IngestError(f"{ref}: sources[{index}].filename must be a local {entry['id']}_*.md")
         seen_ids.add(entry["id"])
         if not isinstance(entry.get("sha256"), str):
             raise IngestError(f"{ref}: sources[{index}] is missing a string field 'sha256'")
@@ -828,6 +843,8 @@ def _validate_manifest_structure(manifest: Any, ref: Any) -> None:
 def load_manifest(output_dir: str | os.PathLike[str]) -> dict[str, Any] | None:
     """Load and validate ``manifest.json``; return ``None`` when absent."""
     path = manifest_path_for(output_dir)
+    if path.is_symlink():
+        raise IngestError(f"{path}: refusing to import a linked manifest")
     if not path.exists():
         return None
     try:
@@ -913,9 +930,99 @@ def _build_entry(
     return entry
 
 
+def _rebase_sources(
+    manifest: dict[str, Any], project: Path, payloads: list[SourcePayload],
+    writes: list[tuple[Path, str]],
+) -> bool:
+    """Rebase verified inputs. Keep the old root while any raw file is still absent."""
+    old_root = Path(manifest.get("deck_dir") or ".")
+    if not old_root.is_absolute():
+        return True
+    complete = True
+    local = {Path(p.original_ref): p for p in payloads if p.source_type not in URL_SOURCE_TYPES}
+    for entry in manifest["sources"]:
+        if entry["source_type"] in URL_SOURCE_TYPES:
+            continue
+        old = Path(entry["original_ref"])
+        if not old.is_relative_to(old_root / "00_raw"):
+            continue
+        payload = local.get(old.relative_to(old_root))
+        if payload is None:
+            complete = False
+            continue
+        if payload.sha256 != entry["sha256"]:
+            if old_root != project:
+                raise IngestError(
+                    f"{entry['id']} {payload.original_ref}: sha256 mismatch after relocation. "
+                    "Re-ingest the original version at this location before applying revisions."
+                )
+            entry["original_ref"] = payload.original_ref  # Same file, revised in place.
+            continue
+        entry["original_ref"] = payload.original_ref
+        target = project / STAGE_NAME / entry["filename"]
+        if target.is_symlink():
+            raise IngestError(f"{target}: refusing to rebase a linked Markdown file")
+        if not target.is_file():
+            continue  # Normal missing-output restoration handles this source.
+        text = _decode_text(_read_source_bytes(target), target)
+        header = re.match(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|$)", text, re.S)
+        field = re.search(r"(?m)^original_ref:[^\r\n]*", header[1]) if header else None
+        if not field:
+            raise IngestError(f"{target}: expected original_ref in the Markdown header")
+        start = header.start(1)
+        replacement = "original_ref: " + _yaml_scalar(payload.original_ref)
+        writes.append((target, text[:start + field.start()] + replacement + text[start + field.end():]))
+    return complete
+
+
+def _project_metadata(project: Path, entries: list[dict[str, Any]]) -> dict[str, str]:
+    if not any(
+        e["source_type"] not in URL_SOURCE_TYPES and not Path(e["original_ref"]).is_absolute()
+        for e in entries
+    ):
+        return {}
+    metadata = {"deck_dir": ".", "output_dir": STAGE_NAME}
+    # Stage 1 often precedes the outline. Never derive a slug from a folder name.
+    for name in ("02_outline.json", "03_spec.json"):
+        path = project / name
+        if path.is_file():
+            try:
+                slug = json.loads(path.read_text(encoding="utf-8-sig")).get("project_slug")
+            except (OSError, ValueError) as exc:
+                raise IngestError(f"{path}: cannot read project_slug ({exc})") from exc
+            if slug:
+                metadata["project_slug"] = slug
+                break
+    return metadata
+
+
 # ---------------------------------------------------------------------------
 # Input discovery
 # ---------------------------------------------------------------------------
+
+
+def _check_raw_path(path: Path, raw_root: Path | None) -> None:
+    if raw_root is None or not Path(os.path.abspath(path)).is_relative_to(raw_root):
+        return
+    try:
+        if not path.resolve().is_relative_to(raw_root):
+            raise IngestError(f"{path}: redirected input outside project 00_raw")
+    except (OSError, RuntimeError) as exc:
+        raise IngestError(f"{path}: cannot resolve project 00_raw input ({exc})") from exc
+
+
+def _input_tree(directory: Path, raw_root: Path | None):
+    if raw_root is None or not directory.is_relative_to(raw_root):
+        yield from directory.rglob("*")
+        return
+    # Check directory links before traversal, including Windows junctions.
+    for folder, folders, files in os.walk(directory):
+        for name in folders:
+            _check_raw_path(Path(folder) / name, raw_root)
+        for name in files:
+            child = Path(folder) / name
+            _check_raw_path(child, raw_root)
+            yield child
 
 
 def _discover_local_paths(
@@ -923,6 +1030,7 @@ def _discover_local_paths(
     output_dir: Path,
     errors: list[str],
     ignored: list[str],
+    raw_root: Path | None = None,
 ) -> list[Path]:
     candidates: list[Path] = []
     seen: set[str] = set()
@@ -931,6 +1039,7 @@ def _discover_local_paths(
     for raw_input in inputs:
         raw_text = str(raw_input)
         path = Path(raw_text).expanduser()
+        _check_raw_path(path, raw_root)
         try:
             exists = path.exists()
         except OSError as exc:
@@ -954,7 +1063,7 @@ def _discover_local_paths(
                 continue
             try:
                 children = sorted(
-                    directory.rglob("*"),
+                    _input_tree(directory, raw_root),
                     key=lambda item: str(item.relative_to(directory)).replace("\\", "/").lower(),
                 )
             except OSError as exc:
@@ -1040,12 +1149,21 @@ def _resolve_targets(
         deck = Path(deck_dir).expanduser().resolve()
         if deck.exists() and not deck.is_dir():
             raise IngestError(f"{deck_dir}: --deck path exists but is not a directory")
-        return deck / STAGE_NAME, deck
-    out = Path(out_dir).expanduser().resolve()  # type: ignore[arg-type]
-    if out.exists() and not out.is_dir():
-        raise IngestError(f"{out_dir}: --out path exists but is not a directory")
-    deck = out.parent if out.name == STAGE_NAME else None
-    return out, deck
+        out = deck / STAGE_NAME
+    else:
+        requested = Path(out_dir).expanduser()  # type: ignore[arg-type]
+        # Resolve the owner first, before a redirected stage could change it.
+        out = requested.parent.resolve() / requested.name
+        deck = out.parent if os.path.normcase(out.name) == STAGE_NAME else None
+    try:
+        resolved = out.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise IngestError(f"{out}: cannot resolve output directory ({exc})") from exc
+    if deck is not None and resolved != out:
+        raise IngestError(f"{out}: refusing a redirected {STAGE_NAME} directory")
+    if resolved.exists() and not resolved.is_dir():
+        raise IngestError(f"{out}: output path exists but is not a directory")
+    return resolved, deck
 
 
 def ingest_sources(
@@ -1064,6 +1182,10 @@ def ingest_sources(
 ) -> IngestResult:
     """Ingest local files/dirs, URLs and optionally one research note drop-in."""
     output_dir, deck = _resolve_targets(out_dir, deck_dir)
+    try:
+        require_current(deck)
+    except (OSError, ValueError) as exc:
+        raise IngestError(str(exc)) from exc
     now_iso = _normalize_timestamp(now, "now") if now else utc_now_iso()
 
     if not inputs and not urls and research_note is None:
@@ -1072,6 +1194,9 @@ def ingest_sources(
         )
 
     existing_manifest = load_manifest(output_dir)
+    # A standalone --out directory need not have a project. Keep its external
+    # input contract unless it points at a deck's 01_sources alongside 00_raw.
+    project = deck if deck and (deck_dir is not None or (deck / "00_raw").is_dir()) else None
 
     errors: list[str] = []
     ignored: list[str] = []
@@ -1086,9 +1211,11 @@ def ingest_sources(
             errors.append(f"unexpected error while ingesting source: {type(exc).__name__}: {exc}")
 
     if inputs:
-        local_paths = _discover_local_paths(inputs, output_dir, errors, ignored)
+        local_paths = _discover_local_paths(
+            inputs, output_dir, errors, ignored, project / "00_raw" if project else None,
+        )
         for local_path in local_paths:
-            collect(lambda p=local_path: _convert_local_file(p))
+            collect(lambda p=local_path: _convert_local_file(p, project))
 
     for url in urls:
         collect(lambda u=url: fetch_url_source(u))
@@ -1120,16 +1247,22 @@ def ingest_sources(
         output_dir, deck, now_iso
     )
     entries: list[dict[str, Any]] = manifest.setdefault("sources", [])
+    writes: list[tuple[Path, str]] = []
+    all_rebased = True
+    if project and existing_manifest:
+        all_rebased = _rebase_sources(manifest, project, payloads, writes)
 
+    # Index the current batch's *final* digests. Two registered sources may
+    # converge or exchange bytes, and neither can surrender its existing ID.
+    incoming = {}
+    for payload in payloads:
+        incoming.setdefault(_canonical_key(payload.source_type, payload.original_ref), payload.sha256)
     by_sha: dict[str, dict[str, Any]] = {}
     by_key: dict[str, dict[str, Any]] = {}
     for entry in entries:
-        sha = entry.get("sha256")
-        if isinstance(sha, str) and sha:
-            by_sha.setdefault(sha, entry)
-        key = _canonical_key(entry.get("source_type", ""), entry.get("original_ref", ""))
-        if key:
-            by_key.setdefault(key, entry)
+        key = _canonical_key(entry["source_type"], entry["original_ref"])
+        by_key.setdefault(key, entry)
+        by_sha.setdefault(incoming.get(key, entry["sha256"]), entry)
 
     claimed_filenames: set[str] = {str(entry.get("filename", "")) for entry in entries}
     if output_dir.is_dir():
@@ -1140,7 +1273,6 @@ def ingest_sources(
 
     next_number = _next_source_number(manifest, output_dir)
     batch_added_keys: set[str] = set()
-    writes: list[tuple[Path, str]] = []
     added: list[dict[str, Any]] = []
     updated: list[dict[str, Any]] = []
     restored: list[dict[str, Any]] = []
@@ -1148,21 +1280,20 @@ def ingest_sources(
 
     for payload in payloads:
         key = _canonical_key(payload.source_type, payload.original_ref)
-        match_sha = by_sha.get(payload.sha256)
-
-        if match_sha is not None:
-            entry = match_sha
-            entry_key = _canonical_key(entry.get("source_type", ""), entry.get("original_ref", ""))
-            if entry_key != key:
-                skipped.append(
-                    {
-                        "id": entry["id"],
-                        "filename": entry["filename"],
-                        "original_ref": payload.original_ref,
-                        "reason": f"identical content already ingested as {entry['filename']}; no new SNN assigned",
-                    }
-                )
-                continue
+        match_key = by_key.get(key)
+        if match_key is None and payload.sha256 in by_sha:
+            entry = by_sha[payload.sha256]
+            skipped.append(
+                {
+                    "id": entry["id"],
+                    "filename": entry["filename"],
+                    "original_ref": payload.original_ref,
+                    "reason": f"identical content already ingested as {entry['filename']}; no new SNN assigned",
+                }
+            )
+            continue
+        if match_key is not None and match_key["sha256"] == payload.sha256:
+            entry = match_key
             target = output_dir / entry["filename"]
             if target.is_file():
                 skipped.append(
@@ -1198,30 +1329,12 @@ def ingest_sources(
             )
             continue
 
-        match_key = by_key.get(key)
         if match_key is not None:
             entry = match_key
-            old_sha = entry.get("sha256", "")
             old_id = entry["id"]
             old_filename = entry["filename"]
-            rebuilt: dict[str, Any] = {
-                "id": old_id,
-                "filename": old_filename,
-                "source_type": payload.source_type,
-                "original_ref": payload.original_ref,
-                "title": payload.title,
-                "sha256": payload.sha256,
-                "ingested_at": now_iso,
-                "char_count": len(payload.body),
-            }
-            for extra_key, extra_value in payload.extra.items():
-                if extra_value is not None and extra_key not in rebuilt:
-                    rebuilt[extra_key] = extra_value
             entry.clear()
-            entry.update(rebuilt)
-            if old_sha and by_sha.get(old_sha) is entry:
-                by_sha.pop(old_sha, None)
-            by_sha[payload.sha256] = entry
+            entry.update(_build_entry(old_id, old_filename, payload, now_iso))
             content = render_markdown(_frontmatter_meta(entry), payload.body)
             writes.append((output_dir / old_filename, content))
             updated.append(dict(entry))
@@ -1240,7 +1353,11 @@ def ingest_sources(
         writes.append((output_dir / filename, content))
         added.append(dict(entry))
 
-    changed = bool(writes or added or updated or manifest_updated_needed(existing_manifest))
+    project_metadata = _project_metadata(project, entries) if project and all_rebased else {}
+    changed = bool(
+        writes or manifest_updated_needed(existing_manifest)
+        or any(manifest.get(k) != v for k, v in project_metadata.items())
+    )
     if changed:
         try:
             output_dir.mkdir(parents=True, exist_ok=True)
@@ -1255,8 +1372,7 @@ def ingest_sources(
         manifest["schema_version"] = SCHEMA_VERSION
         manifest["stage"] = STAGE_NAME
         manifest["generator"] = GENERATOR
-        manifest["output_dir"] = str(output_dir)
-        manifest["deck_dir"] = str(deck) if deck is not None else None
+        manifest.update(project_metadata)
         manifest.setdefault("created_at", now_iso)
         manifest["updated_at"] = now_iso
         manifest["sources"] = entries

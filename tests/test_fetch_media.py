@@ -99,7 +99,7 @@ def make_spec(slot_slides: dict[int, dict] | None = None, layout=None) -> dict:
             slide["image_slot"] = slot_slides[number]
         slides.append(slide)
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "project_slug": "issue4-demo",
         "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
         "theme": {"source_type": "builtin_style", "name": "T", "palette": dict(PALETTE),

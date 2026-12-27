@@ -1,0 +1,200 @@
+"""Read-only Gate 1 comparison of ingested sources, anchor sheet and outline."""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+import re
+from collections import Counter, defaultdict
+from unicodedata import normalize
+
+
+_NUMBER = re.compile(
+    r"(?<![A-Za-z_\d.])[+−-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[ \t]*[%‰])?"
+)
+
+
+def _numbers(line: str) -> list[str]:
+    """Keep sign, precision and percentage distinct. Ignore citation/claim IDs."""
+    text = re.sub(r"https?://[^\s)>]+", "", normalize("NFKC", line))
+    return ["".join(token.split()).replace(",", "").replace("−", "-")
+            for token in _NUMBER.findall(text)]
+
+
+def _has_id(line: str, identifier: str) -> bool:
+    return bool(re.search(rf"(?<![\w.-]){re.escape(identifier)}(?![\w.-])", line, re.ASCII))
+
+
+def _occurrences(body, locator):
+    """Return the physical rows of an unambiguous, literal excerpt."""
+    index = body.find(locator)
+    if not locator.strip() or index < 0 or body.find(locator, index + 1) != -1:
+        return {}
+    # Quoting "50%" inside "150%" or "-50%" would reverse the evidence.
+    for edge in (index, index + len(locator)):
+        left = normalize("NFKC", body[body.rfind("\n", 0, edge) + 1:edge])
+        right = normalize("NFKC", body[edge:].partition("\n")[0])
+        if any(m.start() < len(left) < m.end() for m in _NUMBER.finditer(left + right)):
+            return {}
+    start = body.count("\n", 0, index) + 1
+    return {n: Counter(_numbers(part)) for n, part in enumerate(locator.splitlines(), start)}
+
+
+def _anchor_rows(anchor, ids, errors):
+    """Read one ID per fact row. Source locators and section names are not facts."""
+    records = {}
+    for line in anchor.splitlines():
+        cells = [part.strip() for part in line.strip().strip("|").split("|")]
+        cid = cells[0].strip("* ")
+        if cid not in ids and not re.fullmatch(r"K\d+[\w-]*", cid):
+            continue
+        if cid not in ids or cid in records:
+            errors.append(f"ANCHOR: unassigned or duplicate fact {line!r}")
+        records[cid] = cells
+    return records
+
+
+def _check_claims(outline, bodies, anchor, errors):
+    retained = defaultdict(Counter)
+    ids = {c["claim_id"] for s in outline["slides"] for c in s.get("required_claims", [])}
+    records = _anchor_rows(anchor, ids, errors)
+    for slide in outline["slides"]:
+        for claim in slide.get("required_claims", []):
+            ref, cid = claim["source_id"], claim["claim_id"]
+            name = f"slide {slide['slide_number']} claim {cid} [{ref}]"
+            if ref not in slide["source_refs"]:
+                errors.append(f"CLAIM_SOURCE: {name} missing from this page's source_refs")
+                continue
+            locator = claim["locator"]
+            found = _occurrences(bodies[ref], locator)
+            if not found:
+                errors.append(f"SOURCE_LOCATOR: {name} missing or ambiguous excerpt: {locator!r}")
+                continue
+            wanted = Counter(n for value in claim["numbers"] for n in _numbers(value))
+            original = Counter(_numbers(locator))
+            missing = wanted - original
+            if missing:
+                errors.append(f"CLAIM_NUMBER: {name} absent from excerpt: {list(missing)}")
+                continue
+            unsupported = Counter(_numbers(claim["statement"])) - original
+            if unsupported:
+                errors.append(f"CLAIM_NUMBER: {name} statement adds {list(unsupported)}")
+            cells = records.get(cid, [])
+            source_col = next((i for i, cell in enumerate(cells) if _has_id(cell, ref)), None)
+            fact = " | ".join(cells[1:source_col])
+            actual = Counter(_numbers(fact))
+            matches = wanted <= actual if wanted else locator in fact or claim["statement"] in fact
+            if source_col is None or not matches or actual - original:
+                errors.append(f"ANCHOR_MISMATCH: {name} missing or different in KEY_FACTS_ANCHOR.md: "
+                              f"{fact!r}, expected {list(wanted.elements())}")
+                continue
+            for line, values in found.items():
+                retained[ref, line] += values & wanted
+                wanted -= values
+    return retained
+
+
+def _table_rows(lines):
+    """Identify Markdown body rows, including qualitative rows and optional outer pipes."""
+    in_table = False
+    for n, raw in enumerate(lines, 1):
+        cells = raw.strip().strip("|").split("|")
+        if len(cells) < 2:
+            in_table = False
+        elif all(re.fullmatch(r"\s*:?-+:?\s*", cell) for cell in cells):
+            in_table = True
+        elif in_table and any(cell.strip() for cell in cells):
+            yield n
+
+
+def _compare(outline, bodies, anchor, report):
+    errors = report["errors"]
+    retained = _check_claims(outline, bodies, anchor, errors)
+    decisions = {}
+    for choice in outline.get("source_decisions", []):
+        ref, locator, reason = choice["source_id"], choice["locator"], choice["reason"].strip()
+        found = _occurrences(bodies.get(ref, ""), locator)
+        if not reason or not found:
+            errors.append(f"SOURCE_DECISION: {ref} needs a unique excerpt and reason: {locator!r}")
+            continue
+        for line, values in found.items():
+            decisions[ref, line] = (values, reason)
+
+    for ref, body in bodies.items():
+        lines = body.splitlines()
+        table_rows = set(_table_rows(lines))
+        for line, raw in enumerate(lines, 1):
+            row = raw.strip()
+            if re.fullmatch(r"## Page \d+", row):
+                continue
+            numbers = _numbers(row)
+            key = ref, line
+            missing = Counter(numbers) - retained.get(key, Counter())
+            if not missing and (line not in table_rows or key in retained):
+                continue
+            selected, reason = decisions.get(key, (Counter(), ""))
+            if not reason or missing - selected:
+                reason = ""
+                values = f" for {list(missing.elements())}" if missing else ""
+                errors.append(f"SOURCE_DECISION: {ref} row {line} {row!r} needs a reason{values}")
+            report["differences"].append({
+                "code": "TABLE_ROW" if line in table_rows else "SOURCE_NUMBER",
+                "source_id": ref, "locator": row, "line": line, "source_numbers": numbers,
+                "missing_numbers": list(missing.elements()), "reason": reason,
+            })
+
+
+def _read(folder: Path, name: str) -> bytes:
+    path = (folder / name).resolve()
+    if path.parent != folder or path.name != name:
+        raise ValueError(f"Invalid source path: {name!r}")
+    return path.read_bytes()
+
+
+def _source_index(folder):
+    manifest = json.loads(_read(folder, "manifest.json").decode("utf-8-sig"))
+    files = {}
+    for row in manifest["sources"]:
+        ref = row["id"]
+        if not re.fullmatch(r"S[0-9]{2,}", ref) or ref in files:
+            raise ValueError(f"manifest.json: invalid or duplicate ID {ref!r}")
+        files[ref] = row.get("filename")
+    return files
+
+
+def _source_body(data, ref):
+    text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    header = re.match(r"\A---\n(.*?)\n---\n", text, re.S)
+    if header:
+        if not re.search(rf"^source_id: {ref}$", header[1], re.M):
+            raise ValueError(f"{ref} Markdown frontmatter has a different source_id")
+        text = text[header.end():]
+    return text
+
+
+def audit_sources(deck: Path, outline: dict) -> dict:
+    """Bind each cited ID to the actual Markdown bytes before approval."""
+    report = {"sources": {}, "anchor_sha256": None, "differences": [], "errors": []}
+    refs = {ref for slide in outline["slides"] for ref in slide["source_refs"]}
+    if not refs:
+        return report
+    try:
+        root = deck.resolve()
+        folder = (root / "01_sources").resolve()
+        if folder.parent != root or folder.name != "01_sources":
+            raise ValueError("Invalid 01_sources directory")
+        files = _source_index(folder)
+        anchor = _read(folder, "KEY_FACTS_ANCHOR.md")
+        report["anchor_sha256"] = hashlib.sha256(anchor).hexdigest()
+        bodies = {}
+        for ref in sorted(refs):
+            filename = files.get(ref)
+            if not isinstance(filename, str) or not re.fullmatch(rf"{ref}_[^/\\:]+\.md", filename):
+                raise ValueError(f"manifest.json: missing or invalid file for {ref}: {filename!r}")
+            data = _read(folder, filename)
+            report["sources"][ref] = hashlib.sha256(data).hexdigest()
+            bodies[ref] = _source_body(data, ref)
+        _compare(outline, bodies, anchor.decode("utf-8-sig"), report)
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError) as exc:
+        report["errors"].append(f"SOURCE_INPUT: {exc}")
+    return report

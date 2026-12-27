@@ -16,12 +16,54 @@ Load this reference during **Stage 3 (Pilot Slides)** and **Stage 4 (Full Deck A
 - Always use the font stack locked in `03_spec.json` `theme.fonts`, preferring Windows-installed CJK/Latin fonts so PowerPoint/WPS rendering matches expectations (`FM-03`):
   - Heading / Body: `Microsoft YaHei, Segoe UI, Arial`
   - Monospace: `Consolas, Cascadia Mono, monospace`
-- Minimum font sizes (on `1280x720` canvas):
-  - Slide action title: `28–36px` bold
-  - Card / section headings: `20–24px` bold
-  - Body text: `>= 16px` (never shrink body below `14px` / 12pt to hide overflow!)
-  - Captions / footnotes / axis labels: `>= 13px`
+- Keep every new SVG font at or above 12 px. Author slide titles at 28–36 px bold and card headings at 20–24 px bold on a 1280 × 720 canvas. Reflow overflowing text before reducing type.
 - Explicit line breaks: SVG does not auto-wrap `<text>`. Keep each `<text>` line short enough to fit its container width with margin, or split lines cleanly into stacked `<text>` / `<tspan>` elements with explicit `y` spacing (`1.35x` to `1.5x` font size).
+
+### Native sizes and projection
+
+Set `data-block-id` to the block in `03_spec.json`. Put `data-text-role` on each
+`<text>` or inherit it from a group. A `<tspan>` can override either value.
+Give repeated labels distinct `id` values so the exported shape names disambiguate
+an axis tick and a page number that both say “7”.
+
+| Role | Minimum in PPTX | SVG size for that minimum on either canvas | Size at 1920 to match the 1280 projection |
+| --- | ---: | ---: | ---: |
+| `title` | 18 pt | 24 px | 36 px |
+| `body`, `axis_label`, `required_qualifier`, footnotes, captions, unmarked or unknown roles | 12 pt | 16 px | 24 px |
+| `source` (citation only), `page_number` | 9 pt | 12 px | 18 px |
+
+```xml
+<g data-block-id="stage-3" font-size="16">
+  <text id="stage-3-action" x="80" y="320" data-text-role="body">首次调用外部工具</text>
+  <text id="stage-3-limit" x="80" y="348" data-text-role="required_qualifier">仍须人工授权</text>
+  <text id="stage-3-source" x="80" y="380" data-text-role="source" font-size="12">[S01]</text>
+</g>
+```
+
+Use `source` only for a pure citation. Keep the conditions required by the outline
+at body size even when they appear beside a source. The font audit reads declared
+roles. Check the wording against the approved claims separately.
+
+`build_pptx.py --json` includes `native_text`. An undersized run blocks publication
+with `FM-01`. To inspect an existing package in place, use one of these commands.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\native_text.py "decks\<slug>" --pilot --json
+.\.venv\Scripts\python.exe scripts\native_text.py "decks\<slug>" --slides 1,7 --pptx "decks\<slug>\06_output\preview.pptx" --json
+.\.venv\Scripts\python.exe scripts\native_text.py "decks\<slug>" --json
+```
+
+Each `runs` entry gives the original slide, block, shape, run index, native
+`font_pt` and `bold`. `relative_height` divides the native type size by the
+slide width in points. `projected_px_at_1920` scales that ratio to a 1920 px
+display. These measure nominal type size. Check actual glyphs on the rendered PNG.
+The same 16 px text exports at 12 pt on both canvases, but projects at 24 px
+from a 1280-wide slide and 16 px from a 1920-wide slide.
+
+Resolve every `manual_review` entry on the original page. Check missing or
+ambiguous objects and inherited sizes that could not be read, even when `errors`
+is empty. The diagnostic exits 1 on violations, 2 on input errors and 0 when no
+violation was established. A zero exit can still carry mandatory review items.
 
 ## 3. DrawingML-Safe Primitives (Zero FM-08 Rasterization)
 
@@ -111,7 +153,8 @@ When `03_spec.json` enables `motion` (or per-slide `transition` / `animation`), 
   - **Always place `<text>` elements at the END of their parent `<g>`** (after background `<rect>`, `<line>`, or decorative shapes) so text is never occluded by fills (`FM-02`).
   - **Keep card inner padding `>= 16px`** on all sides to prevent border-text collisions (`FM-02` / `FM-05`).
   - **Healthy content-slide projection density band**:
-    - `<text>` elements: `12–26` per content slide (hard ceiling `<= 28` to preserve crisp projection scannability; `FM-06`).
+    - Aim for 12–26 positioned text lines. More than 28 triggers `FM-06` whether those lines use separate `<text>` elements or positioned `<tspan>` children.
+    - In `live_talk`, check the build report for more than 28 nonempty native text objects, at least 550 non-whitespace characters or at least 25 runs below 12 pt. All three together trigger a combined review. A six-row table with a shared header can stay when readers can follow each row. Size, contrast and layout checks still apply.
     - Decorative vectors: `<= 45` per slide (`> 40` bare `<line>` elements or `> 75` basic shapes triggers a non-blocking `FM-06` static warning).
     - Whitespace budget: `25%–45%` open breathing room.
     - Visible characters: `>= 40` visible characters on regular content slides (otherwise triggers a non-blocking `FM-05` underfill warning).
