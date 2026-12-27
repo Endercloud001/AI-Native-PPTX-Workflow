@@ -41,8 +41,10 @@ def _required(deck, report, build):
 def _attachments(deck, report):
     if not report.get("anchor_sha256"):
         raise ValueError("Missing KEY_FACTS_ANCHOR.md")
+    # The candidate signs the spec identity without exposing its original-page paths.
+    spec = [None if report.get("schema_version") == "1.3" else "03_spec.json", report["spec_sha256"]]
     return {"anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
-            "spec": ["03_spec.json", report["spec_sha256"]],
+            "spec": spec,
             "checklist": [report["checklist_ref"], report["checklist_sha256"]],
             "images": [["05_qa/" + report["contact_sheet_path"], report["contact_sheet_sha256"]]]
             + [["05_qa/" + p["png_path"], p["png_sha256"]] for p in report["pages"]]}
@@ -106,6 +108,13 @@ def validate_review(deck, report, review):
         packet = read(deck / "06_output/review/packets" / (report["render_id"] + ".json"))
         expected_pages = _required(deck, report, build)
     errors, open_lines = [], []
+    if packet.get("reference_sha256"):
+        from scripts.template_comparison import comparison_results
+        for pair in comparison_results(deck, packet):
+            if timestamp(review.get("reviewed_at", "")) < timestamp(pair["compared_at"]):
+                raise ValueError("Coordinator review predates independent comparison")
+            if pair["required"] and not pair["passed"]:
+                open_lines.append(f"slide {pair['slide_number']}: template gap {pair['duty_id']}")
     saved = read(deck / "06_output/review/renders" / (report["render_id"] + ".json"))
     if (saved.get("packet_sha256") != digest(packet) or packet["render_id"] != report["render_id"]
             or packet["required_pages"] != expected_pages
@@ -204,6 +213,9 @@ def main():
     command.add_argument("--observations", action="store_true", help="Read signed originals before scoring")
     command.add_argument("--observation-binding", action="store_true")
     command.add_argument("--observe", help="Archive a verified independent observation event")
+    command.add_argument("--select-pilot", action="store_true")
+    command.add_argument("--comparison-binding", action="store_true")
+    command.add_argument("--compare", help="Verify the second-pass comparison event")
     parser.add_argument("--supersedes", help="Explicitly revoke an active packet by ID")
     parser.add_argument("--reason", help="Revocation reason")
     parser.add_argument("--json", action="store_true")
@@ -211,7 +223,10 @@ def main():
     deck = args.deck.resolve()
     try:
         from scripts import critic_packets
-        if args.status:
+        from scripts import template_comparison
+        if args.select_pilot:
+            result = template_comparison.select_pilot(read(deck / "02_outline.json"))
+        elif args.status:
             result = critic_packets.status(deck)
         elif args.observations:
             from scripts.critic_observations import history
@@ -220,17 +235,21 @@ def main():
             report = read(deck / "05_qa/qa_report.json")
             if args.observation_binding:
                 result = critic_packets.observation_binding(critic_packets.current_packet(deck, report))
+            elif args.comparison_binding:
+                result = template_comparison.open_comparison(deck, report)
+            elif args.compare:
+                result = template_comparison.receive_comparison(deck, report, args.compare)
             elif args.observe:
                 result = critic_packets.receive(deck, report, args.observe)
             else:
                 result = bind_review(deck, report, args.critic, args.author,
                                      args.coordinator, args.isolation, event_id=args.event,
                                      supersedes=args.supersedes, reason=args.reason, binding_only=args.binding)
-    except (ValueError, OSError, TypeError, KeyError) as exc:
+    except (ValueError, OSError, TypeError, KeyError, RuntimeError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}))
         return 1
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return int(bool(args.select_pilot and result["missing"]))
 
 
 if __name__ == "__main__":

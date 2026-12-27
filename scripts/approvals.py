@@ -238,6 +238,9 @@ def gate2_record(deck, *, pending=None, replay=False):
             raise ValueError("Gate 2 inputs changed")
         expected = {"pilot.pptx", "qa_report.json", "contact_sheet.png", "packet.json",
                     *(f"pages/slide_{i:02d}.png" for i in range(1, len(content["pages"])+1))}
+        if content["style"]["schema_version"] == contract_versions.CANDIDATE:
+            from scripts.template_comparison import archive_names
+            expected.update(archive_names(deck, archive))
         if expected != set(shown["archive"]):
             raise ValueError("Incomplete pilot archive")
         for name, value in shown["archive"].items():
@@ -314,6 +317,10 @@ def gate2(deck, args):
                 or any(hashes[p["png_path"]] != p["png_sha256"] for p in report["pages"])
                 or read(archive / "qa_report.json") != report):
             raise ValueError("Pilot changed during archival")
+        comparisons = []
+        if spec["schema_version"] == contract_versions.CANDIDATE:
+            from scripts.template_comparison import archive_pilot
+            comparisons = archive_pilot(deck, archive, report, hashes)
         shown = dict(snapshot=token, shown_at=now(), content=content, archive=hashes)
         atomic(archive / "shown.json", shown)
         if spec["schema_version"] == "1.3":
@@ -322,6 +329,7 @@ def gate2(deck, args):
         spec["pilot_approved_by_user"] = False
         atomic(path, spec)
         return dict(snapshot=token, status="awaiting_user", contact_sheet=str(archive / "contact_sheet.png"),
+                    **({"comparisons": comparisons} if comparisons else {}),
                     pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
                            for p in report["pages"]])
     if spec["schema_version"] == "1.3":

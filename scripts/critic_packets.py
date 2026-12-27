@@ -14,9 +14,10 @@ def exclusive(deck):
     return project_lock.exclusive(root(deck) / "critic.lock")
 
 
-def _facts(deck, report):
+def _facts(deck, report, *, prepare=False):
     from scripts.review_packet import _attachments
     from scripts.critic_issues import approved_outline
+    from scripts.template_comparison import reference_digest
 
     if project_version(deck) != CANDIDATE or report.get("schema_version") != CANDIDATE:
         raise ValueError("Expected a candidate review")
@@ -31,6 +32,7 @@ def _facts(deck, report):
                           width=p["width"], height=p["height"], anchors=anchors))
     return dict(build_id=build["build_id"], pptx_sha256=report["pptx_sha256"], render_id=report["render_id"], purpose=build["purpose"],
                 rendered_at=report["rendered_at"], attachments=_attachments(deck, report),
+                reference_sha256=reference_digest(deck, report, prepare=prepare),
                 required_pages=sorted(build["pages"]), page_facts=facts, approval=approved_outline(deck))
 
 
@@ -138,7 +140,7 @@ def dispatch(deck, report, identities, event_id, supersedes, reason, binding_onl
         raise ValueError("Pending independent visual review")
     with exclusive(deck):
         rows = _history(deck)
-        facts = _facts(deck, report)
+        facts = _facts(deck, report, prepare=binding_only)
         last = rows[-1]["packet"] if rows else None
         if event_id and any(r["packet"]["reviewer_event"] == event_id for r in rows):
             expected = dict(**identities, **facts, supersedes=supersedes, reason=reason)
@@ -201,8 +203,9 @@ def receive(deck, report, event_id):
 def require_receipt(deck, packet, review):
     from scripts.critic_observations import validate_submission
     event = _receipt(deck, packet)
-    if (not event or review.get("observation_id") != event["id"]
-            or _history(deck)[-1].get("observation_sha256") != digest(event)):
+    batch = next((r for r in _history(deck) if r["packet"] == packet), None)
+    if (not event or not batch or review.get("observation_id") != event["id"]
+            or batch.get("observation_sha256") != digest(event)):
         raise ValueError("Missing independent review receipt")
     if timestamp(review["reviewed_at"]) < timestamp(event["at"]):
         raise ValueError("Review predates independent reply")
