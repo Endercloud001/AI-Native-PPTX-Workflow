@@ -31,7 +31,8 @@ def _required(deck, report, build):
         artwork = any(node.tag.rsplit("}", 1)[-1] == "image" or node.get("data-template-ref")
                       for node in root.iter())
         if (artwork or plan.get("required_claims") or plan["density"] in ("high", "low")
-                or slide.get("image_slot") or slide.get("element_refs") or slide.get("template_layout_ref")
+                or slide.get("image_slot") or slide.get("image_slots")
+                or slide.get("element_refs") or slide.get("template_layout_ref")
                 or spec["theme"].get("source_type") == "user_template"):
             pages.add(plan["slide_number"])
     return sorted(numbers & pages)

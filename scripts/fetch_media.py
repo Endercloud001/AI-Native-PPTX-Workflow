@@ -422,6 +422,16 @@ def _fetch_remote(deck, assets_dir, slide_number, url, credit, timeout, min_widt
 
 
 def _fetch_local(deck, assets_dir, slide_number, local, credit, min_width):
+    path, data = _local_bytes(local)
+    key = hashlib.sha256(data).hexdigest()
+    return _store(
+        deck=deck, assets_dir=assets_dir, slide_number=slide_number, key=key,
+        source=path.resolve().as_posix(), source_type="local",
+        data_loader=lambda: (data, ""), credit=credit, warning="", min_width=min_width,
+    )
+
+
+def _local_bytes(local):
     path = Path(local).expanduser()
     if not path.is_file():
         raise FetchMediaError(f"Local file not found: {path}")
@@ -432,12 +442,85 @@ def _fetch_local(deck, assets_dir, slide_number, local, credit, min_width):
         data = path.read_bytes()
     except OSError as exc:
         raise FetchMediaError(f"Cannot read local file {path}: {exc}") from exc
-    key = hashlib.sha256(data).hexdigest()
-    return _store(
-        deck=deck, assets_dir=assets_dir, slide_number=slide_number, key=key,
-        source=path.resolve().as_posix(), source_type="local",
-        data_loader=lambda: (data, ""), credit=credit, warning="", min_width=min_width,
-    )
+    return path, data
+
+
+def _acquire_slot(deck, number, slot, url, local, credit, timeout, min_width):
+    from scripts.media_slots import _local
+
+    if url is not None:
+        raw, final_url = _download(url, timeout)
+        source, source_type = url, "web_photo"
+        warning = watermark_warning(url) or watermark_warning(final_url)
+        key = hashlib.sha256(url.encode("utf8")).hexdigest()
+    else:
+        path, raw = _local_bytes(local)
+        source = path.resolve()
+        if source.is_relative_to(deck):
+            source = source.relative_to(deck)
+        source, source_type, warning = source.as_posix(), "local", ""
+        key = hashlib.sha256(raw).hexdigest()
+    data, ext, fmt, width, height = _normalize_image(raw)
+    _check_width(width, min_width)
+    final = hashlib.sha256(data).hexdigest()
+    relative = f"04_slides/assets/media_{final}.{ext}"
+    target = _local(deck, relative)
+    if not target.exists() or target.read_bytes() != data:
+        _atomic_write_bytes(target, data)
+    return dict(slide_number=number, slot_id=slot["slot_id"], source=source,
+                source_type=source_type, relative_path=relative, svg_href=relative.split("/", 1)[1],
+                cache_key=key, raw_sha256=hashlib.sha256(raw).hexdigest(), final_sha256=final,
+                format=fmt, width=width, height=height, credit=credit, watermark_warning=warning,
+                cache_hit=False)
+
+
+def _fetch_slots(deck, spec, report, *, slide, url, local, from_spec,
+                 credit, timeout, min_width, update_spec, role, mode):
+    from scripts import media_slots
+
+    if update_spec and role != "coordinator":
+        raise FetchMediaError("Only --role coordinator can use --update-spec on a 1.2 project")
+    if mode and mode != ("local_asset" if local is not None else "web_photo"):
+        raise FetchMediaError("Mode does not match the 1.2 media source")
+    path = deck / SPEC_FILENAME
+    issues = validate.validate_spec(path, check_media=False)
+    if issues:
+        raise FetchMediaError(" | ".join(i.message for i in issues))
+    media_slots.check_resolved_inputs(deck, spec)
+    requests_by_slot = []
+    if from_spec:
+        for page in spec["slides"]:
+            if slide is not None and page["slide_number"] != slide:
+                continue
+            for slot in media_slots.slots_for(page):
+                if slot.get("acquisition_mode") == "web_photo" and slot.get("source_url"):
+                    requests_by_slot.append((page["slide_number"], slot, slot["source_url"],
+                                             None, credit if credit is not None else slot.get("credit")))
+    else:
+        page = _slide_entry(spec, slide)
+        choices = media_slots.slots_for(page) if page else []
+        if len(choices) != 1:
+            raise FetchMediaError(f"slide {slide}: expected one identifiable image slot")
+        requests_by_slot.append((slide, choices[0], url, local, credit))
+    if any(slot.get("crop") for _, slot, *_ in requests_by_slot):
+        raise FetchMediaError("A crop requires an explicit local crop import")
+    items = [_acquire_slot(deck, n, slot, uri, file, attr, timeout, min_width)
+             for n, slot, uri, file, attr in requests_by_slot]
+    if items:
+        previous = {(r["slide_number"], r["slot_id"]): r for r in media_slots.records(deck, "media")}
+        for item in items:
+            old = previous.get((item["slide_number"], item["slot_id"]))
+            if old and item["credit"] is None and all(
+                    old.get(key) == item[key] for key in ("source", "raw_sha256", "final_sha256")):
+                item["credit"] = old.get("credit")
+        media_slots.save_records(deck, "media", items)
+        if update_spec:
+            for item in items:
+                report["spec_updated"] |= media_slots.set_resolved(deck, spec, item)
+            if report["spec_updated"]:
+                _write_spec_atomic(path, spec)
+    report["media"] = items
+    return report
 
 
 def fetch_media(
@@ -452,6 +535,7 @@ def fetch_media(
     timeout: float = DEFAULT_TIMEOUT,
     min_width: int = DEFAULT_MIN_WIDTH,
     update_spec: bool = False,
+    role: str | None = None,
 ) -> dict[str, Any]:
     """Acquire, normalize and register media; raise ``FetchMediaError`` on fatal errors."""
     deck = Path(deck_dir).expanduser().resolve()
@@ -471,7 +555,10 @@ def fetch_media(
     timeout_value = _timeout_value(timeout)
     assets_dir = deck / SLIDES_DIRNAME / ASSETS_DIRNAME
     spec_path = deck / SPEC_FILENAME
-    spec = _read_spec(spec_path) if (from_spec or update_spec) else None
+    from scripts.contract_versions import DEVELOPMENT, project_version
+    if project_version(deck) == DEVELOPMENT and not spec_path.is_file():
+        raise FetchMediaError("A 1.2 project needs 03_spec.json before acquiring media")
+    spec = _read_spec(spec_path) if (from_spec or update_spec or spec_path.is_file()) else None
 
     report: dict[str, Any] = {
         "ok": True,
@@ -487,6 +574,14 @@ def fetch_media(
         "errors": [],
     }
     items: list[dict[str, Any]] = []
+
+    if spec and spec.get("schema_version") == "1.2":
+        try:
+            return _fetch_slots(deck, spec, report, slide=slide, url=url, local=local, from_spec=from_spec,
+                                credit=credit, timeout=timeout_value, min_width=min_width,
+                                update_spec=update_spec, role=role, mode=mode)
+        except ValueError as exc:
+            raise FetchMediaError(str(exc)) from exc
 
     if from_spec:
         assert spec is not None
@@ -545,6 +640,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("deck_dir", help="Deck directory containing 03_spec.json / 04_slides")
     parser.add_argument("--slide", type=int, help="Target slide number (1-based)")
+    parser.add_argument("--role", help="1.2 spec writes require an explicit coordinator role")
     source = parser.add_argument_group("source (choose one)")
     source.add_argument("--url", help="http(s) image URL (requires --slide)")
     source.add_argument("--local", help="Local image path (requires --slide)")
@@ -603,7 +699,7 @@ def main(argv: list[str] | None = None) -> int:
         report = fetch_media(
             args.deck_dir, slide=args.slide, url=args.url, local=args.local,
             from_spec=args.from_spec, mode=args.mode, credit=args.credit, timeout=args.timeout,
-            min_width=args.min_width, update_spec=args.update_spec,
+            min_width=args.min_width, update_spec=args.update_spec, role=args.role,
         )
     except (FetchMediaError, OSError) as exc:
         message = str(exc)

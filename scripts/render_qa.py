@@ -289,6 +289,11 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
     for target in (out / "pages", out / "qa_report.json", out / "contact_sheet.png"):
         render_evidence.local(target)
     versions.require_current(project, report=out / "qa_report.json")
+    if project and versions.project_version(project) == versions.DEVELOPMENT:
+        from scripts.validate import validate_spec
+        issues = validate_spec(project / "03_spec.json", allow_unapproved=True)
+        if issues:
+            raise ValueError(" | ".join(i.message for i in issues))
     if out.name == "05_qa" and out.parent != project:
         versions.require_current(out.parent)
     attempt = render_evidence.RenderAttempt(project, deck, out)
@@ -372,7 +377,8 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(
-            schema_version=versions.CURRENT, pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
+            schema_version=versions.project_version(attempt.deck, report=out / "qa_report.json"),
+            pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
             fallback_warning=None if engine == "powerpoint" else
             f"Rendered by {ENGINES[engine]}. Recheck fonts and line breaks in PowerPoint.",
             rendered_at=datetime.now(timezone.utc).isoformat(), slide_count=count, pages=records,

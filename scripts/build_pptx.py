@@ -927,6 +927,9 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             except Exception as exc:
                 raise BuildError(f"Animation package validation failed: {exc}") from exc
         transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
+        if spec["schema_version"] == contract_versions.DEVELOPMENT:
+            from scripts.media_slots import check_media
+            check_media(slides_dir.parent, spec, pages=[p.slide_number for p in plans], package=temp_deck)
         deck_info = inspect_pptx(temp_deck, scenario=scenario)
         if deck_info["slide_count"] != len(plans):
             raise BuildError(

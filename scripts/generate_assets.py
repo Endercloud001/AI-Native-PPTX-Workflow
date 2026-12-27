@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Issue 07: pluggable AI image generation slots with zero-blocking fallback.
 
-Reads optional ``image_slot`` definitions from a deck's ``03_spec.json`` and
+Reads ``image_slot`` (1.1) or ``image_slots`` (1.2) from a deck's ``03_spec.json`` and
 resolves each one through a pluggable image provider (OpenAI-compatible,
 Gemini, or a custom OpenAI-compatible endpoint).  Generated images are cached
 by content hash under ``<deck>/04_slides/assets/`` as ``img_<hash12>.png``
@@ -19,7 +19,7 @@ SVG stage can render a pure-vector slide.
 CLI usage::
 
     python scripts/generate_assets.py <deck_dir_or_spec_json> \
-        [--assets-dir <dir>] [--update-spec] \
+        [--assets-dir <dir>] [--update-spec [--role coordinator]] \
         [--provider auto|openai|gemini|custom] [--timeout 30] [--json]
 
 Environment variables (never commit real keys)::
@@ -34,17 +34,12 @@ Environment variables (never commit real keys)::
 Library usage::
 
     from scripts.generate_assets import generate_assets
-    report = generate_assets("decks/my-deck", update_spec=True)
+    report = generate_assets("decks/my-deck", update_spec=True, role="coordinator")
 """
 
 from __future__ import annotations
 
 import argparse
-
-if __package__:
-    from .contract_versions import require_current
-else:
-    from contract_versions import require_current
 import base64
 import hashlib
 import io
@@ -63,7 +58,8 @@ if str(ROOT) not in sys.path:
 
 import requests
 
-from scripts import validate
+from scripts import media_slots, validate
+from scripts.contract_versions import DEVELOPMENT, require_current
 
 SCHEMA_VERSION = "1.0"
 ASSETS_DIRNAME = "assets"
@@ -731,6 +727,34 @@ def _resolve_manifest_file(
     return resolved if resolved.is_file() else None
 
 
+def verify_cached_generation(
+    entry: Mapping[str, Any], path: Path, root: Path, prompt: str, aspect_ratio: str
+) -> None:
+    """Reject unverifiable 1.2 provenance before a cache hit or native build."""
+    prefix = f"assets_manifest.json slide {entry['slide_number']} slot {entry['slot_id']}"
+    if entry.get("status") not in (GENERATED, CACHED):
+        raise ValueError(f"{prefix}: invalid generation status")
+    for field in ("provider", "model"):
+        if not isinstance(entry.get(field), str) or not entry[field].strip():
+            raise ValueError(f"{prefix}: missing {field}")
+    if entry.get("aspect_ratio") != aspect_ratio or entry.get("prompt_hash") != compute_prompt_hash(
+        prompt, aspect_ratio
+    ):
+        raise ValueError(f"{prefix}: prompt or aspect_ratio mismatch")
+    expected = compute_cache_key(entry["provider"], entry["model"], prompt, aspect_ratio)
+    if entry.get("cache_key") != expected:
+        raise ValueError(f"{prefix}: cache_key mismatch")
+    if not re.fullmatch(r"[a-f0-9]{64}", str(entry.get("raw_sha256", ""))):
+        raise ValueError(f"{prefix}: invalid raw_sha256")
+    root = root.resolve()
+    path = path.resolve()
+    if (not path.is_relative_to(root / ASSETS_SUBDIR) or path.suffix.lower() != ".png"
+            or entry.get("relative_path") != path.relative_to(root).as_posix() or not path.is_file()):
+        raise ValueError(f"{prefix}: missing or unsafe relative_path")
+    if hashlib.sha256(path.read_bytes()).hexdigest() != entry.get("final_sha256"):
+        raise ValueError(f"{prefix}: final_sha256 mismatch")
+
+
 # ---------------------------------------------------------------------------
 # Core generation flow
 # ---------------------------------------------------------------------------
@@ -804,6 +828,7 @@ def generate_assets(
     *,
     assets_dir: str | Path | None = None,
     update_spec: bool = False,
+    role: str | None = None,
     provider: str = "auto",
     timeout: float = DEFAULT_TIMEOUT,
     env: Mapping[str, str] | None = None,
@@ -816,6 +841,10 @@ def generate_assets(
     environment = os.environ if env is None else env
     secrets = collect_secrets(environment)
     spec_path, workspace_root = resolve_spec_path(target)
+    spec = _read_spec(spec_path)
+    per_slot = spec.get("schema_version") == DEVELOPMENT
+    if per_slot and update_spec and role != "coordinator":
+        raise GenerateAssetsError("1.2 --update-spec requires --role coordinator")
     try:
         require_current(workspace_root, spec=spec_path)
     except (OSError, ValueError) as exc:
@@ -826,8 +855,16 @@ def generate_assets(
     else:
         assets_root = Path(assets_dir).expanduser().resolve()
 
-    spec = _read_spec(spec_path)
-    slots = _extract_slots(spec)
+    if per_slot:
+        if not assets_root.resolve().is_relative_to(workspace_root / ASSETS_SUBDIR):
+            raise GenerateAssetsError("1.2 --assets-dir must be inside the project's 04_slides/assets")
+        issues = validate.validate_spec(spec_path, check_media=False)
+        if issues:
+            raise GenerateAssetsError("; ".join(f"{i.path} [{i.code}] {i.message}" for i in issues))
+        slots = [(index, page["slide_number"], slot)
+                 for index, page in enumerate(spec["slides"]) for slot in media_slots.slots_for(page)]
+    else:
+        slots = _extract_slots(spec)
     ai_slots: list[tuple[int, int, dict[str, Any]]] = []
     skipped_slots: list[dict[str, Any]] = []
     for index, slide_number, slot in slots:
@@ -838,6 +875,7 @@ def generate_assets(
             skipped_slots.append(
                 {
                     "slide_number": slide_number,
+                    **({"slot_id": slot["slot_id"]} if per_slot else {}),
                     "acquisition_mode": str(mode),
                     "reason": "non_ai_acquisition_mode",
                 }
@@ -854,7 +892,7 @@ def generate_assets(
     provider_obj = build_provider(provider_name, environment, timeout=timeout_value)
     provider_label = provider_obj.name if provider_obj is not None else "none"
     model = provider_obj.model if provider_obj is not None else None
-    manifest_path = assets_root / MANIFEST_FILENAME
+    manifest_path = (workspace_root / ASSETS_SUBDIR if per_slot else assets_root) / MANIFEST_FILENAME
 
     report: dict[str, Any] = {
         "ok": True,
@@ -876,20 +914,40 @@ def generate_assets(
         "skipped": skipped_slots,
         "assets": [],
     }
+    if per_slot:
+        report["schema_version"] = DEVELOPMENT
 
     if not slots:
         return report
 
-    existing_entries = load_manifest(manifest_path)
+    if per_slot:
+        try:
+            media_slots.check_resolved_inputs(workspace_root, spec)
+            existing_entries = media_slots.records(workspace_root, "assets")
+        except ValueError as exc:
+            raise GenerateAssetsError(str(exc)) from exc
+    else:
+        existing_entries = load_manifest(manifest_path)
     cache_by_prompt: dict[tuple[str, str], tuple[dict[str, Any], Path]] = {}
+    cache_by_slot: dict[tuple[int, str, str, str], tuple[dict[str, Any], Path]] = {}
     for entry in existing_entries:
         if entry.get("status") not in (GENERATED, CACHED):
+            continue
+        if per_slot and provider_obj and provider_obj.configured and (
+            entry.get("provider") != provider_label or entry.get("model") != model
+        ):
             continue
         prompt_key = entry.get("prompt_hash")
         aspect_key = entry.get("aspect_ratio")
         if not isinstance(prompt_key, str) or not isinstance(aspect_key, str):
             continue
-        cached_file = _resolve_manifest_file(entry, workspace_root)
+        if per_slot:
+            relative = entry.get("relative_path")
+            cached_file = workspace_root / (relative if isinstance(relative, str) else "")
+            identity = (entry["slide_number"], entry["slot_id"], prompt_key, aspect_key)
+            cache_by_slot[identity] = (entry, cached_file)
+        else:
+            cached_file = _resolve_manifest_file(entry, workspace_root)
         if cached_file is not None:
             cache_by_prompt.setdefault((prompt_key, aspect_key), (entry, cached_file))
 
@@ -911,19 +969,30 @@ def generate_assets(
         entry: dict[str, Any] | None = None
         result: dict[str, Any] | None = None
         path: Path | None = None
-        cache_hit = False
-
-        # 1. Local manifest cache keyed by (prompt_hash, aspect_ratio): no API call.
-        cached = cache_by_prompt.get((prompt_hash, aspect_ratio))
+        # A 1.2 cache hit needs the provider's original byte digest as well as the PNG.
+        # Offline use must keep this page's original model if multiple providers
+        # served the same prompt on different pages.
+        cached = cache_by_slot.get((slide_number, slot.get("slot_id"), prompt_hash, aspect_ratio))
+        if cached is None:
+            cached = cache_by_prompt.get((prompt_hash, aspect_ratio))
         if cached is not None:
-            _, path = cached
-            cache_hit = True
-        else:
-            # 2. Direct content-addressed cache file hit: no API call.
+            original, path = cached
+            if per_slot:
+                try:
+                    verify_cached_generation(original, path, workspace_root, prompt, aspect_ratio)
+                except ValueError as exc:
+                    raise GenerateAssetsError(str(exc)) from exc
+                if slot.get("resolved_asset_path") == original["relative_path"]:
+                    for field in ("cache_key", "raw_sha256", "final_sha256"):
+                        if slot.get(field) != original[field]:
+                            raise GenerateAssetsError(
+                                f"slide {slide_number} slot {slot['slot_id']}: "
+                                f"{field} differs from assets_manifest.json"
+                            )
+        elif not per_slot:
             direct_path = assets_root / f"img_{cache_key[:12]}.png"
             if direct_path.is_file():
                 path = direct_path
-                cache_hit = True
 
         if path is not None:
             status = CACHED
@@ -1008,21 +1077,40 @@ def generate_assets(
                     detail=failure_detail,
                 )
 
+        if per_slot:
+            entry.update(slot_id=slot["slot_id"], model=model, cache_key=cache_key)
+            if entry["status"] == GENERATED:
+                entry.update(raw_sha256=hashlib.sha256(raw).hexdigest(),
+                             final_sha256=hashlib.sha256(png_bytes).hexdigest())
+            elif cached is not None:
+                for field in ("provider", "model", "cache_key", "raw_sha256", "final_sha256"):
+                    entry[field] = original[field]
+            result.update(entry)
         current_entries.append(entry)
         results.append(result)
         result_by_index[index] = result
         processed_numbers.add(slide_number)
 
-    # Merge manifest entries: replace records for slides processed this run,
-    # preserve records for other slides so other prompts keep hitting cache.
-    merged_entries = [
-        entry
-        for entry in existing_entries
-        if entry.get("slide_number") not in processed_numbers
-    ] + current_entries
-    write_manifest(manifest_path, merged_entries, secrets=secrets)
+    if per_slot:
+        try:
+            media_slots.save_records(workspace_root, "assets", current_entries)
+            if update_spec:
+                changed = False
+                for entry in current_entries:
+                    changed |= media_slots.set_resolved(workspace_root, spec, entry)
+                if changed:
+                    _write_spec_atomic(spec_path, spec)
+                    report["spec_updated"] = True
+        except ValueError as exc:
+            raise GenerateAssetsError(str(exc)) from exc
+    else:
+        merged_entries = [
+            entry for entry in existing_entries
+            if entry.get("slide_number") not in processed_numbers
+        ] + current_entries
+        write_manifest(manifest_path, merged_entries, secrets=secrets)
 
-    if update_spec:
+    if update_spec and not per_slot:
         changed = False
         for index, slide in enumerate(spec.get("slides", [])):
             if not isinstance(slide, dict):
@@ -1079,7 +1167,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="generate_assets.py",
         description=(
-            "Resolve optional image_slot entries from 03_spec.json via a "
+            "Resolve optional image_slot or image_slots entries from 03_spec.json via a "
             "pluggable AI image provider, caching by content hash and "
             "degrading gracefully to pure-vector slides on any failure."
         ),
@@ -1100,6 +1188,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--update-spec",
         action="store_true",
         help="Atomically write resolved_asset_path back into 03_spec.json",
+    )
+    parser.add_argument(
+        "--role",
+        help="Use --role coordinator to authorize --update-spec on 1.2 projects",
     )
     parser.add_argument(
         "--provider",
@@ -1159,6 +1251,7 @@ def main(argv: list[str] | None = None) -> int:
             args.target,
             assets_dir=args.assets_dir,
             update_spec=bool(args.update_spec),
+            role=args.role,
             provider=args.provider,
             timeout=args.timeout,
             env=env,
@@ -1194,6 +1287,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {message}", file=sys.stderr)
         return 2
 
+    if report.get("schema_version") == DEVELOPMENT:
+        # Provider and model are provenance. Continue redacting credentials and base URLs.
+        secrets = collect_secrets({k: v for k, v in env.items() if k not in (ENV_PROVIDER, ENV_MODEL)})
     if args.json:
         print(
             sanitize_text(

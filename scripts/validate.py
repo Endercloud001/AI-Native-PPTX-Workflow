@@ -56,7 +56,7 @@ def _load(path, errors, kind=None):
         errors.append(Issue(path, "$", "JSON_PARSE", str(exc)))
         return
     if kind:
-        directory = versions.CONTRACTS
+        directory = versions.schema_dir(data.get("schema_version") if isinstance(data, dict) else None)
         if isinstance(data, dict) and data.get("schema_version") == "1.0":
             directory /= "v1.0"
             errors.append(Issue(path, "$.schema_version", "LEGACY_READ_ONLY",
@@ -178,7 +178,7 @@ def check_template_refs(path, spec, templates_root):
 
 
 def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", check_templates=False,
-                  allow_unapproved=False):
+                  allow_unapproved=False, check_media=True):
     path = Path(path)
     errors = []
     data = _load(path, errors, "spec")
@@ -188,8 +188,10 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
     errors.extend(_numbering(path, slides))
     if __package__:
         from .numeric_evidence import check_numeric_plan
+        from . import media_slots
     else:
         from numeric_evidence import check_numeric_plan
+        import media_slots
     for message in check_numeric_plan(data):
         errors.append(Issue(path, "$.slides", "NUMERIC_EVIDENCE", message))
     names = set()
@@ -203,9 +205,19 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
             errors.append(Issue(path, f"$.slides[{i}].output_svg", "SVG_NUMBER",
                                 f"Filename must match slide {slide['slide_number']}", i + 1))
         pattern = slide.get("layout_pattern")
-        if pattern in MEDIA_LAYOUT_PATTERNS and not slide.get("image_slot"):
-            errors.append(Issue(path, f"$.slides[{i}].image_slot", "IMAGE_SLOT_REQUIRED",
-                                f"layout_pattern {pattern!r} requires an image_slot", i + 1))
+        field = "image_slots" if data["schema_version"] == versions.DEVELOPMENT else "image_slot"
+        try:
+            slots = media_slots.slots_for(slide)
+            if pattern in MEDIA_LAYOUT_PATTERNS and not slots:
+                errors.append(Issue(path, f"$.slides[{i}].{field}", "IMAGE_SLOT_REQUIRED",
+                                    f"layout_pattern {pattern!r} requires {field}", i + 1))
+        except ValueError as exc:
+            errors.append(Issue(path, f"$.slides[{i}].{field}", "IMAGE_SLOT", str(exc), i + 1))
+    if data["schema_version"] == versions.DEVELOPMENT and check_media and not errors:
+        try:
+            media_slots.check_media(path.parent, data)
+        except (OSError, ValueError) as exc:
+            errors.append(Issue(path, "$.slides", "MEDIA_EVIDENCE", str(exc)))
     numbers = {s["slide_number"] for s in slides}
     if len(set(data["pilot_slides"])) > 3:
         errors.append(Issue(path, "$.pilot_slides", "PILOT", "Select at most three distinct pilot pages"))
@@ -236,6 +248,9 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
         other = _load(outline_path, related, "outline")
         errors.extend(related)
         if not related:
+            if other["schema_version"] != data["schema_version"]:
+                errors.append(Issue(outline_path, "$.schema_version", "VERSION_MISMATCH",
+                                    f"Outline and spec versions differ from {data['schema_version']}"))
             if not allow_unapproved and other.get("approved_by_user") is not True:
                 errors.append(Issue(outline_path, "$.approved_by_user", "OUTLINE_UNAPPROVED",
                                     "Outline must have approved_by_user: true before spec validation"))
@@ -1428,8 +1443,11 @@ def validate_qa(path, *, allow_pending=False, for_review=False):
     if errors:
         return errors
     project = report_path.parent.parent if report_path.parent.name == "05_qa" else report_path.parent
-    for other, message in versions.project_conflicts(project, exclude=report_path):
+    for other, message in versions.project_conflicts(project, exclude=report_path,
+                                                      expected=data["schema_version"]):
         errors.append(Issue(other, "$.schema_version", "VERSION_MISMATCH", message))
+    if data["schema_version"] == versions.DEVELOPMENT and not errors:
+        errors.extend(validate_spec(project / "03_spec.json", allow_unapproved=True))
     pages = data["pages"]
     if len(pages) != data["slide_count"]:
         errors.append(Issue(report_path, "$.slide_count", "COUNT",
