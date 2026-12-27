@@ -94,13 +94,22 @@ def test_v5_01_direct_nested_pilot_maps_issue_to_original(tmp_path, monkeypatch)
     from test_render_qa import fake_export
 
     deck, _ = project(tmp_path, 7, [7, 1])
+    (deck / "01_sources").mkdir()
+    (deck / "01_sources/KEY_FACTS_ANCHOR.md").write_text("Synthetic", encoding="utf8")
     package = deck / "06_output/samples/nested.pptx"
     build(deck, "--pilot", "--output", package)
     monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
     report = render_qa.render_qa(package, renderer="libreoffice")
     assert report["purpose"] == "pilot" and report["pages"][1]["slide_number"] == 7
     ready(deck, True)
-    updated = render_qa.record_visual_review(package, issues=["7:FM-06:Check crowding"])
+    from test_v5_01_review import packet_for, review_data
+    review = review_data(packet_for(deck))
+    review["pages"][1]["issues"] = ["check"]
+    review["dispositions"] = [dict(issue_id="check", code="FM-06", slide_number=7,
+        description="Check crowding", action="open", reason="Review density", recheck="Too crowded")]
+    review_path = deck / "review.json"
+    review_path.write_text(json.dumps(review), encoding="utf8")
+    updated = render_qa.record_visual_review(package, review_file=review_path, render_id=report["render_id"])
     assert updated["pages"][1]["issues"][0]["code"] == "FM-06"
     with pytest.raises(ValueError):
         render_qa.record_visual_review(deck, clear_slides=[2])

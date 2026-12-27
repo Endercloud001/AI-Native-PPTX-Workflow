@@ -384,18 +384,15 @@ def test_record_visual_review_default_severities_and_overrides(tmp_path):
     # Override FM-05 (default P1) -> P0, and FM-01 (default P0) -> P1
     deck_dir2 = tmp_path / "override_deck"
     _make_qa_report(deck_dir2, slide_count=2)
-    r_p1 = qa.record_visual_review(
-        deck_dir2,
-        issues=[{"slide_number": 1, "code": "FM-01", "severity": "P1", "description": "Minor clip"}],
-    )
-    assert r_p1["p0_count"] == 0 and r_p1["p1_count"] == 1
-    assert r_p1["status"] == "pending_visual_review"
+    for code in ("FM-01", "FM-04"):
+        with pytest.raises(ValueError, match="P0"):
+            qa.record_visual_review(deck_dir2, issues=[f"1:{code}:P1:Cannot demote"])
 
     r_p0 = qa.record_visual_review(
         deck_dir2,
         issues=[{"slide_number": 2, "code": "FM-05", "severity": "P0", "description": "Nearly blank"}],
     )
-    assert r_p0["p0_count"] == 1 and r_p0["p1_count"] == 1
+    assert r_p0["p0_count"] == 1 and r_p0["p1_count"] == 0
     assert r_p0["status"] == "needs_fix"
 
 
@@ -636,7 +633,7 @@ def test_record_visual_review_deduplicates_issues_idempotently(tmp_path, capsys)
     extra_json = json.dumps([
         {"slide_number": 1, "code": "FM-05", "description": "slightly sparse"},
         {"slide_number": 1, "code": "FM-01", "description": "overflow"},
-        {"slide_number": 1, "code": "FM-01", "severity": "P1", "description": "overflow"},
+        {"slide_number": 1, "code": "FM-07", "severity": "P1", "description": "inconsistent spacing"},
         {"slide_number": 2, "code": "FM-01", "description": "overflow"},
     ])
     assert qa.main([
@@ -653,7 +650,7 @@ def test_record_visual_review_deduplicates_issues_idempotently(tmp_path, capsys)
     assert third["pages"][0]["issues"] == [
         {"code": "FM-01", "severity": "P0", "description": "overflow"},
         {"code": "FM-05", "severity": "P1", "description": "slightly sparse"},
-        {"code": "FM-01", "severity": "P1", "description": "overflow"},
+        {"code": "FM-07", "severity": "P1", "description": "inconsistent spacing"},
     ]
     assert third["pages"][1]["issues"] == [
         {"code": "FM-01", "severity": "P0", "description": "overflow"},
