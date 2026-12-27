@@ -7,6 +7,7 @@ from collections import Counter, deque
 from copy import deepcopy
 import hashlib
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.ppt_master_runtime import REPO_ROOT, ensure_ppt_master_on_path
-from scripts.validate import ALLOWED_IMAGE_SUFFIXES, collect_small_font_warnings, validate_svg
+from scripts.validate import ALLOWED_IMAGE_SUFFIXES, check_template_refs, collect_small_font_warnings, validate_svg
 
 ensure_ppt_master_on_path()
 from pptx_to_svg.color_resolver import ColorPalette
@@ -885,20 +886,30 @@ def onboard_template(source, name, templates_root=REPO_ROOT / "templates", *, fo
     target = root / name
     if target.is_symlink() or target.resolve() != target or source.is_relative_to(target):
         raise ValueError("Unsafe template destination")
-    if target.exists() and not force:
-        raise FileExistsError(f"{target} exists. Use --force to replace it.")
     if target.exists() and not target.is_dir():
         raise ValueError(f"Not a directory: {target}")
+    capacity = target / "layout_capacity.json"
+
+    def check_destination():
+        # A clean checkout may have only the manual registration, no generated library.
+        if target.exists() and not force and list(target.iterdir()) != [capacity]:
+            raise FileExistsError(f"{target} exists. Use --force to replace it.")
+        if capacity.is_symlink():
+            raise ValueError(f"Unsafe layout capacity path: {capacity}")
+
+    check_destination()
     if source.suffix.lower() != ".pptx" or not source.is_file():
         raise ValueError(f"Expected a .pptx file: {source}")
     root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=root) as tmp:
-        staged, previous = Path(tmp) / "new", Path(tmp) / "old"
-        staged.mkdir()
+        staged, previous = Path(tmp) / "new" / name, Path(tmp) / "old"
+        staged.mkdir(parents=True)
         _build(source, name, staged)
         if target.exists():
-            if not force:
-                raise FileExistsError(target)
+            check_destination()
+            if capacity.exists():
+                shutil.copyfile(capacity, staged / capacity.name)
+                load_layout_catalog(staged.parent, name)
             target.rename(previous)
         try:
             staged.rename(target)
@@ -940,6 +951,126 @@ def _iter_template_dirs(
             continue
         result.append(entry)
     return result
+
+
+def layout_canvas(canvas: dict) -> tuple[int, int]:
+    if not isinstance(canvas, dict):
+        raise ValueError("CANVAS: missing canvas")
+    size = canvas.get("width_px"), canvas.get("height_px")
+    if size not in ((1280, 720), (1920, 1080)) or canvas.get("aspect_ratio", "16:9") != "16:9":
+        raise ValueError(f"CANVAS: expected 1280×720 or 1920×1080, got {canvas!r}")
+    return size
+
+
+def layout_templates(templates_root: Path) -> list[str]:
+    """Discover registered layouts without parsing unrelated legacy SVG libraries."""
+    if not templates_root.is_dir():
+        return []
+    return [d.name for d in _iter_template_dirs(templates_root)
+            if (d / "layout_capacity.json").is_file()]
+
+
+def _capacity_rect(rect, size, field):
+    if not _four_lengths(rect):
+        raise ValueError(f"{field}: expected [x, y, width, height]")
+    x, y, width, height = rect
+    if not width or not height or x + width > size[0] or y + height > size[1]:
+        raise ValueError(f"{field}: empty or outside the canvas")
+    return rect
+
+
+def _four_lengths(values):
+    return isinstance(values, list) and len(values) == 4 and all(
+        type(v) in (int, float) and isfinite(v) and v >= 0 for v in values)
+
+
+def _check_layout_geometry(item, size):
+    name = item["layout_id"]
+    _capacity_rect(item.get("main_visual"), size, f"{name}.main_visual")
+    if not isinstance(item.get("reserved"), list):
+        raise ValueError(f"{name}.reserved: expected a list of rectangles")
+    for rect in item["reserved"]:
+        _capacity_rect(rect, size, f"{name}.reserved")
+    slots = item.get("slots")
+    if not isinstance(slots, list) or not slots:
+        raise ValueError(f"{name}.slots: expected nonempty slot list")
+    seen = set()
+    for i, slot in enumerate(slots):
+        field = f"{name}.slots[{i}]"
+        sid = slot.get("slot_id") if isinstance(slot, dict) else None
+        if not isinstance(sid, str) or not sid.strip() or sid in seen:
+            raise ValueError(f"{field}.slot_id: missing or duplicate ID")
+        seen.add(sid)
+        _, y, w, h = _capacity_rect(slot.get("rect"), size, f"{field}.rect")
+        if not _four_lengths(slot.get("padding")):
+            raise ValueError(f"{field}.padding: expected [top, right, bottom, left]")
+        top, right, bottom, left = slot["padding"]
+        if left + right >= w or top + bottom >= h:
+            raise ValueError(f"{field}.padding: no usable area")
+        baseline = slot.get("baseline")
+        if type(baseline) not in (int, float) or not y + top <= baseline <= y + h - bottom:
+            raise ValueError(f"{field}.baseline: outside the usable area")
+        if item["relation"] == "same_dimension" and baseline != slots[0]["baseline"]:
+            raise ValueError(f"{field}.baseline: comparisons must share a baseline")
+        if type(slot.get("max_lines")) is not int or slot["max_lines"] < 1:
+            raise ValueError(f"{field}.max_lines: expected a positive integer")
+        if "date_rect" in slot or "date_baseline" in slot:
+            _, y, _, h = _capacity_rect(slot.get("date_rect"), size, f"{field}.date_rect")
+            date_y = slot.get("date_baseline")
+            if type(date_y) not in (int, float) or not y <= date_y <= y + h:
+                raise ValueError(f"{field}.date_baseline: outside date_rect")
+
+
+def load_layout_catalog(templates_root: Path, template: str) -> dict:
+    """Read a manually calibrated layout inventory without rewriting the template."""
+    root = templates_root.resolve()
+    directory = (root / template).resolve()
+    if not template or directory.parent != root or directory.name != template or not directory.is_dir():
+        raise ValueError(f"TEMPLATE_DIR: missing or invalid template {template!r}")
+    table = (directory / "layout_capacity.json").resolve()
+    if table.parent != directory:
+        raise ValueError(f"LAYOUT_REF: invalid capacity path for {template}")
+    metadata = (directory / "brand.json").resolve()
+    if metadata.parent != directory or not metadata.is_file():
+        raise ValueError(f"TEMPLATE_METADATA: missing brand.json for {template}")
+    brand = json.loads(metadata.read_text(encoding="utf-8-sig"))
+    if not isinstance(brand, dict) or brand.get("template_name") != template:
+        raise ValueError(f"TEMPLATE_METADATA: brand.json does not identify {template}")
+    size = layout_canvas(brand.get("canvas"))
+    if not table.exists():
+        return {"canvas": brand["canvas"], "layouts": [], "legacy": True}
+    catalog = json.loads(table.read_text(encoding="utf-8-sig"))
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("layouts"), list):
+        raise ValueError(f"{table}: expected a layouts array")
+    seen = set()
+    for item in catalog["layouts"]:
+        fields = ("layout_id", "reading_task", "relation", "template_layout_ref")
+        if not isinstance(item, dict) or not all(
+                isinstance(item.get(key), str) and item[key].strip() for key in fields):
+            raise ValueError(f"LAYOUT_REF: missing layout fields in {table}")
+        if item["layout_id"] in seen:
+            raise ValueError(f"{table}: duplicate layout_id {item['layout_id']}")
+        seen.add(item["layout_id"])
+        _check_layout_geometry(item, size)
+    refs = {"theme": {"template_dir": template}, "slides": [
+        {"template_layout_ref": item["template_layout_ref"]} for item in catalog["layouts"]]}
+    errors = check_template_refs(table, refs, root)
+    if errors:
+        raise ValueError(f"{errors[0].code}: {errors[0].message}")
+    if layout_canvas(catalog.get("canvas")) != size:
+        raise ValueError(f"CANVAS: {table} does not match brand.json")
+    for item in catalog["layouts"]:
+        ref = item["template_layout_ref"]
+        if not re.fullmatch(r"layouts/[^/\\:]+\.svg", ref):
+            raise ValueError(f"LAYOUT_REF: expected layouts/<name>.svg, got {ref!r}")
+        try:
+            svg = ET.parse(str(directory / ref), _svg_parser(huge_tree=True)).getroot()
+            viewbox = tuple(map(float, re.split(r"[\s,]+", svg.get("viewBox", "").strip())))
+        except (ET.XMLSyntaxError, ValueError) as exc:
+            raise ValueError(f"CANVAS: invalid SVG or viewBox in {ref}") from exc
+        if svg.tag not in ("svg", SVG + "svg") or viewbox != (0, 0, *size):
+            raise ValueError(f"CANVAS: {ref} viewBox {viewbox} does not match {size}")
+    return {"canvas": catalog["canvas"], "layouts": catalog["layouts"]}
 
 
 def _load_template_elements_readonly(tpl_dir: Path) -> list[dict]:

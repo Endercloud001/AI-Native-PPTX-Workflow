@@ -1,0 +1,61 @@
+{
+  "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
+  "layouts": [
+    {
+      "layout_id": "05",
+      "template_layout_ref": "layouts/layout_05.svg",
+      "reading_task": "locate_events",
+      "relation": "chronological",
+      "main_visual": [456.89, 250.67, 343.11, 250.66],
+      "reserved": [[183.11, 47.19, 913.78, 138.94], [450, 356, 360, 18]],
+      "slots": [
+        {"slot_id": "event1", "rect": [175.11, 418.67, 281.78, 77.55], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 440.8, "max_lines": 3, "date_rect": [175.11, 374.88, 281.78, 48.47], "date_baseline": 410.34},
+        {"slot_id": "event2", "rect": [315.02, 273.01, 281.78, 77.55], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 295.14, "max_lines": 3, "date_rect": [316.44, 229.75, 281.78, 48.47], "date_baseline": 265.22},
+        {"slot_id": "event3", "rect": [709.87, 278.22, 281.78, 77.55], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 300.36, "max_lines": 3, "date_rect": [710.04, 235.32, 281.78, 48.47], "date_baseline": 270.79},
+        {"slot_id": "event4", "rect": [801.69, 436.44, 304.89, 77.55], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 458.58, "max_lines": 3, "date_rect": [801.69, 394.43, 281.77, 48.47], "date_baseline": 429.9}
+      ]
+    },
+    {
+      "layout_id": "09",
+      "template_layout_ref": "layouts/layout_09.svg",
+      "reading_task": "compare",
+      "relation": "same_dimension",
+      "main_visual": [100.99, 107.38, 1078.02, 333.67],
+      "reserved": [[379.77, 79.92, 520.15, 54.93], [165.85, 432.17, 963.27, 52.86]],
+      "slots": [
+        {"slot_id": "column1", "rect": [165.85, 529.03, 224.12, 61.39], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 553.82, "max_lines": 2},
+        {"slot_id": "column2", "rect": [530.59, 529.03, 224.12, 113.09], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 553.82, "max_lines": 4},
+        {"slot_id": "column3", "rect": [905, 529.02, 224.12, 113.1], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 553.82, "max_lines": 4}
+      ]
+    },
+    {
+      "layout_id": "18",
+      "template_layout_ref": "layouts/layout_18.svg",
+      "reading_task": "identify_labels",
+      "relation": "independent",
+      "main_visual": [210.97, 175.64, 830.66, 208.06],
+      "reserved": [[405.43, 41.28, 469.14, 138.94], [241.05, 355.7, 793.61, 275.66]],
+      "slots": [
+        {"slot_id": "label1", "rect": [185.52, 264.74, 175.51, 61.39], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 310.87, "max_lines": 1},
+        {"slot_id": "label2", "rect": [430.92, 264.74, 175.51, 61.39], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 310.87, "max_lines": 1},
+        {"slot_id": "label3", "rect": [676.31, 264.74, 175.51, 61.39], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 310.87, "max_lines": 1},
+        {"slot_id": "label4", "rect": [920.64, 264.74, 175.51, 61.39], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 310.87, "max_lines": 1}
+      ]
+    },
+    {
+      "layout_id": "21",
+      "template_layout_ref": "layouts/layout_21.svg",
+      "reading_task": "explore_aspects",
+      "relation": "shared_center",
+      "main_visual": [178.77, 366.13, 176, 54.94],
+      "reserved": [[438.83, 0, 352, 96.94], [384.87, 195, 285, 397]],
+      "slots": [
+        {"slot_id": "aspect1", "rect": [707.84, 163.56, 176, 54.93], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 204.36, "max_lines": 1},
+        {"slot_id": "aspect2", "rect": [788.4, 263.91, 176, 54.93], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 304.71, "max_lines": 1},
+        {"slot_id": "aspect3", "rect": [876.4, 362.31, 176, 54.93], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 403.11, "max_lines": 1},
+        {"slot_id": "aspect4", "rect": [788.4, 458.76, 176, 54.93], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 499.56, "max_lines": 1},
+        {"slot_id": "aspect5", "rect": [707.84, 559.08, 176, 54.93], "padding": [4.8, 9.6, 4.8, 9.6], "baseline": 599.88, "max_lines": 1}
+      ]
+    }
+  ]
+}
