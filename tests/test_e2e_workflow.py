@@ -318,7 +318,9 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
                 "template_layout_ref": "layouts/layout_01.svg",
                 "element_refs": [element_files[0]],
                 "action_title": slide_item["action_title"],
-                "blocks": [{"block_id": "b1", "kind": "text_card", "content": {"points": slide_item["key_points"]}}],
+                "blocks": [{"block_id": "b1", "kind": "text_card",
+                            "content": {"points": slide_item["key_points"]},
+                            "evidence": slide_item.get("required_claims", [])}],
                 **(
                     {
                         "image_slot": {
@@ -371,7 +373,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
   <rect x="0" y="0" width="1280" height="16" fill="{brand["palette"]["accent_primary"]}" />
   <text x="72" y="96" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="34" font-weight="700" fill="{brand["palette"]["text_primary"]}">{title}</text>
   <rect x="72" y="160" width="1136" height="440" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
-  <text x="112" y="240" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="22" fill="#334155">{body}</text>
+  <text data-block-id="b1" x="112" y="240" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="22" fill="#334155">{body}</text>
   <text x="72" y="676" font-family="Consolas, Arial" data-text-role="page_number" font-size="14" fill="#64748B">0{idx} / 03</text>
 </svg>'''
         (slides_dir / f"slide_{idx:02d}.svg").write_text(svg, encoding="utf-8")
@@ -384,6 +386,9 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     pilot_report = json.loads(res.stdout)
     assert pilot_report["slide_count"] == 2
     assert pilot_report["is_native_editable"] is True
+    landings = pilot_report["claim_evidence"]["landings"]
+    assert [row["claim_id"] for row in landings] == ["K01", "K02"]
+    assert landings[0]["objects"] and landings[1]["status"] == "planned"
 
     # Stage 4: Author remaining slide 3 -> validate all -> full native build
     write_slide_svg(3, "全流程达成 100% 原生矢量且零阻塞降级", "无 Key 自动降级纯矢量，真机出图无 P0 缺陷，原生矢量对象保留率 100%")

@@ -47,6 +47,7 @@ from pptx.util import Emu
 from scripts import contract_versions, release_evidence, validate
 from scripts.density import native_density
 from scripts.native_text import audit_native_text
+from scripts.claim_evidence import audit_claims
 from scripts.ppt_master_runtime import (
     REPO_ROOT,
     convert_svgs_to_native_pptx,
@@ -856,6 +857,13 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             raise BuildError(f"Native text audit failed: {exc}") from exc
         if native_text["errors"]:
             raise BuildError(native_text["errors"])
+        outline_path = slides_dir.parent / "02_outline.json"
+        claim_evidence = {"errors": [], "manual_review": [], "landings": []}
+        if outline_path.exists():
+            claim_evidence = audit_claims(slides_dir.parent, release_evidence.read(outline_path),
+                                          spec, [p.slide_number for p in plans], native_text)
+            if claim_evidence["errors"]:
+                raise BuildError(claim_evidence["errors"])
         if motion_enabled:
             try:
                 validate_animation_package(temp_deck)
@@ -903,6 +911,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
         "slide_count": len(plans),
         "slides_built": [plan.slide_number for plan in plans],
         "native_text": native_text,
+        "claim_evidence": claim_evidence,
         "density": [{"slide_number": plan.slide_number, **item["density"]}
                     for plan, item in zip(plans, deck_info["slides"])],
         "notes_written": notes_written,

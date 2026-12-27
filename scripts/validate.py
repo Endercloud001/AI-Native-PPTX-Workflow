@@ -245,6 +245,12 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
                 except (KeyError, ValueError, OSError, TypeError) as exc:
                     errors.append(Issue(outline_path, "$.approved_by_user", "GATE1",
                                         f"Repeat Gate 1 presentation and approval: {exc}"))
+            if __package__:
+                from .claim_evidence import check_claim_plan
+            else:
+                from claim_evidence import check_claim_plan
+            for message in check_claim_plan(other, data):
+                errors.append(Issue(path, "$.slides", "CLAIM_EVIDENCE", message))
             if data["project_slug"] != other["project_slug"]:
                 errors.append(Issue(path, "$.project_slug", "SLUG", f"Does not match {outline}"))
             if len(slides) != len(other["slides"]) or len(slides) != other["target_slide_count"]:

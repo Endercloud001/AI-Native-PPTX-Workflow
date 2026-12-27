@@ -322,6 +322,7 @@ def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -
         "slides_built",
         "density",
         "native_text",
+        "claim_evidence",
         "notes_written",
         "is_native_editable",
         "transitions_applied",

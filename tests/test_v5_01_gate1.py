@@ -27,6 +27,9 @@ def project(tmp_path, outline, spec):
         numbers=["50%"], statement="已完成 50%", unit="%", time_range="首周",
         limitations=["仍须人工授权"])]
     op = write(tmp_path / "02_outline.json", outline)
+    block = spec["slides"][1]["blocks"][0]
+    block["evidence"] = deepcopy(slide["required_claims"])
+    block["content"] = {"points": ["首周 已完成 50%，仍须人工授权"]}
     sp = write(tmp_path / "03_spec.json", spec)
     return tmp_path, op, sp, outline
 

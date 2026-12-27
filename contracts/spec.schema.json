@@ -261,6 +261,35 @@
                 },
                 "content": {
                   "type": "object"
+                },
+                "evidence": {
+                  "description": "本块在原页承载的门 1 子断言。保留原文定位和口径，复算结果另列。",
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "claim_id", "source_id", "locator", "statement", "numbers",
+                      "unit", "time_range", "limitations"
+                    ],
+                    "properties": {
+                      "claim_id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+                      "source_id": {"type": "string", "pattern": "^S[0-9]{2,}$"},
+                      "locator": {"type": "string", "pattern": "\\S"},
+                      "statement": {"type": "string", "pattern": "\\S"},
+                      "numbers": {"type": "array", "items": {"type": "string", "pattern": "\\S"}},
+                      "unit": {"type": "string"},
+                      "time_range": {"type": "string"},
+                      "limitations": {"type": "array", "items": {"type": "string", "pattern": "\\S"}},
+                      "numerator": {"type": "number"},
+                      "denominator": {"type": "number", "exclusiveMinimum": 0},
+                      "reported_value": {"type": "number"},
+                      "computed_value": {"type": "number"},
+                      "precision": {"type": "integer", "minimum": 0},
+                      "task": {"type": "string", "pattern": "\\S"},
+                      "conflict_status": {"type": "string", "pattern": "\\S"}
+                    }
+                  }
                 }
               }
             }
