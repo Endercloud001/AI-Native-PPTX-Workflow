@@ -88,6 +88,132 @@
           "items": {
             "type": "string"
           }
+        },
+        "template_mode": {
+          "enum": [
+            "strict_template",
+            "template_fusion",
+            "visual_reference"
+          ]
+        },
+        "template_duties": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "duty_id",
+              "source",
+              "target_slides",
+              "role",
+              "reuse",
+              "required_features",
+              "required"
+            ],
+            "properties": {
+              "duty_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+              },
+              "source": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "template_id",
+                  "revision_sha256",
+                  "layout_id",
+                  "template_layout_ref"
+                ],
+                "properties": {
+                  "template_id": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "revision_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "layout_id": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  },
+                  "template_layout_ref": {
+                    "type": "string",
+                    "pattern": "^layouts/[^/\\\\:]+\\.svg$"
+                  }
+                }
+              },
+              "target_slides": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
+                },
+                "minItems": 1
+              },
+              "role": {
+                "enum": [
+                  "structure",
+                  "element",
+                  "style"
+                ]
+              },
+              "reuse": {
+                "enum": [
+                  "original",
+                  "adapted",
+                  "reference"
+                ]
+              },
+              "required_features": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "minItems": 1
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "calibration": {
+                "type": "string",
+                "pattern": "^01_sources/[^\\\\:]+\\.json$"
+              }
+            }
+          }
+        },
+        "discarded_templates": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "template_id",
+              "reason"
+            ],
+            "properties": {
+              "template_id": {
+                "type": "string",
+                "pattern": "\\S"
+              },
+              "reason": {
+                "type": "string",
+                "pattern": "\\S"
+              }
+            }
+          }
+        },
+        "require_native_master": {
+          "type": "boolean"
         }
       }
     },
@@ -228,6 +354,22 @@
                   }
                 }
               }
+            }
+          },
+          "must_show": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
+            }
+          },
+          "prediction_answers": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "\\S"
             }
           }
         }

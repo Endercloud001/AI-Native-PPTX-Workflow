@@ -76,6 +76,9 @@ def gate1_content(deck, outline):
             if claim["source_id"] not in slide["source_refs"] or claim["claim_id"] in ids:
                 raise ValueError(f"slide {slide['slide_number']}: duplicate or unreferenced claim {claim['claim_id']}")
             ids.add(claim["claim_id"])
+    if outline.get("schema_version") == "1.3":
+        from scripts.template_duties import approval_basis
+        audit["template_basis"] = approval_basis(deck, content)
     return {"outline": content, **audit}
 
 

@@ -116,6 +116,13 @@ def validate_outline(path, *, sources_dir=None, allow_no_sources=False):
     data = _load(path, errors, "outline")
     if errors:
         return errors
+    if data["schema_version"] == versions.CANDIDATE:
+        if __package__:
+            from .template_duties import check_outline
+        else:
+            from template_duties import check_outline
+        errors.extend(Issue(path, "$.visual_strategy", "TEMPLATE_DUTY", message)
+                      for message in check_outline(path.parent, data))
     directory = Path(sources_dir) if sources_dir else path.parent / "01_sources"
     manifest = directory / "manifest.json"
     ids = _source_ids(manifest, errors) if sources_dir or manifest.exists() else None
@@ -250,6 +257,7 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
         errors.append(Issue(path, "$", "GATE1", "Missing Gate 1 outline: 02_outline.json"))
     if outline is None and (path.parent / "02_outline.json").is_file():
         outline = path.parent / "02_outline.json"
+    other = None
     if outline:
         outline_path = Path(outline)
         if outline_path.resolve() != outline_path.absolute():
@@ -292,6 +300,13 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
                 errors.append(Issue(path, "$.project_slug", "SLUG", f"Does not match {outline}"))
             if len(slides) != len(other["slides"]) or len(slides) != other["target_slide_count"]:
                 errors.append(Issue(path, "$.slides", "COUNT", f"Slide count differs from {outline}"))
+    if data["schema_version"] == versions.CANDIDATE and (not outline or not related):
+        if __package__:
+            from .template_duties import check_spec
+        else:
+            from template_duties import check_spec
+        errors.extend(Issue(path, "$.slides", "TEMPLATE_DUTY", message)
+                      for message in check_spec(path.parent, other, data))
     return errors
 
 

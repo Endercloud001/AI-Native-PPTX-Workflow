@@ -704,6 +704,8 @@ def build_deck(
             contract_versions.require_current(deck_path)
             if allow_unapproved:
                 raise BuildError("1.3 requires isolated signed events even in fixtures")
+    except json.JSONDecodeError as exc:
+        raise BuildError(f"JSON_PARSE: {exc}") from exc
     except (ValueError, OSError) as exc:
         raise BuildError(str(exc)) from exc
     final = not pilot and slides is None and not allow_unapproved
@@ -839,7 +841,7 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         if not allow_unapproved:
             attempt = release_evidence.BuildAttempt(deck_path, token, purpose,
                                                     plans, primary_path)
-        _validate_selected_svgs(plans, spec=spec)
+        _validate_selected_svgs(plans, canvas=spec["canvas"], spec=spec)
         if attempt:
             from scripts.layout_decision import check_layout_svg
             for plan in plans:
