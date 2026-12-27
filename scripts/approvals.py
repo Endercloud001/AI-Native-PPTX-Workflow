@@ -99,6 +99,29 @@ def approved_reply(reply, gate=1):
     }
 
 
+def interpret(reply, gate):
+    import re
+    text = reply.strip().rstrip("。！!.").casefold()
+    if not text or re.search(r"[?？“”「」]|他说|转述|据说|如果|是否|能否", text):
+        return "clarify"
+    if re.search("不通过|不同意|拒绝|不批准|否决", text):
+        return "reject"
+    if re.search("修改|改图|换图|换成|调整|先改|删掉|补充", text):
+        return "modify"
+    extra = {1: {"通过大纲", "大纲通过", "通过大纲，请继续制作样张"},
+             2: {"同意样页", "通过样页", "样张通过，继续制作"}}
+    if approved_reply(reply, gate) or text in extra[gate] or text == "同意👍":
+        return "approve"
+    return "clarify"
+
+
+def accepted(approval, gate, version):
+    if version != contract_versions.CANDIDATE:
+        return approved_reply(approval["reply"], gate)
+    return (approval["parser"] == "1.3" and approval["decision"] == "approve"
+            and interpret(approval["reply"], gate) == "approve")
+
+
 def gate1_record(deck, outline, *, pending=None):
     root = deck / "06_output/review/gate1"
     token = read(root / "current.json")["snapshot"]
@@ -119,7 +142,7 @@ def gate1_record(deck, outline, *, pending=None):
         if outline["schema_version"] == contract_versions.CANDIDATE:
             from scripts.trusted_events import check
             check(deck, 1, shown, approval)
-        if (outline.get("approved_by_user") is not True or not approved_reply(approval["reply"])
+        if (outline.get("approved_by_user") is not True or not accepted(approval, 1, outline["schema_version"])
                 or approval["snapshot"] != token or approval["digest"] != shown["digest"]
                 or timestamp(approval["approved_at"]) <= presented):
             raise ValueError("Gate 1 approval missing or stale")
@@ -151,16 +174,18 @@ def gate1(deck, args):
         atomic(path, outline)
         return {"snapshot": token, "outline": outline, "source_audit": {
             k: v for k, v in content.items() if k != "outline"}, "status": "awaiting_user"}
-    if not approved_reply(args.reply):
+    if outline["schema_version"] != "1.3" and not approved_reply(args.reply):
         raise ValueError("Gate 1 requires explicit approval after presentation")
     shown = gate1_record(deck, outline, pending=args.snapshot)
     record = dict(snapshot=args.snapshot, digest=shown["digest"], reply=args.reply, approved_at=now())
     if timestamp(record["approved_at"]) <= timestamp(shown["shown_at"]):
         raise ValueError("Approval must follow presentation")
     if contract_versions.project_version(deck) == contract_versions.CANDIDATE:
-        record["event"] = args.event_data
+        verdict = interpret(args.reply, int(args.action[-1]))
+        record.update(event=args.event_data, decision=verdict, parser="1.3",
+                      requested_change=args.reply if verdict == "modify" else None)
     atomic(root / args.snapshot / "approval.json", record)
-    outline["approved_by_user"] = True
+    outline["approved_by_user"] = record.get("decision", "approve") == "approve"
     atomic(path, outline)
     return record
 
@@ -225,7 +250,7 @@ def gate2_record(deck, *, pending=None):
             check(deck, 2, shown, approval)
         if (not read(deck / "03_spec.json").get("pilot_approved_by_user")
                 or approval["snapshot"] != token or approval["digest"] != digest(shown)
-                or not approved_reply(approval["reply"], 2)
+                or not accepted(approval, 2, content["style"]["schema_version"])
                 or timestamp(approval["approved_at"]) <= presented):
             raise ValueError("Invalid reply or approval digest")
         return approval
@@ -286,16 +311,18 @@ def gate2(deck, args):
         return dict(snapshot=token, status="awaiting_user", contact_sheet=str(archive / "contact_sheet.png"),
                     pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
                            for p in report["pages"]])
-    if not approved_reply(args.reply, 2):
+    if spec["schema_version"] != "1.3" and not approved_reply(args.reply, 2):
         raise ValueError("Gate 2 requires explicit approval of the displayed pilot")
     shown = gate2_record(deck, pending=args.snapshot)
     record = dict(snapshot=args.snapshot, digest=digest(shown), reply=args.reply, approved_at=now())
     if timestamp(record["approved_at"]) <= timestamp(shown["shown_at"]):
         raise ValueError("Approval must follow presentation")
     if contract_versions.project_version(deck) == contract_versions.CANDIDATE:
-        record["event"] = args.event_data
+        verdict = interpret(args.reply, int(args.action[-1]))
+        record.update(event=args.event_data, decision=verdict, parser="1.3",
+                      requested_change=args.reply if verdict == "modify" else None)
     atomic(root / args.snapshot / "approval.json", record)
-    spec["pilot_approved_by_user"] = True
+    spec["pilot_approved_by_user"] = record.get("decision", "approve") == "approve"
     atomic(path, spec)
     return record
 
@@ -328,6 +355,7 @@ def main(argv=None):
                 args.reply = args.event_data["text"]
         result = (gate1 if gate == 1 else gate2)(deck, args)
         if candidate and args.action.startswith("show"):
+            result["buttons"] = ["同意", "要求修改", "不通过"]
             result["binding"] = presentation(deck, gate, read(root / result["snapshot"] / "shown.json"))
     except (ValueError, OSError, KeyError, TypeError, ParseError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}, ensure_ascii=False))
