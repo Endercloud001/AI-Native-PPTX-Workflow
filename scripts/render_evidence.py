@@ -16,6 +16,10 @@ def _entry(root, key):
 
 def current_build(deck, package, attempt=None):
     root = deck / "06_output/review/builds"
+    if package == deck / "06_output/deck.pptx" and (root / "latest-final.json").exists():
+        from scripts.release_evidence import check_release
+        if errors := check_release(deck, "render"):
+            raise ValueError(" | ".join(errors))
     matches = []
     for purpose in ("final", "pilot", "preview"):
         marker = local(root / f"latest-{purpose}.json")

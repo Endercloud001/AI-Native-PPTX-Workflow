@@ -309,7 +309,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
             "fonts": brand["fonts"],
         },
         "pilot_slides": [1, 2],
-        "pilot_approved_by_user": True,
+        "pilot_approved_by_user": False,
         "slides": [
             {
                 "slide_number": idx,
@@ -374,7 +374,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
   <rect x="0" y="0" width="1280" height="720" fill="{brand["palette"]["bg_primary"]}" />
   <rect x="0" y="0" width="1280" height="16" fill="{brand["palette"]["accent_primary"]}" />
   <text x="72" y="96" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="34" font-weight="700" fill="{brand["palette"]["text_primary"]}">{title}</text>
-  <rect x="72" y="160" width="1136" height="440" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
+  <rect x="72" y="160" width="1136" height="440" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
   <text data-block-id="b1" x="112" y="240" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="22" fill="#334155">{body}</text>
   <text x="72" y="676" font-family="Consolas, Arial" data-text-role="page_number" font-size="14" fill="#64748B">0{idx} / 03</text>
 </svg>'''
@@ -392,12 +392,29 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     assert [row["claim_id"] for row in landings] == ["K01", "K02"]
     assert landings[0]["objects"] and landings[1]["status"] == "planned"
 
+    # Exercise both pauses on temporary fixtures. Only the desktop renderer is live.
+    from test_v5_01_review import packet_for, review_data
+    from test_v5_01_gate2 import approve_pilot
+    pilot = _run_cli("render_qa.py", pilot_report["pptx_path"], "--renderer", "auto", "--json")
+    assert pilot.returncode == 0, pilot.stderr
+    review = review_data(packet_for(deck_dir))
+    review["pages"][1]["anchors"] = [dict(claim_id="K01", block_id="b1", location="正文第一行",
+                                        evidence="原生可编辑导出", visible=True)]
+    review["planned_anchors"] = [dict(slide_number=3, claim_id="K02", block_id="b1",
+                                       evidence="原生矢量对象保留率 100%")]
+    path = deck_dir / "review.json"
+    path.write_text(json.dumps(review), encoding="utf8")
+    result = _run_cli("render_qa.py", deck_dir, "--record-review", "--render-id", review["render_id"],
+                      "--review-file", path, "--json")
+    assert result.returncode == 0, result.stderr
+    approve_pilot(deck_dir)
+
     # Stage 4: Author remaining slide 3 -> validate all -> full native build
     write_slide_svg(3, "全流程达成 100% 原生矢量且零阻塞降级", "无 Key 自动降级纯矢量，真机出图无 P0 缺陷，原生矢量对象保留率 100%")
     res = _run_cli("validate.py", "svg", slides_dir)
     assert res.returncode == 0, res.stderr
 
-    res = _run_cli("build_pptx.py", deck_dir, "--allow-unapproved", "--templates-root", templates_root, "--json")
+    res = _run_cli("build_pptx.py", deck_dir, "--templates-root", templates_root, "--json")
     assert res.returncode == 0, res.stderr
     build_report = json.loads(res.stdout)
     assert build_report["slide_count"] == 3
@@ -414,6 +431,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
     res = _run_cli("render_qa.py", deck_dir, "--renderer", "auto", "--json")
     assert res.returncode == 0, res.stderr
     qa_report = json.loads(res.stdout)
+    assert qa_report["purpose"] == "final" and qa_report["build_id"] == build_report["build_id"]
     assert qa_report["schema_version"] == "1.1"
     assert qa_report["status"] == "pending_visual_review"
     result = _run_cli("validate.py", "qa", deck_dir, "--allow-pending", "--json")

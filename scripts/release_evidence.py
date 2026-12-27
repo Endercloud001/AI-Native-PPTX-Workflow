@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
-from scripts.approvals import atomic, digest, gate1_record, local, now, read
+from scripts.approvals import atomic, digest, gate1_record, gate2_record, local, now, read
 
 
 def file_digest(path):
@@ -137,10 +137,14 @@ class BuildAttempt:
         atomic(self.root / f"latest-{purpose}.json", {"build_id": token})
 
     def capture(self, spec):
+        if self.record["purpose"] == "final":
+            self.record["gate2"] = digest(gate2_record(self.deck))
         self.record["input_sha256"] = build_inputs(self.deck, spec, self.record["pages"])
         atomic(self.path, self.record)
 
     def recheck(self):
+        if self.record["purpose"] == "final" and self.record["gate2"] != digest(gate2_record(self.deck)):
+            raise ValueError("Gate 2 changed during assembly")
         spec = read(self.deck / "03_spec.json")
         if self.record["input_sha256"] != build_inputs(self.deck, spec, self.record["pages"]):
             raise ValueError("Build inputs changed during conversion. Rebuild before rendering.")
@@ -151,7 +155,73 @@ class BuildAttempt:
                            manual_review=report["native_text"]["manual_review"] + report["claim_evidence"]["manual_review"],
                            landings=report["claim_evidence"]["landings"], density=report["density"])
         atomic(self.path, self.record)
+        if self.record["purpose"] == "final":
+            atomic(self.root / "current-final.json", {"build_id": self.record["build_id"],
+                                                      "sha256": digest(self.record)})
 
     def fail(self, error):
         self.record.update(status="failed", finished_at=now(), error=str(error))
         atomic(self.path, self.record)
+
+
+def start_final(deck, token):
+    # A malformed next input must still invalidate a previously delivered package.
+    root = local(deck / "06_output/review/builds")
+    if not (root / "latest-final.json").exists():
+        from scripts.contract_versions import require_current
+        require_current(deck)
+    atomic(root / "latest-final.json", {"build_id": token})
+    atomic(root / (token + ".json"), {"build_id": token, "purpose": "final", "status": "started",
+                                     "started_at": now(), "pages": [], "pptx_path": "06_output/deck.pptx"})
+
+
+def fail_final(deck, token, error):
+    path = deck / "06_output/review/builds" / (token + ".json")
+    record = read(path)
+    record.update(status="failed", error=str(error), finished_at=now())
+    atomic(path, record)
+
+
+def check_release(deck: Path, purpose: str) -> list[str]:
+    """List all applicable Gate 1, Gate 2 and current package errors."""
+    errors = []
+    try:
+        gate1_record(deck, read(deck / "02_outline.json"))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        errors.append(f"Gate 1: {exc}")
+    try:
+        gate2_record(deck)
+    except ValueError as exc:
+        errors.append(f"Gate 2 pilot_approved_by_user and archive required: {exc}")
+    if purpose == "build":
+        return errors
+    if purpose not in {"render", "final"}:
+        raise ValueError("Unknown release check")
+    root = deck / "06_output/review/builds"
+    try:
+        key = read(root / "latest-final.json")["build_id"]
+        if not isinstance(key, str) or len(key) != 32 or not key.isalnum():
+            raise ValueError("Invalid final build_id")
+        record = read(root / (key + ".json"))
+        if record["status"] != "success":
+            errors.append(f"Final build incomplete or failed: {key}")
+        else:
+            try:
+                pointer = read(root / "current-final.json")
+                if (pointer != {"build_id": key, "sha256": digest(record)}
+                        or record["purpose"] != "final" or record["build_id"] != key):
+                    errors.append("Final build publication mismatch")
+            except (ValueError, OSError) as exc:
+                errors.append(f"Final publication pointer: {exc}")
+            package = deck / "06_output/deck.pptx"
+            if not package.is_file() or file_digest(package) != record["pptx_sha256"]:
+                errors.append("Missing or changed package deck.pptx")
+            spec = read(deck / "03_spec.json")
+            numbers = list(range(1, len(spec["slides"])+1))
+            if numbers != record["pages"] or build_inputs(deck, spec, numbers) != record["input_sha256"]:
+                errors.append("Final inputs or original page order changed. Rebuild before rendering.")
+            if digest(gate2_record(deck)) != record["gate2"]:
+                errors.append("Gate 2 approval changed after publication")
+    except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
+        errors.append(f"Final build evidence: {exc}")
+    return errors

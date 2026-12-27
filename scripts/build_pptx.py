@@ -696,6 +696,26 @@ def build_deck(
         raise BuildError("Use either --slides or --pilot, not both")
     if not deck_path.is_dir():
         raise BuildError(f"Deck directory not found: {deck_path}")
+    final = not pilot and slides is None and not allow_unapproved
+    token = uuid.uuid4().hex
+    if final:
+        try:
+            release_evidence.start_final(deck_path, token)
+        except (ValueError, OSError) as exc:
+            raise BuildError(str(exc)) from exc
+    try:
+        return _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
+                              check_templates, templates_root, verbose, token)
+    except Exception as exc:
+        if final:
+            release_evidence.fail_final(deck_path, token, exc)
+        if isinstance(exc, BuildError):
+            raise
+        raise BuildError(str(exc)) from exc
+
+
+def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
+                   check_templates, templates_root, verbose, token):
     spec_path = deck_path / "03_spec.json"
     if not spec_path.is_file():
         raise BuildError(f"Deck spec not found: {spec_path}")
@@ -726,11 +746,11 @@ def build_deck(
     if not allow_unapproved and not outline_path.is_file():
         raise BuildError("Gate 1: missing 02_outline.json")
     if not partial and not allow_unapproved:
-        raise BuildError(
-            "Gate 2 approval archive required for full deck assembly in addition to "
-            "pilot_approved_by_user=true (use --pilot or --slides before approval, "
-            "or pass --allow-unapproved for testing)."
-        )
+        blockers = release_evidence.check_release(deck_path, "build")
+        if blockers:
+            raise BuildError(blockers)
+        if output is not None and Path(output).resolve() != deck_path / "06_output/deck.pptx":
+            raise BuildError("Production final requires 06_output/deck.pptx")
     slides_dir = deck_path / "04_slides"
     plans = [
         SlidePlan(
@@ -763,6 +783,11 @@ def build_deck(
         if backup
         else None
     )
+    if not partial and not allow_unapproved:
+        release_evidence.local(output_root / "deck.pptx")
+        release_evidence.local(output_root / "deck_svg_backup.pptx")
+    if allow_unapproved and (output_root / "review/builds/latest-final.json").exists():
+        release_evidence.protect_output(deck_path, primary_path, backup_path)
     if partial:
         try:
             if allow_unapproved:
@@ -773,7 +798,6 @@ def build_deck(
                 release_evidence.protect_output(deck_path, primary_path, backup_path)
         except ValueError as exc:
             raise BuildError(str(exc)) from exc
-    token = uuid.uuid4().hex
     attempt = None
     try:
         if not allow_unapproved:
