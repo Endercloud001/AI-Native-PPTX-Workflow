@@ -23,6 +23,11 @@ def final_errors(deck, report, *, verify_receipt=True):
             errors.append("Open red lines or blocking issues")
         if verify_receipt:
             receipt = read(deck / "06_output/review/reviews" / (report["render_id"] + ".json"))
+            if report.get("schema_version") == "1.3" and receipt != dict(
+                    sha256=digest(report), render_id=report["render_id"], sealed=True,
+                    build_id=report["build_id"], packet_id=report["review"]["packet_id"],
+                    pptx_sha256=report["pptx_sha256"]):
+                errors.append("Candidate package has no matching final seal")
             if receipt.get("sha256") != digest(report):
                 errors.append("Report differs from the coordinator's signed record")
     except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as exc:

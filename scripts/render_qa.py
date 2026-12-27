@@ -516,7 +516,22 @@ def _atomic_write_json(path, payload):
             tmp_path.unlink(missing_ok=True)
 
 
-def record_visual_review(
+def record_visual_review(source, **kwargs):
+    from scripts.project_lock import exclusive
+    path = _resolve_report_path(source, out_dir=kwargs.get("out_dir"))
+    project = path.parent.parent if path.parent.name == "05_qa" else path.parent
+    if versions.project_version(project, report=path) != versions.CANDIDATE:
+        return _record_review(source, **kwargs)
+    versions.require_current(project, report=path)
+    with exclusive(project / "06_output/review/score.lock"):
+        report = render_evidence.read(path)
+        receipt = project / "06_output/review/reviews" / f"{report.get('render_id')}.json"
+        if report.get("status") == "passed" or (receipt.exists() and render_evidence.read(receipt).get("sealed")):
+            raise ValueError("Signed report is immutable. Rebuild and render a revision.")
+        return _record_review(source, **kwargs)
+
+
+def _record_review(
     source,
     *,
     issues=None,
@@ -574,9 +589,14 @@ def record_visual_review(
         report.pop("page_reviews", None)
         report.pop("approval_basis", None)
         decide(project, report, status)
+        receipt = {"sha256": digest(report), "render_id": render_id}
+        if report["schema_version"] == versions.CANDIDATE:
+            render_evidence.check_render(project, report)
+            validate_review(project, report, review)
+            receipt.update(sealed=report["status"] == "passed", build_id=report["build_id"],
+                           packet_id=review["packet_id"], pptx_sha256=report["pptx_sha256"])
         _atomic_write_json(report_path, report)
-        atomic(project / "06_output/review/reviews" / (render_id + ".json"),
-               {"sha256": digest(report), "render_id": render_id})
+        atomic(project / "06_output/review/reviews" / (render_id + ".json"), receipt)
         return report
     if report.get("purpose") in {"pilot", "final"}:
         raise ValueError("Registered reviews require --render-id and --review-file. P0 cannot be downgraded.")
