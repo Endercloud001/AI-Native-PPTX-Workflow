@@ -182,7 +182,68 @@ Replace all examples, IDs and locators with verified entries. If there are no am
 terms, keep the second heading and say so. Confirm the subject in context before searching
 for imagery. Provide first-party screenshot URLs and attribution to the Art Director.
 
-At Stage 2 the Coordinator maps every K-ID to an outline slide with the matching source ID.
-At Stage 3 carry each claim and its value into the target slide's `blocks[].content` so
-the Critic can check planned coverage from the spec alone. Refresh the sheet and recheck
-that mapping whenever source facts change.
+## 7. Gate 1 source comparison
+
+Give each indispensable assertion its own K-ID. Put the ID in the first table cell,
+the value or finding in the next cell and the source ID in a later cell. Use one
+physical line per fact. Keep page numbers and table references in the source cell.
+For example, a pair of source rows with the same percentage needs two separate decisions.
+
+```markdown
+| 分组 | 进度 | 范围 |
+| --- | --- | --- |
+| 甲组 | 已完成 50% | 首周，仍须人工授权 |
+| 乙组 | 已完成 50% | 对照样本 |
+```
+
+The anchor sheet retains the finding for 甲组.
+
+```markdown
+| K01 | 甲组已完成 50% | 首周，仍须人工授权 | [S01] 进度表 | 项目进展 |
+```
+
+Put this entry in the original page's `required_claims` array in `02_outline.json`.
+Include `S01` in that page's `source_refs`. Use the exact excerpt from the ingested
+Markdown body for `locator`. If a phrase repeats, include enough adjacent text to
+identify one occurrence. Preserve the sign, decimal precision and percent symbol.
+Use `numbers: []` for a qualitative claim and repeat its statement in the anchor row.
+
+```json
+{
+  "claim_id": "K01",
+  "source_id": "S01",
+  "locator": "| 甲组 | 已完成 50% | 首周，仍须人工授权 |",
+  "statement": "甲组已完成 50%",
+  "numbers": ["50%"],
+  "unit": "%",
+  "time_range": "首周",
+  "limitations": ["仍须人工授权"]
+}
+```
+
+Record exclusions in the outline's top-level `source_decisions` array. Include each
+omitted data row, including text-only rows, and any unselected numbers from a partly
+retained row, heading or paragraph. A reason cannot validate a number absent from
+the cited excerpt. Use one excerpt containing all omitted values on that line.
+
+```json
+[
+  {
+    "source_id": "S01",
+    "locator": "| 乙组 | 已完成 50% | 对照样本 |",
+    "reason": "本次只汇报甲组，乙组作为对照样本另行分析。"
+  }
+]
+```
+
+Run `.\.venv\Scripts\python.exe scripts\approvals.py show-1 "decks\<slug>"`.
+Resolve source and anchor errors before presentation. Show the outline and
+`source_audit.differences` together, including each recorded reason. Stop after
+presentation for the user's explicit reply. The snapshot binds the cited Markdown
+files and anchor sheet by their actual bytes. An edit requires a fresh presentation.
+
+The comparison identifies literal excerpts, Markdown table rows and numeric tokens.
+Check paraphrases, scope, units, populations and limitations against the originals.
+For example, identical percentages in two populations do not establish that the
+populations are comparable. Carry each approved claim into the intended slide's
+`blocks[].content` for the Critic to inspect against the anchor sheet.

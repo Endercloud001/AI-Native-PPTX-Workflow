@@ -214,8 +214,16 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
         s.get("template_layout_ref") or s.get("element_refs") for s in slides
     )):
         errors.extend(check_template_refs(path, data, templates_root))
+    if outline is None and (path.parent / "06_output/review/gate1/current.json").exists() and not (
+        path.parent / "02_outline.json"
+    ).is_file():
+        errors.append(Issue(path, "$", "GATE1", "Missing Gate 1 outline: 02_outline.json"))
+    if outline is None and (path.parent / "02_outline.json").is_file():
+        outline = path.parent / "02_outline.json"
     if outline:
         outline_path = Path(outline)
+        if outline_path.resolve() != outline_path.absolute():
+            return errors + [Issue(outline_path, "$", "GATE1", "Redirected outline")]
         related = []
         other = _load(outline_path, related, "outline")
         errors.extend(related)
@@ -223,6 +231,18 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
             if not allow_unapproved and other.get("approved_by_user") is not True:
                 errors.append(Issue(outline_path, "$.approved_by_user", "OUTLINE_UNAPPROVED",
                                     "Outline must have approved_by_user: true before spec validation"))
+            elif not allow_unapproved:
+                if __package__:
+                    from .approvals import gate1_record
+                else:
+                    from approvals import gate1_record
+                try:
+                    if outline_path.resolve() != (path.parent / "02_outline.json").resolve():
+                        raise ValueError("Use this project's 02_outline.json")
+                    gate1_record(path.parent, other)
+                except (KeyError, ValueError, OSError, TypeError) as exc:
+                    errors.append(Issue(outline_path, "$.approved_by_user", "GATE1",
+                                        f"Repeat Gate 1 presentation and approval: {exc}"))
             if data["project_slug"] != other["project_slug"]:
                 errors.append(Issue(path, "$.project_slug", "SLUG", f"Does not match {outline}"))
             if len(slides) != len(other["slides"]) or len(slides) != other["target_slide_count"]:

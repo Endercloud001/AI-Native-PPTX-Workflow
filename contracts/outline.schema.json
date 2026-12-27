@@ -68,12 +68,26 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "web_photo_count": {"type": "integer", "minimum": 0},
-        "ai_generate_count": {"type": "integer", "minimum": 0},
-        "vector_diagram_count": {"type": "integer", "minimum": 0},
+        "web_photo_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ai_generate_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "vector_diagram_count": {
+          "type": "integer",
+          "minimum": 0
+        },
         "principles": {
-          "type": ["string", "array"],
-          "items": {"type": "string"}
+          "type": [
+            "string",
+            "array"
+          ],
+          "items": {
+            "type": "string"
+          }
         }
       }
     },
@@ -160,6 +174,87 @@
           },
           "speaker_notes_hint": {
             "type": "string"
+          },
+          "required_claims": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "claim_id",
+                "source_id",
+                "locator",
+                "statement",
+                "numbers",
+                "unit",
+                "time_range",
+                "limitations"
+              ],
+              "properties": {
+                "claim_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                },
+                "source_id": {
+                  "type": "string",
+                  "pattern": "^S[0-9]{2,}$"
+                },
+                "locator": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "statement": {
+                  "type": "string",
+                  "pattern": "\\S"
+                },
+                "numbers": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                },
+                "unit": {
+                  "type": "string"
+                },
+                "time_range": {
+                  "type": "string"
+                },
+                "limitations": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "\\S"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "source_decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "locator",
+          "reason"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "pattern": "^S[0-9]{2,}$"
+          },
+          "locator": {
+            "type": "string",
+            "pattern": "\\S"
+          },
+          "reason": {
+            "type": "string",
+            "pattern": "\\S"
           }
         }
       }

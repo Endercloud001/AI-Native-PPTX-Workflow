@@ -239,7 +239,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
         "language": "zh-CN",
         "target_slide_count": 3,
         "narrative_arc": "封面 -> 核心方案 -> 验收结论",
-        "approved_by_user": True,
+        "approved_by_user": False,
         "slides": [
             {
                 "slide_number": 1,
@@ -273,10 +273,26 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
             },
         ],
     }
+    anchor = deck_dir / "01_sources/KEY_FACTS_ANCHOR.md"
+    anchor.write_text("K01 | 原生可编辑导出 | [S01]\nK02 | 原生矢量对象保留率 100% | [S02]\n", encoding="utf8")
+    for slide, cid, excerpt, numbers in [
+        (outline["slides"][1], "K01", "原生可编辑导出", []),
+        (outline["slides"][2], "K02", "原生矢量对象保留率 100%", ["100%"]),
+    ]:
+        slide["required_claims"] = [dict(claim_id=cid, source_id=slide["source_refs"][0],
+            statement=excerpt, locator=excerpt, numbers=numbers, unit="%" if numbers else "",
+            time_range="", limitations=[])]
     outline_path = deck_dir / "02_outline.json"
     outline_path.write_text(json.dumps(outline, ensure_ascii=False, indent=2), encoding="utf-8")
     res = _run_cli("validate.py", "outline", outline_path, "--sources-dir", deck_dir / "01_sources")
     assert res.returncode == 0, res.stderr
+
+    shown = _run_cli("approvals.py", "show-1", deck_dir)
+    assert shown.returncode == 0, shown.stdout
+    assert json.loads(shown.stdout)["status"] == "awaiting_user"
+    approved = _run_cli("approvals.py", "approve-1", deck_dir, "--snapshot",
+                        json.loads(shown.stdout)["snapshot"], "--reply", "批准大纲")
+    assert approved.returncode == 0, approved.stdout
 
     # Stage 3: Spec referencing onboarded template + image_slot + Gate 2 validation
     element_files = sorted(p.relative_to(templates_root / "corp-sample").as_posix() for p in (templates_root / "corp-sample" / "elements").glob("*.svg"))

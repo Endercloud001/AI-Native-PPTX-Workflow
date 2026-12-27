@@ -52,7 +52,9 @@ Deck directory layout under `decks/<project-slug>/`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
    ```
-3. **GATE 1 — MANDATORY PAUSE**: Present the slide-by-slide outline (page count, action titles, key points, density rhythm, `visual_strategy`, and source coverage) to the user, end your turn immediately, and **WAIT for explicit user approval** before Stage 3. Once approved, set `"approved_by_user": true` in `02_outline.json`.
+3. Run `scripts/approvals.py show-1 decks/<slug>` after reconciling `required_claims` and `source_decisions` against the anchor sheet per `references/source-research-contract.md`. Retain the snapshot ID.
+4. **GATE 1 — MANDATORY PAUSE**. Present the returned outline page by page, including action titles, claims, sources, units, limitations, density, visual strategy and every omission with its reason. End your turn immediately and **WAIT for explicit user approval**.
+5. On the next turn, record the exact affirmative reply with `scripts/approvals.py approve-1 decks/<slug> --snapshot <id> --reply "<reply>"`. The command sets `approved_by_user` after rechecking the presentation. For edits, rejection or changed evidence, revise and present again.
 
 ---
 

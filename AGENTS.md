@@ -14,7 +14,7 @@ Repository rules and deterministic CLI contracts for Coding Agents working in th
 
 1. **NEVER modify `third_party/ppt_master/`**. Upstream vendored code is read-only; extend or adapt behavior exclusively inside `scripts/`.
 2. **Never skip human approval gates or visual QA**:
-   - **Stage 2 -> Gate 1**: Present `decks/<slug>/02_outline.json` and wait for explicit user approval (`"approved_by_user": true`). `validate.py spec --outline` rejects unapproved outlines by default.
+   - **Stage 2 -> Gate 1**: Run `scripts/approvals.py show-1 decks/<slug>`, present `02_outline.json` with all claim and source differences, then stop. After explicit approval, use `approve-1 decks/<slug> --snapshot <id> --reply "<verbatim reply>"` to recheck the archive and set `approved_by_user`. `validate.py spec --outline` rejects unapproved outlines by default.
    - **Stage 3 -> Gate 2**: Build and render pilot slides (`build_pptx.py --pilot` -> `render_qa.py` on `06_output/pilot.pptx`). Complete the Independent Critic pass and internal correction loop before showing the PNGs. Wait for explicit user approval (`"pilot_approved_by_user": true` in `03_spec.json`). Repeat the independent review on the full deck at Stage 5.
    - **Stage 5 -> Visual QA Closure**: Never claim completion from script exit codes alone. Render real PNGs, inspect `05_qa/contact_sheet.png` (and dense `05_qa/pages/slide_NN.png`) against `references/failure-modes-checklist.md`, record findings via `render_qa.py --record-review`, and pass `validate.py qa` (`status == "passed"` and `p0_count == 0` required by default; `--allow-pending` is only for intermediate structural checks).
 3. **Never bypass gates in production runs**: `--allow-unapproved` is strictly for automated tests/fixtures.

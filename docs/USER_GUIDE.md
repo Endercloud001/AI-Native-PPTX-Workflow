@@ -69,11 +69,19 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    .\.venv\Scripts\python.exe scripts\validate.py outline decks\<slug>\02_outline.json --sources-dir decks\<slug>\01_sources
    ```
    - 脚本会自动拦截编号不连续、非结构页缺少真实 `source_refs`，以及连续 `>= 4` 页 `high` 密度排布。
-2. **Gate 1 人工确认清单**：此时 Agent 会暂停并向你展示逐页大纲，请重点确认：
+2. 主控按 [来源核对规则](../references/source-research-contract.md) 登记每页的 `required_claims`，为原文数表中未采用的条目在 `source_decisions` 说明理由。运行以下命令，保存结果中的 `snapshot`，逐页展示原文依据、必留数字、单位、时间范围和限制，列出全部差异及取舍，然后立即停下。
+   ```powershell
+   .\.venv\Scripts\python.exe -X utf8 scripts\approvals.py show-1 "decks\<slug>"
+   ```
+   确认时逐项核对
    - **总页数与叙事主线**是否符合汇报时长与听众预期；
    - **每页 `action_title`** 是否为直接表达结论的完整句，而非“背景介绍”“方案概述”这类空泛名词；
    - **来源覆盖与密度节奏**是否合理（高密度数据页与低密度缓冲页交替）。
-3. 你明确回复同意（或修改满意）后，Agent 将 `02_outline.json` 中的 `"approved_by_user"` 设为 `true`（未审批时，后续 `validate.py spec --outline` 会硬拦截）。
+3. 下一轮收到明确批准，主控将原话和展示编号分别放入 `$reply`、`$snapshot`。若要求修改，先改稿再展示。主控不得代填同意。命令重新核对大纲、来源和锚点，成功后才写入批准记录及 `approved_by_user`。
+   ```powershell
+   .\.venv\Scripts\python.exe -X utf8 scripts\approvals.py approve-1 "decks\<slug>" --snapshot $snapshot --reply $reply
+   ```
+   可直接回复“同意”“确认通过”或“批准大纲”。脚本拒绝含修改条件的回复。
 
 ### Stage 3：模板拆解、规格锁定与过 Gate 2（人工锁视觉）
 
@@ -250,7 +258,7 @@ $env:GEMINI_API_KEY = "<your-key>"
 
 | 报错现象 | 原因 | 解决方法 |
 | :--- | :--- | :--- |
-| `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 完成 Gate 1 审阅并确认后再设为 `true`（生产流程禁止使用 `--allow-unapproved`） |
+| `validate.py spec --outline` 拒绝通过 | `02_outline.json` 中 `"approved_by_user"` 不为 `true` | 用 `show-1` 重新展示，再按回复运行 `approve-1`。单改布尔值没有批准效力 |
 | `build_pptx.py` 全量组装被拒 | `03_spec.json` 中 `"pilot_approved_by_user"` 不为 `true` | 先运行 `--pilot` 渲染样页完成 Gate 2 确认后再设为 `true` |
 | `validate.py qa` 退出非 0 | `qa_report.json` 仍为 `pending_visual_review` 或 `needs_fix`，或仍有 `p0_count > 0` | 看图验收并通过 `render_qa.py --record-review --status passed` 闭环；中间态校验请显式加 `--allow-pending` |
 | 正文页触发 `SHORT_SPEAKER_NOTES_WARNING` | 备注缺失或不足 25 个有效字符 | 补充讲解所需的数字口径或上下文 |

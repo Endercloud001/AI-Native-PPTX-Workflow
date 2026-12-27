@@ -78,7 +78,7 @@ def test_valid_deck(tmp_path, capsys, outline, spec):
     path = write(tmp_path / "02_outline.json", outline)
     check(capsys, 0, "outline", path)
     spec["slides"][0]["output_svg"] = "slide_001.svg"
-    check(capsys, 0, "spec", write(tmp_path / "03_spec.json", spec), "--outline", path)
+    check(capsys, 0, "spec", write(tmp_path / "03_spec.json", spec), "--outline", path, "--allow-unapproved")
     check(capsys, 0, "svg", Path(__file__).parent / "fixtures" / "smoke_slide.svg")
 
 
@@ -149,7 +149,7 @@ def test_outline_link(tmp_path, capsys, outline, spec):
     spec["project_slug"] = "other"
     spec["slides"].pop()
     assert check(capsys, 1, "spec", write(tmp_path / "spec.json", spec),
-                 "--outline", write(tmp_path / "outline.json", outline)) == [
+                 "--outline", write(tmp_path / "outline.json", outline), "--allow-unapproved") == [
         ("SLUG", "$.project_slug", None), ("COUNT", "$.slides", None)]
 
 
@@ -266,7 +266,7 @@ def test_spec_gate1_requires_approved_outline(tmp_path, capsys, outline, spec):
 
     outline["approved_by_user"] = True
     write(outline_path, outline)
-    check(capsys, 0, "spec", spec_path, "--outline", outline_path)
+    assert check(capsys, 1, "spec", spec_path, "--outline", outline_path)[0][0] == "GATE1"
 
 
 def test_outline_consecutive_high_density_beyond_fourth(tmp_path, capsys, outline):
@@ -1240,7 +1240,7 @@ def test_notes_exempt_structural_layouts_and_coexist_with_motion(tmp_path, spec)
 def test_notes_exempt_structural_pages_from_outline(tmp_path, capsys, spec, outline):
     path = write(tmp_path / "03_spec.json", spec)
     outline_path = write(tmp_path / "02_outline.json", outline)
-    assert validate.main(["spec", str(path), "--outline", str(outline_path), "--json"]) == 0
+    assert validate.main(["spec", str(path), "--outline", str(outline_path), "--allow-unapproved", "--json"]) == 0
     warnings = json.loads(capsys.readouterr().out)["warnings"]
     assert [(w["code"], w["slide_number"]) for w in warnings] == [("SHORT_SPEAKER_NOTES_WARNING", 2)]
 
