@@ -18,7 +18,7 @@ from test_v6_template_measure import make_toc, run, TITLES
 START = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
 QUESTION = "哪组水草会产生更多气泡？"
 CONDITIONS = ["两组水草等量", "水温和时长相同", "甲组接受光照", "乙组放在暗处"]
-ANSWER = ["甲组气泡较多", "本次实验中，光照组产气更多"]
+ANSWER = ["甲组气泡较多", "本次观察中，光照组气泡数更多"]
 PANELS = [(55, 156, 341, 460), (425, 156, 800, 460)]
 
 

@@ -51,4 +51,3 @@ def test_serial_rechecks_and_old_batch(batch):
     assert results[0] == results[1]
     with pytest.raises(ValueError):
         render_qa.record_visual_review(deck, **dict(args, render_id="stale"))
-

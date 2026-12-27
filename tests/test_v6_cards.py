@@ -25,4 +25,3 @@ def test_examples_and_separation():
         assert "holdout" not in str(item)
     for risk in ("overflow", "legend_changed", "subject_cropped"):
         assert advice(pages, {"1": risk})[0]["review"] == "coordinator_reflow"
-

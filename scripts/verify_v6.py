@@ -1,0 +1,71 @@
+"""Run the complete pytest suite in disjoint local shards; keep COM tests together."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+import time
+from threading import Lock
+from contextlib import nullcontext
+
+ROOT = Path(__file__).resolve().parents[1]
+DESKTOP = Lock()
+LOG = ROOT / ".cache/v6-temp/verification"
+GROUPS = [
+    "build_pptx render_qa v5_02_numeric e2e_workflow smoke_svg_to_pptx",
+    "v5_01_build v5_01_gate1 v5_01_gate2 v5_01_source_audit",
+    "v5_01_final v5_01_recovery v5_01_render v5_01_signoff",
+    "v5_01_review v5_01_issue_history",
+    "v5_02_claim_evidence v5_02_contrast v5_02_density v5_02_native_text",
+    "v5_03_*", "v5_04_fetch* v5_04_generate* v5_04_media*",
+    "v5_04_migrate* v5_04_publish* v5_04_refresh*",
+    "v5_04_release* v5_04_source* v5_04_template* v5_04_upgrade*",
+    "v5_05_handoff", "v5_05_composition v5_05_density* v5_05_motion*",
+    "v6_coverage", "v6_story v6_pilot v6_template_comparison v6_release",
+    "v6_critic* v6_events v6_history v6_read* v6_receipts v6_ready",
+    "validate clean ingest template_onboard", "fetch_media generate_assets",
+]
+
+
+def jobs():
+    files = set(ROOT.glob("tests/test*.py"))
+    groups = []
+    for group in GROUPS:
+        batch = sorted({p for key in group.split() for p in ROOT.glob(f"tests/test_{key}.py")})
+        if not batch or not set(batch) <= files:
+            raise ValueError(f"Empty or overlapping group: {group}")
+        groups.append(batch)
+        files.difference_update(batch)
+    if files:
+        groups.append(sorted(files))
+    return [[path.relative_to(ROOT).as_posix() for path in batch] for batch in groups]
+
+
+def run(index, batch):
+    tmp = ROOT / ".cache/v6-temp" / f"t{index}"
+    tmp.mkdir(exist_ok=True, parents=True)
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
+               TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp), LOCALAPPDATA=str(tmp))
+    env.pop("V6_TEST_HOST", None)
+    cmd = [sys.executable, "-m", "pytest", "-q", "-ra", "--tb=short", *batch,
+           "--basetemp", f".cache/z{index}", "-o", f"cache_dir=.cache/v6-temp/t{index}/pytest",
+           "--junitxml", f".cache/v6-temp/verification/{index}.xml"]
+    # Only one WPS/PowerPoint integration group may own the desktop at a time.
+    with DESKTOP if index in (0, 2, 6, 7) else nullcontext():
+        started = time.monotonic()
+        with (LOG/f"{index}.log").open("w", encoding="utf8") as output:
+            result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
+    record = dict(batch=index, command=cmd[1:], status=result.returncode, seconds=round(time.monotonic()-started, 2))
+    (LOG/f"{index}.json").write_text(json.dumps(record), encoding="utf8")
+    print(index, result.returncode, record["seconds"], flush=True)
+    return result.returncode
+
+
+if __name__ == "__main__":
+    LOG.mkdir(exist_ok=True, parents=True)
+    batches = jobs()
+    requested = list(map(int, sys.argv[1:])) or list(range(len(batches)))
+    with ThreadPoolExecutor(max_workers=14) as pool:
+        codes = list(pool.map(run, requested, [batches[n] for n in requested]))
+    sys.exit(int(any(codes)))

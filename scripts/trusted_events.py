@@ -61,4 +61,3 @@ def check(deck, gate, shown, receipt):
     if (event != receipt["event"] or receipt["reply"] != event["text"]
             or timestamp(receipt["approved_at"]) < timestamp(event["at"])):
         raise ValueError("Approval no longer matches signed event")
-

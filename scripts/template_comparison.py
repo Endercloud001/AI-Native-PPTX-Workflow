@@ -180,7 +180,7 @@ def _verify(deck, packet, event_id):
                     and concrete(f.get("location")) and concrete(f.get("observation")) for f in features)
                 or sorted(f["feature"] for f in features) != sorted(pair["required_features"])):
             raise ValueError("Missing comparison feature, location or observation")
-        results.append(dict(**pair, features=features, compared_at=event["at"],
+        results.append(dict(**pair, features=features, playback=matches[0].get("playback"), compared_at=event["at"],
                             passed=all(f["result"] == "pass" for f in features)))
     return event, results
 
