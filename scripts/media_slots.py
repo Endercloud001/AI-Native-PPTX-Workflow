@@ -47,6 +47,12 @@ def _key(row):
     return row["slide_number"], row["slot_id"]
 
 
+def local_cache_key(raw_sha256, crop=None):
+    if crop is None:
+        return raw_sha256
+    return _sha(json.dumps([raw_sha256, list(crop)], separators=(",", ":")).encode("ascii"))
+
+
 def records(deck, kind):
     path = _manifest(deck, kind)
     if not path.exists():
@@ -110,6 +116,68 @@ def save_records(deck, kind, rows):
             atomic(path, {"schema_version": "1.2", k: sorted(merged, key=_key)})
 
 
+def _selection(spec, requested):
+    selected = [{"slide_number": p["slide_number"], "slot": slot}
+                for p in spec["slides"] for slot in slots_for(p)
+                if (p["slide_number"], slot["slot_id"]) in requested]
+    if len(selected) != len(requested):
+        raise ValueError("Proposal refers to an unknown original slide or slot")
+    return selected
+
+
+def publish_records(deck, spec, kind, rows, *, update_spec, write_spec, report=None):
+    """Keep a worker's proposed replacement separate from the approved image."""
+    from scripts.approvals import atomic, digest
+    from scripts.publish_pair import replace_with_retry
+
+    if not rows:
+        return False
+    deck = deck.resolve()
+    requested = {_key(row) for row in rows}
+    if len(requested) != len(rows):
+        raise ValueError("Duplicate media identity in one update")
+    if not update_spec:
+        proposal = {"schema_version": "1.2", "kind": kind, kind: rows,
+                    "targets": digest(_selection(spec, requested))}
+        pending = _local(deck, f".tmp/media-pending/{kind}-{digest(proposal)}.json")
+        atomic(pending, proposal)
+        if report is not None:
+            report["proposal_path"] = pending.relative_to(deck).as_posix()
+        return False
+    paths = [_manifest(deck, k) for k in KINDS]
+    spec_path = _local(deck, "03_spec.json")
+    if update_spec:
+        paths.extend(_local(deck, Path("04_slides") / page["output_svg"])
+                     for page in spec["slides"]
+                     if any((page["slide_number"], s["slot_id"]) in requested for s in slots_for(page)))
+        paths.append(spec_path)
+    before = {p: p.read_bytes() if p.exists() else None for p in paths}
+    changed = False
+    try:
+        save_records(deck, kind, rows)
+        if update_spec:
+            for row in rows:
+                changed |= set_resolved(deck, spec, row)
+            if changed:
+                write_spec(spec_path, spec)
+            else:
+                check_media(deck, spec)
+    except Exception:
+        # New immutable blobs may remain cached. Only restore live references.
+        for path, content in before.items():
+            if content is None:
+                path.unlink(missing_ok=True)
+            elif not path.exists() or path.read_bytes() != content:
+                tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+                try:
+                    tmp.write_bytes(content)
+                    replace_with_retry(tmp, path)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        raise
+    return changed
+
+
 def _images(path):
     tree = etree.parse(str(path), etree.XMLParser(resolve_entities=False, no_network=True))
     images = {}
@@ -156,7 +224,9 @@ def set_resolved(deck, spec, row):
     relative = row.get("relative_path")
     source_type = row.get("source_type")
     mode = {"web_photo": "web_photo", "local": "local_asset"}.get(source_type, "ai_generate")
-    if old.get("resolved_asset_path") != relative or old.get("acquisition_mode") != mode:
+    if (old.get("resolved_asset_path") != relative or old.get("acquisition_mode") != mode
+            or old.get("source_url") != (row.get("source") if mode == "web_photo" else None)
+            or any(old.get(f) != row.get(f) for f in ("cache_key", "raw_sha256", "final_sha256"))):
         for key in ("credit", "watermark_checked", "source_url", "crop"):
             slot.pop(key, None)
     slot["acquisition_mode"] = mode
@@ -235,7 +305,8 @@ def check_media(deck, spec, *, pages=None, package=None):
                         or (source == "web_photo" and row["source"] != slot.get("source_url"))
                         or row.get("crop") != slot.get("crop") or row.get("credit") != slot.get("credit")):
                     raise ValueError(f"{prefix}: source, credit or crop differs from media_manifest.json")
-                cache = _sha(row["source"].encode("utf8")) if source == "web_photo" else row["raw_sha256"]
+                cache = (_sha(row["source"].encode("utf8")) if source == "web_photo" else
+                         local_cache_key(row["raw_sha256"], row.get("crop")))
                 if cache != row["cache_key"]:
                     raise ValueError(f"{prefix}: cache_key differs from source")
                 if (not path.resolve().is_relative_to((deck / "04_slides/assets").resolve())
@@ -262,15 +333,69 @@ def check_media(deck, spec, *, pages=None, package=None):
     if rows:
         raise ValueError(f"Unexpected media manifest records {sorted(rows)}")
     if package:
-        from pptx import Presentation
+        check_embedded(package, pages, expected)
 
-        def embedded(shapes):
-            for shape in shapes:
-                if shape.shape_type == 6:
-                    yield from embedded(shape.shapes)
-                elif shape.shape_type == 13:
-                    yield _sha(shape.image.blob)
 
-        for n, slide in zip(pages, Presentation(str(package)).slides, strict=True):
-            if expected[n] - Counter(embedded(slide.shapes)):
-                raise ValueError(f"slide {n}: native package missing expected image bytes")
+def check_embedded(package, pages, expected):
+    """Count actual native picture bytes by original slide, including nested groups."""
+    from pptx import Presentation
+
+    def embedded(shapes):
+        for shape in shapes:
+            if shape.shape_type == 6:
+                yield from embedded(shape.shapes)
+            elif shape.shape_type == 13:
+                yield _sha(shape.image.blob)
+
+    for n, slide in zip(pages, Presentation(str(package)).slides, strict=True):
+        if expected[n] - Counter(embedded(slide.shapes)):
+            raise ValueError(f"slide {n}: native package missing expected image bytes")
+
+
+def main(argv=None):
+    import argparse
+    import sys
+    if not __package__:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from scripts.approvals import atomic, digest, read
+    from scripts.contract_versions import require_current
+    from scripts.validate import validate_spec
+
+    parser = argparse.ArgumentParser(description="Adopt a staged 1.2 media proposal")
+    parser.add_argument("deck", type=Path)
+    parser.add_argument("--adopt", type=Path, required=True)
+    parser.add_argument("--role", required=True)
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        deck = args.deck.resolve()
+        if args.role != "coordinator" or args.adopt.parent != Path(".tmp/media-pending"):
+            raise ValueError("Expected coordinator and a project-relative .tmp/media-pending proposal")
+        require_current(deck)
+        spec = read(deck / "03_spec.json")
+        proposal = read(_local(deck, args.adopt))
+        kind = proposal["kind"]
+        if (spec.get("schema_version") != "1.2" or proposal.get("schema_version") != "1.2"
+                or kind not in KINDS or args.adopt.name != f"{kind}-{digest(proposal)}.json"):
+            raise ValueError("Changed or invalid 1.2 proposal")
+        rows = proposal[kind]
+        if not rows or digest(_selection(spec, {_key(r) for r in rows})) != proposal["targets"]:
+            raise ValueError("Stale proposal. Check the current image slots")
+        check_resolved_inputs(deck, spec)
+
+        def commit(path, data):
+            check_media(deck, data)
+            atomic(path, data)
+            if issues := validate_spec(path):
+                raise ValueError(" | ".join(i.message for i in issues))
+
+        changed = publish_records(deck, spec, kind, rows, update_spec=True, write_spec=commit)
+        result = {"ok": True, "spec_updated": changed}
+    except (OSError, KeyError, TypeError, ValueError, etree.XMLSyntaxError) as exc:
+        result = {"ok": False, "error": str(exc)}
+    print(json.dumps(result, ensure_ascii=False) if args.json else result.get("error", "Adopted"))
+    return int(not result["ok"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
