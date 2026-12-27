@@ -172,7 +172,10 @@ def start_final(deck, token):
         from scripts.contract_versions import require_current
         require_current(deck)
     atomic(root / "latest-final.json", {"build_id": token})
+    initial = {name: file_digest(deck / name) if local(deck / name).is_file() else None
+               for name in ("02_outline.json", "03_spec.json")}
     atomic(root / (token + ".json"), {"build_id": token, "purpose": "final", "status": "started",
+                                     "input_sha256": digest(initial),
                                      "started_at": now(), "pages": [], "pptx_path": "06_output/deck.pptx"})
 
 

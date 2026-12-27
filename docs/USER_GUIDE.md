@@ -191,7 +191,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
      ```powershell
      .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --allow-pending --json
      ```
-5. **清理临时与缓存产物（默认只预览不删除）**：  
+5. **清理与恢复**。清理会让本轮签收失效，预览中的 `invalidated_renders` 列出将标记失效的记录。两门批准、样稿归档、问题历史和正式包均保留。用 `scripts/recover_delivery.py "decks/<slug>" --json` 查最早需要恢复的步骤。仅缺图证可直接重渲染，随后重新独审、复看和显式签收。未解决的红线与同包 P0 仍须先修稿重建。
    确认 `decks/<slug>/06_output/deck.pptx` 交付无误后，可用 `scripts/clean.py` 安全清理渲染图、样页与缓存：
    ```powershell
    # 1. 默认 dry-run：仅列出将清理的白名单路径与预计释放字节数，绝不删除任何文件

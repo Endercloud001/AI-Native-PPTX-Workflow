@@ -323,6 +323,17 @@ def _handle_remove_readonly(func: Any, path: str, exc_info: Any) -> None:
 def _delete_candidate(root: Path, candidate: CleanCandidate) -> None:
     # Re-verify safety guard immediately prior to deletion
     _assert_target_allowed(root, candidate.abs_path, candidate.kind)
+    if candidate.kind == "qa_dir":
+        # Restoring the old PNGs must never resurrect a prior sign-off.
+        marker = candidate.abs_path.parent / "06_output/review/renders/current.json"
+        if marker.resolve() != marker:
+            raise CleanError("Refusing redirected render marker")
+        if marker.is_file():
+            if __package__:
+                from .approvals import atomic
+            else:
+                from approvals import atomic
+            atomic(marker, {"render_id": None, "status": "cleaned"})
     if candidate.entry_type == "dir":
         if sys.version_info >= (3, 12):
             shutil.rmtree(candidate.abs_path, onexc=_handle_remove_readonly)
@@ -406,6 +417,10 @@ def run_clean(
         "deck": deck,
         "root": str(resolved_root),
         "include_backups": bool(include_backups),
+        "invalidated_renders": [item["path"].rsplit("/05_qa", 1)[0] + "/06_output/review/renders/current.json"
+                                for item in items if item["kind"] == "qa_dir"
+                                and (resolved_root / item["path"]).parent.joinpath(
+                                    "06_output/review/renders/current.json").is_file()],
         "items": items,
         "total_count": len(items),
         "total_bytes": total_bytes,
@@ -426,6 +441,8 @@ def _format_human_report(report: dict[str, Any]) -> str:
     lines = [
         f"[{mode_label}] scope={report['scope']} include_backups={report['include_backups']}",
     ]
+    for path in report["invalidated_renders"]:
+        lines.append(f"Render invalidation: {path}")
     if not report["items"]:
         lines.append("No cleanable artifacts found.")
         return "\n".join(lines)
