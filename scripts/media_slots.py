@@ -194,9 +194,18 @@ def _update_svg(deck, page, slot_id, relative):
     if not path.exists():
         return False  # The author can draw this page after acquisition.
     tree, images = _images(path)
-    if slot_id not in images:
+    pending = tree.xpath("//*[local-name()='g' and @data-pending-image-slot=$slot]", slot=slot_id)
+    if len(pending) + int(slot_id in images) > 1:
+        raise ValueError(f"{path.name}: duplicate image slot {slot_id}")
+    if pending and relative:
+        node = pending[0]
+        node.tag = etree.QName(etree.QName(node).namespace, "image")
+        node.attrib.pop("data-pending-image-slot")
+        node.set("data-slot-id", slot_id)
+    elif slot_id in images:
+        node = images[slot_id]
+    else:
         return False
-    node = images[slot_id]
     href = Path(relative).relative_to("04_slides").as_posix() if relative else None
     if href:
         if node.get("href", node.get(XLINK)) == href and not (node.get("href") and node.get(XLINK)):
@@ -204,7 +213,11 @@ def _update_svg(deck, page, slot_id, relative):
         node.attrib.pop(XLINK, None)
         node.set("href", href)
     else:
-        node.getparent().remove(node)
+        # Keep its exact place, transforms and size for a later successful retry.
+        node.tag = etree.QName(etree.QName(node).namespace, "g")
+        for key in ("href", XLINK, "data-slot-id"):
+            node.attrib.pop(key, None)
+        node.set("data-pending-image-slot", slot_id)
     tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     try:
         tree.write(str(tmp), encoding="utf-8")

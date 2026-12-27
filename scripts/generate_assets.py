@@ -4,8 +4,9 @@
 Reads ``image_slot`` (1.1) or ``image_slots`` (1.2) from a deck's ``03_spec.json`` and
 resolves each one through a pluggable image provider (OpenAI-compatible,
 Gemini, or a custom OpenAI-compatible endpoint).  Generated images are cached
-by content hash under ``<deck>/04_slides/assets/`` as ``img_<hash12>.png``
-with a small, secret-free ``assets_manifest.json``.
+under ``<deck>/04_slides/assets/`` with a secret-free ``assets_manifest.json``.
+1.2 names include the final PNG digest so repeated requests for the same
+prompt can safely produce different pictures.
 
 Secrets are read strictly from environment variables and are never written to
 the spec, cache, manifest, logs, stdout, or stderr.
@@ -19,6 +20,7 @@ SVG stage can render a pure-vector slide.
 CLI usage::
 
     python scripts/generate_assets.py <deck_dir_or_spec_json> \
+        [--slide N --slot-id NAME [--refresh]] \
         [--assets-dir <dir>] [--update-spec [--role coordinator]] \
         [--provider auto|openai|gemini|custom] [--timeout 30] [--json]
 
@@ -555,12 +557,13 @@ def _ensure_png(data: Any) -> bytes:
     if not isinstance(data, (bytes, bytearray)) or not data:
         raise ProviderFailure("invalid_image_payload", "provider returned empty image data")
     payload = bytes(data)
-    if payload.startswith(b"\x89PNG\r\n\x1a\n"):
-        return payload
     try:
         from PIL import Image
 
         with Image.open(io.BytesIO(payload)) as image:
+            if image.format == "PNG":
+                image.load()
+                return payload
             if image.mode in ("RGBA", "LA") or (
                 image.mode == "P" and "transparency" in image.info
             ):
@@ -826,6 +829,9 @@ def _degraded_result(
 def generate_assets(
     target: str | Path,
     *,
+    slide: int | None = None,
+    slot_id: str | None = None,
+    refresh: bool = False,
     assets_dir: str | Path | None = None,
     update_spec: bool = False,
     role: str | None = None,
@@ -833,7 +839,7 @@ def generate_assets(
     timeout: float = DEFAULT_TIMEOUT,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Resolve every ``image_slot`` for a deck with zero-blocking fallback.
+    """Resolve all AI slots or one named 1.2 slot, with vector fallback.
 
     Returns a structured, secret-free report.  Provider/network failures never
     raise; they are recorded as ``degraded_to_vector_only``.
@@ -843,6 +849,13 @@ def generate_assets(
     spec_path, workspace_root = resolve_spec_path(target)
     spec = _read_spec(spec_path)
     per_slot = spec.get("schema_version") == DEVELOPMENT
+    if per_slot and spec_path != workspace_root / SPEC_FILENAME:
+        raise GenerateAssetsError("1.2 generation requires the project's 03_spec.json")
+    if slide is not None or slot_id is not None or refresh:
+        if not per_slot:
+            raise GenerateAssetsError("--slide, --slot-id and --refresh require a 1.2 project")
+        if type(slide) is not int or slide < 1 or not slot_id:
+            raise GenerateAssetsError("Targeted generation and --refresh require --slide N --slot-id NAME")
     if per_slot and update_spec and role != "coordinator":
         raise GenerateAssetsError("1.2 --update-spec requires --role coordinator")
     try:
@@ -863,6 +876,12 @@ def generate_assets(
             raise GenerateAssetsError("; ".join(f"{i.path} [{i.code}] {i.message}" for i in issues))
         slots = [(index, page["slide_number"], slot)
                  for index, page in enumerate(spec["slides"]) for slot in media_slots.slots_for(page)]
+        if slide is not None:
+            slots = [item for item in slots if item[1] == slide and item[2]["slot_id"] == slot_id]
+            if not slots:
+                raise GenerateAssetsError(f"slide {slide} slot {slot_id}: unknown image slot")
+            if slots[0][2].get("acquisition_mode", "ai_generate") != "ai_generate":
+                raise GenerateAssetsError(f"slide {slide} slot {slot_id}: expected ai_generate")
     else:
         slots = _extract_slots(spec)
     ai_slots: list[tuple[int, int, dict[str, Any]]] = []
@@ -948,7 +967,7 @@ def generate_assets(
             cache_by_slot[identity] = (entry, cached_file)
         else:
             cached_file = _resolve_manifest_file(entry, workspace_root)
-        if cached_file is not None:
+        if not per_slot and cached_file is not None:
             cache_by_prompt.setdefault((prompt_key, aspect_key), (entry, cached_file))
 
     results: list[dict[str, Any]] = []
@@ -970,10 +989,12 @@ def generate_assets(
         result: dict[str, Any] | None = None
         path: Path | None = None
         # A 1.2 cache hit needs the provider's original byte digest as well as the PNG.
-        # Offline use must keep this page's original model if multiple providers
-        # served the same prompt on different pages.
-        cached = cache_by_slot.get((slide_number, slot.get("slot_id"), prompt_hash, aspect_ratio))
-        if cached is None:
+        # A matching prompt on a different slot does not identify this picture.
+        if refresh:
+            cached = None
+        elif per_slot:
+            cached = cache_by_slot.get((slide_number, slot["slot_id"], prompt_hash, aspect_ratio))
+        else:
             cached = cache_by_prompt.get((prompt_hash, aspect_ratio))
         if cached is not None:
             original, path = cached
@@ -1028,8 +1049,13 @@ def generate_assets(
                 try:
                     raw = provider_obj.generate(prompt, aspect_ratio)
                     png_bytes = _ensure_png(raw)
-                    output_path = assets_root / f"img_{cache_key[:12]}.png"
-                    _atomic_write_bytes(output_path, png_bytes)
+                    if per_slot:
+                        final_digest = hashlib.sha256(png_bytes).hexdigest()
+                        output_path = assets_root / f"img_{cache_key[:12]}_{final_digest}.png"
+                    else:
+                        output_path = assets_root / f"img_{cache_key[:12]}.png"
+                    if not per_slot or not output_path.exists() or output_path.read_bytes() != png_bytes:
+                        _atomic_write_bytes(output_path, png_bytes)
                     relative = _relative_path(output_path, workspace_root)
                     entry = {
                         "prompt_hash": prompt_hash,
@@ -1050,8 +1076,8 @@ def generate_assets(
                             "resolved_asset_path": relative,
                         }
                     )
-                    # Make duplicates in the same run reuse the just-written asset.
-                    cache_by_prompt[(prompt_hash, aspect_ratio)] = (entry, output_path)
+                    if not per_slot:
+                        cache_by_prompt[(prompt_hash, aspect_ratio)] = (entry, output_path)
                 except ProviderFailure as exc:
                     failure_reason = exc.reason or "provider_error"
                     failure_detail = sanitize_text(exc.detail, secrets)
@@ -1080,8 +1106,7 @@ def generate_assets(
         if per_slot:
             entry.update(slot_id=slot["slot_id"], model=model, cache_key=cache_key)
             if entry["status"] == GENERATED:
-                entry.update(raw_sha256=hashlib.sha256(raw).hexdigest(),
-                             final_sha256=hashlib.sha256(png_bytes).hexdigest())
+                entry.update(raw_sha256=hashlib.sha256(raw).hexdigest(), final_sha256=final_digest)
             elif cached is not None:
                 for field in ("provider", "model", "cache_key", "raw_sha256", "final_sha256"):
                     entry[field] = original[field]
@@ -1093,14 +1118,10 @@ def generate_assets(
 
     if per_slot:
         try:
-            media_slots.save_records(workspace_root, "assets", current_entries)
-            if update_spec:
-                changed = False
-                for entry in current_entries:
-                    changed |= media_slots.set_resolved(workspace_root, spec, entry)
-                if changed:
-                    _write_spec_atomic(spec_path, spec)
-                    report["spec_updated"] = True
+            report["spec_updated"] = media_slots.publish_records(
+                workspace_root, spec, "assets", current_entries,
+                update_spec=update_spec, write_spec=_write_spec_atomic, report=report,
+            )
         except ValueError as exc:
             raise GenerateAssetsError(str(exc)) from exc
     else:
@@ -1179,6 +1200,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Deck directory containing 03_spec.json or a direct path to the spec JSON",
     )
     parser.add_argument(
+        "--slide", type=int, help="Original 1.2 slide number (requires --slot-id)",
+    )
+    parser.add_argument(
+        "--slot-id", help="Generate only this 1.2 image slot (requires --slide)",
+    )
+    parser.add_argument(
+        "--refresh", action="store_true", help="Bypass the selected slot's cached generation",
+    )
+    parser.add_argument(
         "--assets-dir",
         type=Path,
         default=None,
@@ -1226,7 +1256,9 @@ def _format_human_report(report: Mapping[str, Any]) -> str:
         f"skipped={report.get('skipped_count', 0)})",
         f"Assets dir: {report.get('assets_dir')}",
     ]
-    if report.get("manifest_path"):
+    if report.get("proposal_path"):
+        lines.append(f"Staged proposal: {report['proposal_path']}")
+    elif report.get("manifest_path"):
         lines.append(f"Manifest: {report.get('manifest_path')}")
     if report.get("spec_updated"):
         lines.append(f"Spec updated: {report.get('spec_path')}")
@@ -1234,8 +1266,9 @@ def _format_human_report(report: Mapping[str, Any]) -> str:
         reason = asset.get("reason")
         extra = f" reason={reason}" if reason else ""
         path = asset.get("relative_path") or "(unset)"
+        slot = f" slot {asset['slot_id']}" if "slot_id" in asset else ""
         lines.append(
-            f"  slide {asset.get('slide_number')}: {asset.get('status')} "
+            f"  slide {asset.get('slide_number')}{slot}: {asset.get('status')} "
             f"[{asset.get('aspect_ratio')}] {path}{extra}"
         )
     return "\n".join(lines)
@@ -1249,6 +1282,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = generate_assets(
             args.target,
+            slide=args.slide,
+            slot_id=args.slot_id,
+            refresh=args.refresh,
             assets_dir=args.assets_dir,
             update_spec=bool(args.update_spec),
             role=args.role,
