@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from itertools import accumulate
 import math
 import os
 from pathlib import Path
@@ -10,7 +11,7 @@ import re
 from PIL import Image, ImageDraw, ImageFont
 import uharfbuzz as hb
 
-from scripts.ppt_master_runtime import font_is_installed, get_installed_windows_fonts
+from scripts.ppt_master_runtime import _split_font_stack, font_is_installed, get_installed_windows_fonts
 
 
 _STAGES = (
@@ -21,6 +22,12 @@ _STAGES = (
 )
 _LABELS = {"axis": "单轴", "columns": "四栏", "stage_table": "阶段表"}
 _WORD = r"[A-Za-z0-9]+(?:[._/-][A-Za-z0-9]+)*"
+_QUANTITY = re.compile(
+    r"[+＋−-]?[¥￥$]?\d+(?:,\d{3})*(?:\.\d+)?"
+    r"(?:[ \u00a0　]*(?:[%％‰℃]|°[CF]|个?百分点|个月|[千百十]?[万亿]?"
+    r"(?:美元|元|人|户|次|件|家|台|吨|公里|小时|分钟|秒|天|周|月|年|倍|个)"
+    r"|[万亿]|[A-Za-z]+(?:/[A-Za-z]+)?))?"
+)
 _WEIGHTS = {"regular": 400, "normal": 400, "book": 400, "light": 300, "medium": 500,
             "semibold": 600, "demibold": 600, "bold": 700, "extrabold": 800, "black": 900}
 
@@ -240,6 +247,53 @@ def measure_layout(layout, slide):
     style = _style(slide)
     body = _face(style)
     return _result(layout, slide["blocks"], style, body, _missing(body, style, slide["blocks"]))
+
+
+def suggest_title(page, canvas, theme):
+    """Measure the approved title at a fixed projection size, without modifying the page."""
+    if theme["source_type"] == "user_template" or page["template_layout_ref"] or page.get("element_refs"):
+        return {"status": "manual", "code": "TEMPLATE_GEOMETRY",
+                "reason": "模板未声明可用标题区，请作者按实际留白排版。"}
+    text = page["action_title"]
+    if text.splitlines() != [text]:
+        return {"status": "manual", "code": "EXPLICIT_BREAK", "reason": "请作者保留已批准的标题换行。"}
+    scale = canvas["width_px"] / 1280
+    width = canvas["width_px"] - 2 * round(72 * scale)
+    families = _split_font_stack(theme["fonts"]["heading"])
+    if not families or not families[0]:
+        return {"status": "manual", "code": "MISSING_FONT", "reason": "请作者核对主题的标题字体。"}
+    style = _style({"typography": {"family": families[0], "size_px": round(36 * scale), "weight": 700}})
+    face = _face(style)
+    if missing := _missing(face, style, [{"block_id": "title", "content": {"text": text}}]):
+        return {"status": "manual", "code": missing["code"], "reason": missing["reason"]}
+
+    def measure(line):
+        left, _, right, _ = face.getbbox(line, anchor="ls")
+        return max(right, face.getlength(line)) - min(left, 0)
+
+    hint = {"status": "suggested", "typography": style, "usable_width_px": width}
+    length = measure(text)
+    if length <= width:
+        return {**hint, "lines": [{"text": text, "width_px": length}]}
+
+    # An approved title has at most 60 characters. Compare every legal two-line break.
+    # Quantities can overlap words such as 2030Q1. Keep both sets of boundaries intact.
+    pieces = _pieces({"text": text})
+    protected = {i for match in _QUANTITY.finditer(text) for i in range(match.start() + 1, match.end())}
+    best, difference = None, math.inf
+    for edge in accumulate(map(len, pieces[:-1])):
+        first, second = text[:edge], text[edge:]
+        if (edge in protected or not first.strip() or second[0].isspace()
+                or first.rstrip()[-1] in "（【「『《〈“‘([{"
+                or second[0] in "，。！？、；：）】」』》〉”’…,.?!;:)]}%％‰"):
+            continue
+        a, b = measure(first), measure(second)
+        if max(a, b) <= width and abs(a - b) < difference:
+            best = [{"text": first, "width_px": a}, {"text": second, "width_px": b}]
+            difference = abs(a - b)
+    if best:
+        return {**hint, "lines": best}
+    return {"status": "manual", "code": "TITLE_REFLOW", "reason": "原字号两行放不下，请作者调整标题区。"}
 
 
 def _paint(row, image_path, body):

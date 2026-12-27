@@ -158,22 +158,38 @@ def _run(args):
     try:
         gate = gate1_record(deck, outline)
     except (OSError, KeyError, ValueError) as exc:
+        if args.handoff:
+            raise ValueError("Gate 1: 请主控核对来源和批准记录。") from exc
         raise ValueError(f"Gate 1: {exc}") from exc
     issues = [e for e in validate.validate_spec(path) if e.code != "LAYOUT_DECISION"]
     if issues:
-        raise ValueError(" | ".join(f"{e.code}: {e.message}" for e in issues))
+        # Validation messages can quote an entire block, including another author's text.
+        raise ValueError(" | ".join(
+            f"{e.code}: {e.message}" if not args.handoff or e.slide_number == args.slide
+            else f"{e.code} slide {e.slide_number}" if e.slide_number else e.code
+            for e in issues))
     for slide, original in zip(spec["slides"], outline["slides"], strict=True):
-        _check_page(slide, original, None)
+        try:
+            _check_page(slide, original, None)
+        except ValueError as exc:
+            if args.handoff and slide["slide_number"] != args.slide:
+                raise ValueError(f"Gate 1 slide {slide['slide_number']}: 请主控核对本页与大纲。") from exc
+            raise
     if not 1 <= args.slide <= len(spec["slides"]):
         raise ValueError(f"Unknown slide {args.slide}")
     page = spec["slides"][args.slide-1]
     approved = outline["slides"][args.slide-1]
     if args.handoff:
+        from scripts.media_slots import slots_for
+        from scripts.typeset import suggest_title
         if errors := check_layout_plan(spec):
             raise ValueError(" | ".join(errors))
         author = {k: page[k] for k in ("slide_number", "output_svg", "action_title", "blocks", "layout_pattern",
                                       "template_layout_ref", "layout_decision")}
-        return {**author, "required_claims": approved.get("required_claims", [])}
+        return {**author, "canvas": spec["canvas"], "theme": spec["theme"],
+                "image_slots": slots_for(page), "element_refs": page.get("element_refs", []),
+                "title_suggestion": suggest_title(page, spec["canvas"], spec["theme"]),
+                "required_claims": approved.get("required_claims", [])}
     if not args.split and "layout_decision" not in page and any(
             (deck / "04_slides" / p["output_svg"]).is_file() for p in spec["slides"]):
         raise ValueError(f"slide {args.slide}: select before authoring the first production SVG")

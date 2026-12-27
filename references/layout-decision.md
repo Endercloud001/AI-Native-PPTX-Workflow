@@ -27,11 +27,15 @@ $rows | Out-File -LiteralPath $report -Encoding utf8
 
 ## 交接单页
 
-全部页面都有决定后，执行以下命令。返回值中包含 `layout_decision` 和 `required_claims`，不包含其他页或落选方案。
+全部页面都有决定后，执行以下命令。交接只读，返回全稿共用的 `canvas` 和 `theme`，以及指定页的标题、正文、选版决定、`required_claims`、`element_refs` 和 `image_slots`。1.1 的单图在返回值中改用槽名 `main`，1.2 保留各槽原名。交接仍核对全稿。其他页的正文与大纲不符时，作者会看到出错页码，主控可从选版命令查看完整诊断。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 scripts\layout_decision.py $deck --slide 2 --handoff --json
 ```
+
+`title_suggestion.status = suggested` 时，按 `theme.fonts.heading` 首选字体的真实粗体字形测宽。沿用[正式页字号](svg-authoring-guide.md)和试排图左右边距，1280 宽时用 36 px、字重 700、两侧各留 72 px，1920 宽时等比放大。单行能放下就保留原行，超宽时选两行实测宽度最接近的可用断点。英文词、常见数字单位和标点一起考虑，例如“12.5 个百分点，”整体保留。结果仅供作者参考，仍须核对页眉高度和相邻元素。
+
+采用两行建议时，将 `lines[].text` 原样放进同一个 `<text data-text-role="title">` 下的两个 `<tspan>`，分别设置 `x` 和 `y`。构建按单个 `<text>` 核对完整的批准标题，分成两个独立文本框会丢失对应关系。遇到模板标题区未知、首选字体或字形缺失、已有明确换行或原字号两行放不下时，`status = manual` 说明原因，交还作者处理。命令不缩字、不改写原文或选版决定。
 
 双流程页用 `layout_pattern = dual_flow`。每个步骤占一个块，`content.flow` 分别写 `upper` 或 `lower`，`step_id` 表示步骤，`text` 保留标签，`keep_together` 列出应完整显示的词组。相同的步骤标识和标签共用一列，独有步骤各占一列。在对应的 SVG 文字上写 `data-block-id`，两行都使用一致的水平锚点。右侧另放一个 `content.role = acceptance_example` 的块，原文逐行列入 `content.lines`。
 
