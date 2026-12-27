@@ -11,7 +11,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts.approvals import atomic, digest, local, now, read, timestamp
-from scripts.render_evidence import CHECKLIST, check_render
+from scripts.render_evidence import check_render
 
 LINES = ("subject", "color", "axes", "cards", "template_and_claims")
 
@@ -42,7 +42,7 @@ def _attachments(deck, report):
         raise ValueError("Missing KEY_FACTS_ANCHOR.md")
     return {"anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
             "spec": ["03_spec.json", report["spec_sha256"]],
-            "checklist": [str(CHECKLIST), report["checklist_sha256"]],
+            "checklist": [report["checklist_ref"], report["checklist_sha256"]],
             "images": [["05_qa/" + report["contact_sheet_path"], report["contact_sheet_sha256"]]]
             + [["05_qa/" + p["png_path"], p["png_sha256"]] for p in report["pages"]]}
 
@@ -91,7 +91,13 @@ def validate_review(deck, report, review):
     for field, value in packet.items():
         if review.get(field) != value:
             errors.append(f"Missing or changed {field}")
-    if packet["attachments"] != _attachments(deck, report):
+    expected_files = _attachments(deck, report)
+    # Early 1.1 packets stored the absolute location of the tool checkout.
+    # check_render already verified the current checklist bytes. Never read the old path.
+    checklist_path = packet["attachments"]["checklist"][0]
+    if Path(checklist_path).is_absolute() and Path(checklist_path).match(report["checklist_ref"]):
+        expected_files["checklist"][0] = checklist_path
+    if packet["attachments"] != expected_files:
         errors.append("Stale attachments")
     if review.get("role") != "coordinator" or packet["isolation"] != "fresh_read_only":
         errors.append("Independent review and coordinator submission required")

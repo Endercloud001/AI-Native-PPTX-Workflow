@@ -96,3 +96,27 @@ def test_bound_review_cannot_use_tampered_packet_or_summary(review_project):
         line.update(result="not_applicable", evidence="10/10")
     with pytest.raises(ValueError):
         validate_review(deck, report, review)
+
+
+def test_packet_uses_portable_checklist_and_still_checks_legacy_bytes(review_project, monkeypatch):
+    from scripts import render_evidence
+    from scripts.approvals import atomic, digest, read
+    from scripts.review_packet import validate_review
+
+    deck, report, review = review_project
+    assert review["attachments"]["checklist"][0] == report["checklist_ref"]
+    root = deck / "06_output/review"
+    name = report["render_id"] + ".json"
+    packet = read(root / "packets" / name)
+    old_path = str(deck.parent / "former checkout" / report["checklist_ref"])
+    for doc in (packet, review):
+        doc["attachments"]["checklist"][0] = old_path
+    atomic(root / "packets" / name, packet)
+    receipt = root / "renders" / name
+    atomic(receipt, {**read(receipt), "packet_sha256": digest(packet)})
+    assert validate_review(deck, report, review) == []
+    changed = deck.parent / "failure-modes-checklist.md"
+    changed.write_bytes(render_evidence.CHECKLIST.read_bytes() + b"changed")
+    monkeypatch.setattr(render_evidence, "CHECKLIST", changed)
+    with pytest.raises(ValueError, match="checklist_sha256"):
+        validate_review(deck, report, review)
