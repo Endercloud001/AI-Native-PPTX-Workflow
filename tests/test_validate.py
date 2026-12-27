@@ -1307,12 +1307,12 @@ def test_grounding_warns_when_template_refs_unused(tmp_path):
     for spec in (spec_path, str(spec_path), _grounding_spec()):
         found = validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path)
         assert [w["code"] for w in found] == ["UNUSED_TEMPLATE_REF_WARNING"]
-        assert found[0]["slide_number"] is None and found[0]["path"] == "$.slides"
+        assert found[0]["slide_number"] == 1 and found[0]["path"] == "$.slides[0].element_refs[0]"
     # backward compatible without spec
     assert validate.collect_svg_static_warnings(slides) == []
 
 
-def test_grounding_quiet_with_ref_attr_asset_match_or_no_refs(tmp_path):
+def test_grounding_requires_same_page_marker_even_when_asset_matches(tmp_path):
     slides = tmp_path / "04_slides"
     slides.mkdir()
     svg_path = write(slides / "slide_01.svg", _plain_svg())
@@ -1322,12 +1322,12 @@ def test_grounding_quiet_with_ref_attr_asset_match_or_no_refs(tmp_path):
     other = _grounding_spec()
     other["theme"]["source_type"] = "builtin_style"
     assert validate.collect_svg_static_warnings(slides, spec=other, templates_root=tmp_path) == []
-    # asset hash match
+    # Unreferenced matching bytes cannot prove use of this element.
     (tmp_path / "brand" / "assets").mkdir(parents=True)
     write_raster(tmp_path / "brand" / "assets" / "img_1.png")
     (slides / "assets").mkdir()
     write_raster(slides / "assets" / "copied.png")
-    assert validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path) == []
+    assert len(validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path)) == 1
     (slides / "assets" / "copied.png").unlink()
     assert len(validate.collect_svg_static_warnings(slides, spec=spec, templates_root=tmp_path)) == 1
     # data-template-ref on any element
