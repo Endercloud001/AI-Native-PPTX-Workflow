@@ -35,7 +35,7 @@ def read(path):
 
 def atomic(path, data):
     local(path).parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    tmp = path.with_name(f".{uuid4().hex}.tmp")
     try:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
         for delay in (0.1, 0.3, None):

@@ -242,7 +242,7 @@ def _select_slide_entries(
 def _validate_selected_svgs(
     plans: Sequence[SlidePlan],
     *,
-    canvas: dict[str, Any] | None = None,
+    canvas: dict[str, Any] | None = None, spec=None,
 ) -> None:
     expected_canvas: tuple[int, int] | None = None
     if canvas is not None:
@@ -262,7 +262,7 @@ def _validate_selected_svgs(
             continue
         try:
             issues.extend(
-                validate.validate_svg(plan.svg_path, canvas=expected_canvas)
+                validate.validate_svg(plan.svg_path, canvas=expected_canvas, spec=spec)
             )
         except OSError as exc:
             issues.append(
@@ -700,6 +700,8 @@ def build_deck(
         raise BuildError(f"Deck directory not found: {deck_path}")
     try:
         contract_versions.check_migration(deck_path)
+        if contract_versions.project_version(deck_path) == contract_versions.CANDIDATE:
+            contract_versions.require_current(deck_path)
     except (ValueError, OSError) as exc:
         raise BuildError(str(exc)) from exc
     final = not pilot and slides is None and not allow_unapproved
@@ -821,7 +823,7 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         if not allow_unapproved:
             attempt = release_evidence.BuildAttempt(deck_path, token, purpose,
                                                     plans, primary_path)
-        _validate_selected_svgs(plans, canvas=spec["canvas"])
+        _validate_selected_svgs(plans, spec=spec)
         if attempt:
             from scripts.layout_decision import check_layout_svg
             for plan in plans:
@@ -934,7 +936,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             except Exception as exc:
                 raise BuildError(f"Animation package validation failed: {exc}") from exc
         transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
-        if spec["schema_version"] == contract_versions.DEVELOPMENT:
+        if spec["schema_version"] in contract_versions.MULTI:
             from scripts.media_slots import check_media
             check_media(slides_dir.parent, spec, pages=[p.slide_number for p in plans], package=temp_deck)
         deck_info = inspect_pptx(temp_deck, scenario=scenario)

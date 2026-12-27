@@ -49,6 +49,8 @@ def _attachments(deck, report):
 
 
 def bind_review(deck, report, critic, authors, coordinator, isolation):
+    from scripts.contract_versions import require_current
+    require_current(deck)
     build = check_render(deck, report)
     people = [critic, coordinator, *authors]
     if not authors or any(not p.strip() for p in people):

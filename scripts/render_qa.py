@@ -289,7 +289,7 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
     for target in (out / "pages", out / "qa_report.json", out / "contact_sheet.png"):
         render_evidence.local(target)
     versions.require_current(project, report=out / "qa_report.json")
-    if project and versions.project_version(project) == versions.DEVELOPMENT:
+    if project and versions.project_version(project) in versions.MULTI:
         from scripts.validate import validate_spec
         issues = validate_spec(project / "03_spec.json", allow_unapproved=True)
         if issues:

@@ -10,6 +10,11 @@ from uuid import uuid4
 
 from lxml import etree
 
+if __package__:
+    from .contract_versions import MULTI, project_version
+else:
+    from contract_versions import MULTI, project_version
+
 KINDS = ("media", "assets")
 XLINK = "{http://www.w3.org/1999/xlink}href"
 
@@ -58,7 +63,7 @@ def records(deck, kind):
     if not path.exists():
         return []
     data = json.loads(path.read_text("utf-8-sig"))
-    if (not isinstance(data, dict) or data.get("schema_version") != "1.2"
+    if (not isinstance(data, dict) or data.get("schema_version") != project_version(deck)
             or not isinstance(data.get(kind), list)):
         raise ValueError(f"{path.name}: expected 1.2 {kind} records")
     seen = set()
@@ -114,7 +119,7 @@ def save_records(deck, kind, rows):
             merged.extend(rows)
         merged.sort(key=_key)
         if not path.exists() or merged != sorted(existing[k], key=_key):
-            atomic(path, {"schema_version": "1.2", k: merged})
+            atomic(path, {"schema_version": project_version(deck), k: merged})
 
 
 def _selection(spec, requested):
@@ -138,7 +143,7 @@ def publish_records(deck, spec, kind, rows, *, update_spec, write_spec, report=N
     if len(requested) != len(rows):
         raise ValueError("Duplicate media identity in one update")
     if not update_spec:
-        proposal = {"schema_version": "1.2", "kind": kind, kind: rows,
+        proposal = {"schema_version": spec["schema_version"], "kind": kind, kind: rows,
                     "targets": digest(_selection(spec, requested))}
         pending = _local(deck, f".tmp/media-pending/{kind}-{digest(proposal)}.json")
         atomic(pending, proposal)
@@ -272,7 +277,7 @@ def _sha(data):
 
 def check_media(deck, spec, *, pages=None, package=None):
     """Check source identity, SVG binding and native images at their respective stages."""
-    if spec.get("schema_version") != "1.2":
+    if spec.get("schema_version") not in MULTI:
         return
     deck = deck.resolve()
     rows = {}
@@ -391,7 +396,7 @@ def main(argv=None):
         spec = read(deck / "03_spec.json")
         proposal = read(_local(deck, args.adopt))
         kind = proposal["kind"]
-        if (spec.get("schema_version") != "1.2" or proposal.get("schema_version") != "1.2"
+        if (spec.get("schema_version") not in MULTI or proposal.get("schema_version") != spec["schema_version"]
                 or kind not in KINDS or args.adopt.name != f"{kind}-{digest(proposal)}.json"):
             raise ValueError("Changed or invalid 1.2 proposal")
         rows = proposal[kind]

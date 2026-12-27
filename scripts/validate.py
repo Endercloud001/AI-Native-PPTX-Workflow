@@ -56,9 +56,19 @@ def _load(path, errors, kind=None):
         errors.append(Issue(path, "$", "JSON_PARSE", str(exc)))
         return
     if kind:
-        directory = versions.schema_dir(data.get("schema_version") if isinstance(data, dict) else None)
+        version = data.get("schema_version") if isinstance(data, dict) else None
+        try:
+            directory = versions.schema_dir(version)
+        except ValueError as exc:
+            errors.append(Issue(path, "$.schema_version", "SCHEMA_const" if version else "SCHEMA_required", str(exc)))
+            return
+        if kind in ("outline", "spec") and path.name in versions.FILES and version in versions.MULTI and not any(part in (".migration", ".slot-migration") for part in path.parts):
+            try:
+                for other, message in versions.project_conflicts(path.parent, expected=version, exclude=path):
+                    errors.append(Issue(other, "$.schema_version", "VERSION_MISMATCH", message))
+            except (ValueError, OSError) as exc:
+                errors.append(Issue(path, "$", "VERSION_MISMATCH", str(exc)))
         if isinstance(data, dict) and data.get("schema_version") == "1.0":
-            directory /= "v1.0"
             errors.append(Issue(path, "$.schema_version", "LEGACY_READ_ONLY",
                                 "Version 1.0 is read-only. Matching tools: 8c08936. "
                                 "Preview with migrate_deck.py. Writes require the registered 1.1 tools."))
@@ -205,7 +215,7 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
             errors.append(Issue(path, f"$.slides[{i}].output_svg", "SVG_NUMBER",
                                 f"Filename must match slide {slide['slide_number']}", i + 1))
         pattern = slide.get("layout_pattern")
-        field = "image_slots" if data["schema_version"] == versions.DEVELOPMENT else "image_slot"
+        field = "image_slots" if data["schema_version"] in versions.MULTI else "image_slot"
         try:
             slots = media_slots.slots_for(slide)
             if pattern in MEDIA_LAYOUT_PATTERNS and not slots:
@@ -213,7 +223,7 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
                                     f"layout_pattern {pattern!r} requires {field}", i + 1))
         except ValueError as exc:
             errors.append(Issue(path, f"$.slides[{i}].{field}", "IMAGE_SLOT", str(exc), i + 1))
-    if data["schema_version"] == versions.DEVELOPMENT and check_media and not errors:
+    if data["schema_version"] in versions.MULTI and check_media and not errors:
         try:
             media_slots.check_media(path.parent, data)
         except (OSError, ValueError) as exc:
@@ -791,12 +801,17 @@ def _css_has_fill(root):
                for n in root.iter(etree.Element))
 
 
-def _static_block_issues(tree, root):
-    canvas = _canvas_size(root)
-    if canvas is None:
-        return []
+def _static_block_issues(tree, root, *, slide_spec=None, allow_small_fonts=False):
+    if __package__:
+        from .svg_text import conversion_issues
+    else:
+        from svg_text import conversion_issues
+
     items = _walk(root)
-    found = []
+    found = list(conversion_issues(root, items, slide_spec))
+    canvas = _canvas_size(root)
+    if canvas is None or allow_small_fonts:
+        return found
     for item, message in _bounds_issues(items, canvas):
         found.append((item["node"], "FM-01", message))
     for item, message in _contrast_issues(items, canvas, _css_has_fill(root)):
@@ -929,6 +944,11 @@ def _is_fm05_content_slide(slide_spec):
 
 
 def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
+    if __package__:
+        from .svg_text import readability_hints
+    else:
+        from svg_text import readability_hints
+
     match = re.fullmatch(r"slide_(\d+)", file_path.stem, re.I)
     page = int(match[1]) if match else None
     try:
@@ -942,7 +962,8 @@ def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
     if canvas is None:
         return []
     items = _walk(root)
-    warnings = []
+    warnings = [_warning(file_path, page, node, tree, "FM-01", message)
+                for node, message in readability_hints(items, _length)]
     texts = [(i, it) for i, it in enumerate(items) if it["tag"] == "text"]
     if template_dir:
         for _, item in texts:
@@ -1220,9 +1241,12 @@ def _monotonous_motion_warnings(path, slides, motion):
     }]
 
 
-def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=False):
+def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=False, spec_data=None):
     match = re.fullmatch(r"slide_(\d+)", path.stem, re.I)
     page = int(match[1]) if match else None
+    slide_spec = _match_slide_spec(spec_data, path, page)
+    if page is None and slide_spec:
+        page = slide_spec.get("slide_number")
     errors = []
 
     def report(field, code, message):
@@ -1258,10 +1282,10 @@ def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=
                    f"Expected 0 0 {w} {h} to match spec canvas, got {raw_viewbox!r}")
     elif box not in (["0", "0", "1280", "720"], ["0", "0", "1920", "1080"]):
         report("/svg/@viewBox", "VIEWBOX", "Expected 0 0 1280 720 or 0 0 1920 1080")
-    if not allow_small_fonts:  # strict (new-slide) mode; template onboarding stays lenient
-        for node, code, message in _static_block_issues(tree, root):
-            relative = re.sub(r"\{[^}]*\}", "", tree.getelementpath(node))
-            report("/svg" if node is root else "/svg/" + relative, code, message)
+    for node, code, message in _static_block_issues(
+            tree, root, slide_spec=slide_spec, allow_small_fonts=allow_small_fonts):
+        relative = re.sub(r"\{[^}]*\}", "", tree.getelementpath(node))
+        report("/svg" if node is root else "/svg/" + relative, code, message)
     ids = {node.get("id") for node in root.iter(etree.Element) if node.get("id")}
     selectors = set(TEXT_TAGS)
     for node in root.iter(etree.Element):
@@ -1381,8 +1405,9 @@ def _normalize_canvas(canvas):
     return (w, h)
 
 
-def _resolve_expected_canvas(spec, canvas, errors):
+def _resolve_svg_inputs(spec, canvas, errors):
     expected = _normalize_canvas(canvas) if canvas is not None else None
+    spec_data = spec
     if spec is not None:
         if isinstance(spec, dict):
             spec_canvas = _normalize_canvas(spec["canvas"])
@@ -1392,16 +1417,16 @@ def _resolve_expected_canvas(spec, canvas, errors):
             spec_data = _load(spec_path, spec_errors, "spec")
             errors.extend(spec_errors)
             if spec_errors:
-                return None
+                return None, None
             raw = spec_data["canvas"]
             spec_canvas = (raw["width_px"], raw["height_px"])
             if spec_canvas not in {(1280, 720), (1920, 1080)}:
                 errors.append(Issue(spec_path, "$.canvas", "CANVAS", "Expected 1280x720 or 1920x1080"))
-                return None
+                return None, None
         if expected is not None and expected != spec_canvas:
             raise ValueError(f"Conflicting canvas {expected} and spec canvas {spec_canvas}")
         expected = spec_canvas
-    return expected
+    return expected, spec_data
 
 
 def validate_svg(path, *, spec=None, canvas=None, asset_root=None, allow_small_fonts=False):
@@ -1415,13 +1440,14 @@ def validate_svg(path, *, spec=None, canvas=None, asset_root=None, allow_small_f
     else:
         raise FileNotFoundError(f"Expected an SVG file or directory at {path}")
     errors = []
-    expected_canvas = _resolve_expected_canvas(spec, canvas, errors)
+    expected_canvas, spec_data = _resolve_svg_inputs(spec, canvas, errors)
     if errors:
         return errors
     resolved_asset_root = Path(asset_root).resolve() if asset_root is not None else None
     for file in files:
         errors.extend(_svg_file(
             file,
+            spec_data=spec_data,
             expected_canvas=expected_canvas,
             asset_root=resolved_asset_root,
             allow_small_fonts=allow_small_fonts,
@@ -1465,7 +1491,7 @@ def validate_qa(path, *, allow_pending=False, for_review=False):
             project, exclude=report_path, expected=data["schema_version"],
             structural=allow_pending and data.get("status") == "pending_visual_review"):
         errors.append(Issue(other, "$.schema_version", "VERSION_MISMATCH", message))
-    if data["schema_version"] == versions.DEVELOPMENT and not errors:
+    if data["schema_version"] in versions.MULTI and not errors:
         errors.extend(validate_spec(project / "03_spec.json", allow_unapproved=True))
     pages = data["pages"]
     if len(pages) != data["slide_count"]:

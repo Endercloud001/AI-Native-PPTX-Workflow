@@ -61,7 +61,7 @@ if str(ROOT) not in sys.path:
 import requests
 
 from scripts import media_slots, validate
-from scripts.contract_versions import DEVELOPMENT, require_current
+from scripts.contract_versions import MULTI, require_current
 
 SCHEMA_VERSION = "1.0"
 ASSETS_DIRNAME = "assets"
@@ -848,7 +848,7 @@ def generate_assets(
     secrets = collect_secrets(environment)
     spec_path, workspace_root = resolve_spec_path(target)
     spec = _read_spec(spec_path)
-    per_slot = spec.get("schema_version") == DEVELOPMENT
+    per_slot = spec.get("schema_version") in MULTI
     if per_slot and spec_path != workspace_root / SPEC_FILENAME:
         raise GenerateAssetsError("1.2 generation requires the project's 03_spec.json")
     if slide is not None or slot_id is not None or refresh:
@@ -934,7 +934,7 @@ def generate_assets(
         "assets": [],
     }
     if per_slot:
-        report["schema_version"] = DEVELOPMENT
+        report["schema_version"] = spec["schema_version"]
 
     if not slots:
         return report
@@ -1323,7 +1323,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {message}", file=sys.stderr)
         return 2
 
-    if report.get("schema_version") == DEVELOPMENT:
+    if report.get("schema_version") in MULTI:
         # Provider and model are provenance. Continue redacting credentials and base URLs.
         secrets = collect_secrets({k: v for k, v in env.items() if k not in (ENV_PROVIDER, ENV_MODEL)})
     if args.json:
