@@ -186,6 +186,12 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
         return errors
     slides = data["slides"]
     errors.extend(_numbering(path, slides))
+    if __package__:
+        from .numeric_evidence import check_numeric_plan
+    else:
+        from numeric_evidence import check_numeric_plan
+    for message in check_numeric_plan(data):
+        errors.append(Issue(path, "$.slides", "NUMERIC_EVIDENCE", message))
     names = set()
     for i, slide in enumerate(slides):
         name = slide["output_svg"]

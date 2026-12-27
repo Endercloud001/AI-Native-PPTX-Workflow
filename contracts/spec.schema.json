@@ -301,6 +301,9 @@
                       "computed_value": {"type": "number"},
                       "precision": {"type": "integer", "minimum": 0},
                       "task": {"type": "string", "pattern": "\\S"},
+                      "comparison": {"enum": ["percentage_points", "relative_change", "qualitative", "incomparable"]},
+                      "axis_id": {"type": "string", "pattern": "\\S"},
+                      "magnitude": {"type": "string", "pattern": "\\S"},
                       "conflict_status": {"type": "string", "pattern": "\\S"}
                     }
                   }

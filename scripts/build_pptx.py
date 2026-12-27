@@ -869,6 +869,13 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                                           spec, [p.slide_number for p in plans], native_text)
             if claim_evidence["errors"]:
                 raise BuildError(claim_evidence["errors"])
+        from scripts.numeric_evidence import audit_numeric_evidence
+        numeric = audit_numeric_evidence(slides_dir.parent, spec, [p.slide_number for p in plans],
+                                         native_text, temp_deck)
+        if numeric["errors"]:
+            raise BuildError(numeric["errors"])
+        claim_evidence["numeric_checks"] = numeric["checks"]
+        claim_evidence["manual_review"].extend(numeric["manual_review"])
         if motion_enabled:
             try:
                 validate_animation_package(temp_deck)

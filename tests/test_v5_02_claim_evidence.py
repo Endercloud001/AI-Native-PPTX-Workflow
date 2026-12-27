@@ -19,7 +19,7 @@ def plan():
     ]}
     spec = {"slides": [
         {"slide_number": 1, "output_svg": "slide_01.svg", "blocks": [{
-            "block_id": "rate", "content": {"text": "首周 通报 10.8%，336 ÷ 3,016 ≈ 11.1%，原始口径待核"},
+            "block_id": "rate", "content": {"text": "首周 通报 10.8%，336 ÷ 3,016 ≈ 11.1%，计数与比例不符，原始口径待核"},
             "evidence": [{**deepcopy(figure), "numerator": 336, "denominator": 3016,
                           "reported_value": 10.8, "precision": 1, "task": "首周完成率",
                           "conflict_status": "unresolved"}]}]},
@@ -154,6 +154,7 @@ def test_spec_accepts_structured_evidence_and_rejects_unknown_fields(tmp_path, s
 
     _, sample = plan()
     block = spec["slides"][0]["blocks"][0]
+    block["content"] = sample["slides"][0]["blocks"][0]["content"]
     block["evidence"] = sample["slides"][0]["blocks"][0]["evidence"]
     path = tmp_path / "03_spec.json"
     assert not validate_spec(write(path, spec))

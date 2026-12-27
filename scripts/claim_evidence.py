@@ -150,7 +150,7 @@ def _object_indexes(runs, terms):
     return indexes, missing
 
 
-def _svg_blocks(path):
+def visible_svg_blocks(path):
     """Collect explicitly marked visible text. An SVG id alone is not a block marker."""
     groups = defaultdict(list)
 
@@ -201,7 +201,7 @@ def audit_claims(deck, outline, spec, original_numbers, native_text):
         if n not in selected:
             continue
         if n not in pages:
-            pages[n] = _svg_blocks(deck / "04_slides" / page["output_svg"])
+            pages[n] = visible_svg_blocks(deck / "04_slides" / page["output_svg"])
         groups = pages[n]
         terms = _terms(item)
         unmarked, absent = [], []
