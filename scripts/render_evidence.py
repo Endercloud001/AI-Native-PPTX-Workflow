@@ -49,6 +49,9 @@ def current_build(deck, package, attempt=None):
 def metadata(deck, package, record):
     spec = deck / "03_spec.json" if deck else None
     anchor = deck / "01_sources/KEY_FACTS_ANCHOR.md" if deck else None
+    if spec and spec.is_file() and (version := read(spec).get("schema_version")) in ("1.1", "1.2"):
+        from scripts.history import checklist
+        checklist(version, CHECKLIST)
     return dict(build_id=record["build_id"] if record else None,
                 purpose=record["purpose"] if record else "diagnostic",
                 pptx_sha256=file_digest(package), checklist_sha256=file_digest(CHECKLIST),
