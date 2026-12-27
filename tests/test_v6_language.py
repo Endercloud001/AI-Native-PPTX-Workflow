@@ -32,6 +32,30 @@ def test_not_approved(phrase):
     assert all(a.interpret(phrase, gate) != "approve" for gate in (1, 2))
 
 
+@pytest.mark.parametrize("gate_no", [1, 2])
+@pytest.mark.parametrize("phrase", [
+    "大纲没有问题吧", "样页没有问题吧", "样页没意见吧", "没问题了吧",
+    "大纲通过了吧，", "样页通过了吧，", "样页没问题吧，继续制作吧",
+    "你做完了吧。", "我看好了", "完成了", "做完了", "出", "制作",
+    "没什么异议吧；就按这个做", "通过了吧！继续吧", "没问题吧\n请继续",
+    "可以了吧，继续", "已经做好了", "继续制作了", "你完成了吧", "生成", "做",
+    "我看好了，继续吧", "按这个做完了", "同意，制作", "按这个做了吧",
+])
+def test_question_status_or_fragment_needs_clarification(phrase, gate_no):
+    assert a.interpret(phrase, gate_no) == "clarify"
+
+
+@pytest.mark.parametrize("gate_no", [1, 2])
+@pytest.mark.parametrize("phrase", [
+    "就按这个吧", "请继续吧", "没问题，继续制作吧", "按这个做吧", "继续往下做吧",
+    "我同意了", "大纲通过了，做样张吧", "样页已通过，做全稿吧",
+    "开始制作吧", "通过样页了", "同意大纲了，开始做样张吧",
+])
+def test_directives_and_decisions(phrase, gate_no):
+    other = "样页" if gate_no == 1 else "大纲"
+    assert a.interpret(phrase, gate_no) == ("clarify" if other in phrase else "approve")
+
+
 @pytest.mark.parametrize("text", ["通过大纲，请继续制作样张。", "同意，但先修改", "不通过", "同意？"])
 def test_buttons(gate, upstream, text):
     deck, shown = gate

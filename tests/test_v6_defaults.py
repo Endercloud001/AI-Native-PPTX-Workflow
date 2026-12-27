@@ -221,15 +221,29 @@ def simulated_review(deck, report, pilot):
                path, "--status", "pending_visual_review" if pilot else "passed", "--json")
 
 
+def clarify_then_redisplay(deck, shown, question):
+    gate = shown["binding"]["gate"]
+    path, flag = (("02_outline.json", "approved_by_user") if gate == 1
+                  else ("03_spec.json", "pilot_approved_by_user"))
+    record = respond(deck, shown, question)
+    assert record["decision"] == "clarify" and record["reply"] == question
+    assert a.read(deck/path)[flag] is False
+    assert cli("recover_delivery", deck, "--json")["next_step"] == f"gate{gate}"
+    fresh = cli("approvals", f"show-{gate}", deck)
+    assert fresh["snapshot"] != shown["snapshot"]
+    respond(deck, shown, "同意", ok=False)
+    return fresh
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Production Windows desktop renderer")
 def test_default_cli_host(tmp_path):
     deck = tmp_path / "garden"
-    shown = start(deck)
+    shown = clarify_then_redisplay(deck, start(deck), "大纲通过了吧，")
     assert respond(deck, shown, "通过大纲，请继续制作样张。")["decision"] == "approve"
     plan(deck, shown)
     pilot = author(deck, True)
     simulated_review(deck, pilot, True)
-    shown = cli("approvals", "show-2", deck)
+    shown = clarify_then_redisplay(deck, cli("approvals", "show-2", deck), "样页没问题吧，继续制作吧")
     assert respond(deck, shown, "样页挺好，就这样继续吧")["decision"] == "approve"
     final = author(deck, False)
     assert cli("recover_delivery", deck, "--json")["next_step"] != "deliver"

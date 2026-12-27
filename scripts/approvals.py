@@ -104,9 +104,9 @@ def approved_reply(reply, gate=1):
 
 
 _OBJECT = {1: r"(?:大纲|提纲|纲要|框架)", 2: r"(?:样页|样张|样稿|样片|试做页|示例页)"}
-_ASSENT = (r"(?:同意|批准|认可|接受|确认(?:通过)?|通过|赞成|满意|可以|行|好(?:的|嘞)?"
-           r"|没(?:有)?(?:什么|啥|任何)?(?:问题|意见|异议|毛病)|不错|(?:做得|挺|很|蛮)好(?:的)?"
-           r"|没错|合适|ok(?:ay)?|yes|approved?|👍)")
+_ASSENT = (r"(?:(?:同意|批准|认可|接受|确认(?:通过)?|通过|赞成|满意|可以|行"
+           r"|没(?:有)?(?:什么|啥|任何)?(?:问题|意见|异议|毛病)|不错|没错|合适)了?"
+           r"|好(?:的|嘞)?|(?:做得|挺|很|蛮)好(?:的)?|ok(?:ay)?|yes|approved?|👍)")
 _USE = (r"(?:可以|请|那就|就|继续)?(?:按(?:照)?|照着?|用|定|采纳)"
         r"(?:这(?:一?[个版份]|样)?|当前|目前|上面)(?:的)?(?:方案|版本|风格|设计|内容|思路|方向)?")
 _AMBIGUOUS = re.compile(
@@ -119,8 +119,6 @@ def interpret(reply, gate):
     text = reply.strip().casefold().replace("按你说的", "按这个")
     if not text or _AMBIGUOUS.search(text):
         return "clarify"
-    if re.search(r"(?:没问题|通过了?|可以)吧(?:[。！.!]|$)", text):
-        return "clarify"
     if re.search(r"不(?:予|能|要|太)?(?:通过|同意|批准|行|可以|接受|满意)|拒绝|否决|反对|先别|暂停|别继续", text):
         return "reject"
     text = re.sub(r"(?:不用|无需|不需要)(?:再)?(?:修改|改动|调整|改)(?:了)?(?=$|[。，！,!\s])", "没问题", text)
@@ -130,21 +128,24 @@ def interpret(reply, gate):
     subject = rf"(?:(?:这(?:一?[版个份]|次)?|当前|本次)?(?:的)?{target}(?:效果|内容)?|这一?版|这个方案)"
     next_item = _OBJECT[2] if gate == 1 else (
         r"(?:整稿|全稿|(?:全套|整套)(?:ppt)?|完整(?:版|稿|的?ppt)|剩下的|后续(?:页面)?|正式稿|成稿|全文)")
-    onward = (rf"(?:可以|请|麻烦你?|那就|就|直接|咱们|你)?(?:继续|开始|进入|往下|接着|推进|进行)?"
-              rf"(?:做|制作|出|生成|完成|推进|往下做|下一步|做完|做下去|做完剩余)?(?:{next_item}|下一步|下个阶段)?")
-    text = re.sub(r"\s+", "", text).replace("iapprove", "approve").replace("looksgood", "ok")
-    for clause in re.split(r"[,，。.!！、;；]+", text):
-        if not clause:
-            continue
-        clause = re.sub(r"(?:吧|啦|了|啊|呀|哦|👍)+$", "", clause) or clause
-        if re.fullmatch(rf"(?:我(?:觉得|看|认为)?|已经|都)?{subject}?(?:我|也|都|已经|完全|很|非常|确认)?{_ASSENT}{subject}?", clause):
-            continue
-        if re.fullmatch(rf"{_USE}(?:{target})?(?:来|办|执行|{onward})|就这样(?:继续)?|就这么[定做办]", clause):
-            continue
-        if not (re.search(r"继续|下一步|往下|接着|推进|做|制作|生成|完成|下个阶段|出", clause)
-                and re.fullmatch(onward, clause)):
-            return "clarify"
-    return "approve" if re.search(r"[\w👍]", text) else "clarify"
+    # 吧 after a judgment asks for confirmation. Only a directive can take it.
+    # Keep 了 attached to its predicate: 做完了 reports a state, 可以继续了 grants permission.
+    assent = (rf"(?:我(?:觉得|看|认为)?|已经?|都)?{subject}?"
+              rf"(?:我|也|都|已经?|完全|很|非常|确认)?{_ASSENT}(?:{subject}了?)?")
+    action = r"(?:制作|做|出|生成|完成|往下做|做完|做下去|做完剩余)"
+    destination = rf"(?:{next_item}|下一步|下个阶段)"
+    # A production verb alone is a fragment. Require either forward intent
+    # or an explicit next deliverable appropriate to the current gate.
+    onward = (rf"(?:(?:继续|往下|接着|推进){action}?{destination}?"
+              rf"|开始{action}{destination}?|(?:开始|进入|进行|{action}){destination}|下一步)")
+    directive = (rf"(?:(?:可以|请|麻烦你?|那就|就|直接|咱们|你)?{onward}"
+                 rf"|{_USE}{target}?(?:来|办|执行|{action}|{onward})?"
+                 rf"|就这样(?:继续)?|就这么[定做办])吧?")
+    affirmative = re.compile(rf"(?:{assent}|{directive}|可以{onward}了)[啦啊呀哦👍]*")
+    clauses = re.split(r"[,，。.!！、;；\r\n]+", text)
+    parts = [re.sub(r"\s+", "", c).replace("iapprove", "approve").replace("looksgood", "ok")
+             for c in clauses if c.strip()]
+    return "approve" if parts and all(affirmative.fullmatch(c) for c in parts) else "clarify"
 
 
 def accepted(approval, gate, version):
