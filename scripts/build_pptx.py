@@ -46,6 +46,7 @@ from pptx.util import Emu
 
 from scripts import contract_versions, validate
 from scripts.density import native_density
+from scripts.native_text import audit_native_text
 from scripts.ppt_master_runtime import (
     REPO_ROOT,
     convert_svgs_to_native_pptx,
@@ -815,6 +816,12 @@ def build_deck(
             )
 
         notes_written = _finalize_deck_notes(temp_deck, plans)
+        try:
+            native_text = audit_native_text(temp_deck, [(p.slide_number, p.svg_path) for p in plans])
+        except ValueError as exc:
+            raise BuildError(f"Native text audit failed: {exc}") from exc
+        if native_text["errors"]:
+            raise BuildError(native_text["errors"])
         if motion_enabled:
             try:
                 validate_animation_package(temp_deck)
@@ -859,6 +866,7 @@ def build_deck(
         "backup_path": str(backup_path) if backup_path is not None else None,
         "slide_count": len(plans),
         "slides_built": [plan.slide_number for plan in plans],
+        "native_text": native_text,
         "density": [{"slide_number": plan.slide_number, **item["density"]}
                     for plan, item in zip(plans, deck_info["slides"])],
         "notes_written": notes_written,

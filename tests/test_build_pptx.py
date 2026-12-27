@@ -150,7 +150,7 @@ def make_svg(
   <text x="72" y="96" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="38" font-weight="700" fill="#0F172A">第 {number} 页 · {marker}</text>
   <text x="72" y="138" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="20" fill="#475569">中文副标题与 English subtitle · Issue 05 fixture</text>
 {extra}
-  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · {marker}</text>
+  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="16" fill="#64748B">AI Native PPTX Workflow · {marker}</text>
 </svg>
 """
 
@@ -314,6 +314,7 @@ def test_partial_slides_and_pilot_build_when_later_svg_missing(tmp_path: Path) -
         "slide_count",
         "slides_built",
         "density",
+        "native_text",
         "notes_written",
         "is_native_editable",
         "transitions_applied",
@@ -751,7 +752,7 @@ def make_grouped_svg(number: int, *, width: int = 1280, height: int = 720) -> st
     <text x="700" y="304" font-family="Segoe UI, Arial" font-size="18" fill="#334155">Semantic content group 2</text>
   </g>
   <g id="footer">
-    <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · {marker}</text>
+    <text x="72" y="676" font-family="Segoe UI, Arial" font-size="16" fill="#64748B">AI Native PPTX Workflow · {marker}</text>
   </g>
 </svg>
 """
@@ -1053,3 +1054,12 @@ def test_v5_01_mixed_project_build_protected(tmp_path):
     result = build_cli(deck, "--pilot", check=False)
     assert result.returncode and "read-only" in result.stderr
     assert not (deck / "06_output").exists()
+
+
+def test_v5_02_reject_small_native_body_before_publication(tmp_path):
+    deck, _ = make_deck(tmp_path)
+    svg = deck / "04_slides/slide_02.svg"
+    svg.write_text(svg.read_text("utf8").replace('font-size="18"', 'font-size="12"'), encoding="utf8")
+    result = build_cli(deck, "--pilot", check=False)
+    assert result.returncode and "FM-01" in result.stderr and "slide 2" in result.stderr
+    assert not list((deck / "06_output").glob("*.pptx"))

@@ -187,7 +187,7 @@ def make_svg(number: int, *, image_href: str | None = None) -> str:
   <text x="104" y="252" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="26" font-weight="700" fill="#1E293B">Card {number:02d} 卡片</text>
   <text x="104" y="312" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="18" fill="#334155">原生可编辑文本框与矢量形状</text>
   <rect x="668" y="190" width="540" height="304" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />{image}
-  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="14" fill="#64748B">AI Native PPTX Workflow · SLIDE-{number:02d}</text>
+  <text x="72" y="676" font-family="Segoe UI, Arial" font-size="16" fill="#64748B">AI Native PPTX Workflow · SLIDE-{number:02d}</text>
 </svg>
 """
 

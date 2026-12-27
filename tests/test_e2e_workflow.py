@@ -356,7 +356,7 @@ def test_full_five_stage_e2e_pipeline(tmp_path: Path) -> None:
   <text x="72" y="96" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="34" font-weight="700" fill="{brand["palette"]["text_primary"]}">{title}</text>
   <rect x="72" y="160" width="1136" height="440" rx="16" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="2" />
   <text x="112" y="240" font-family="Microsoft YaHei, Segoe UI, Arial" font-size="22" fill="#334155">{body}</text>
-  <text x="72" y="676" font-family="Consolas, Arial" font-size="14" fill="#64748B">0{idx} / 03</text>
+  <text x="72" y="676" font-family="Consolas, Arial" data-text-role="page_number" font-size="14" fill="#64748B">0{idx} / 03</text>
 </svg>'''
         (slides_dir / f"slide_{idx:02d}.svg").write_text(svg, encoding="utf-8")
 
