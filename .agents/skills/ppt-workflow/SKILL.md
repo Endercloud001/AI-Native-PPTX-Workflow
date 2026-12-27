@@ -121,9 +121,9 @@ Deck directory layout under `decks/<project-slug>/`:
 3. The Coordinator follows `references/failure-modes-checklist.md` independently. Inspect `static_warnings` and `05_qa/contact_sheet.png`, then open all flagged, dense, sparse, media, template and anchor pages in `05_qa/pages/`. Inspect every PNG for decks of at most 12 slides.
 4. The Coordinator records FM issues and summarizes semantic findings. Set `--status needs_fix` while any red line remains.
    ```powershell
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review [--issue SLIDE:FM-XX:DESC ...] [--clear-slide N ...] [--summary "..."] [--status passed|needs_fix|pending_visual_review] --json
+   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --render-id <id> --review-file decks\<slug>\review.json [--status passed|needs_fix|pending_visual_review] --json
    ```
-5. Fix affected slides in order (**content density → layout structure → decorative polish**). Revalidate, rebuild, render, repeat both inspections and record the new review. After **2 automated revision rounds**, report unresolved defects and withhold delivery.
+5. Fix affected slides in order (**content density → layout structure → decorative polish**). Revalidate, rebuild with `--auto-repair`, render, repeat both inspections and record the new review. After **2 automated revision rounds**, report unresolved defects and withhold delivery.
 6. Run the final QA gate before delivering `decks/<slug>/06_output/deck.pptx` (enforces `status == "passed"` and `p0_count == 0` by default; pass `--allow-pending` only for intermediate structural checks):
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json

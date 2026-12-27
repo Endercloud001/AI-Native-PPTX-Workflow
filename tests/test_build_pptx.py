@@ -625,11 +625,12 @@ def test_full_build_requires_pilot_approval_while_pilot_slides_and_override_succ
     assert slides_payload["purpose"] == "preview"
     assert slides_payload["slides_built"] == [1, 3]
 
-    override_res = build_cli(deck, "--allow-unapproved", "--no-backup", "--json")
+    fixture = deck / "06_output/fixture.pptx"
+    override_res = build_cli(deck, "--allow-unapproved", "--output", fixture, "--no-backup", "--json")
     override_payload = json.loads(override_res.stdout)
     assert override_payload["purpose"] == "fixture"
     assert override_payload["slides_built"] == [1, 2, 3]
-    assert (deck / "06_output" / "deck.pptx").is_file()
+    assert fixture.is_file() and not (deck / "06_output/deck.pptx").exists()
 
     # Omitted pilot_approved_by_user also blocks full build until allow_unapproved=True.
     deck_omitted, spec_omitted = project(tmp_path / "omitted-approval")
@@ -640,7 +641,8 @@ def test_full_build_requires_pilot_approval_while_pilot_slides_and_override_succ
     assert blocked_omitted.returncode != 0
     assert re.search("Gate 2|pilot_approved_by_user", blocked_omitted.stderr)
 
-    allowed = build_pptx.build_deck(deck_omitted, backup=False, allow_unapproved=True)
+    allowed = build_pptx.build_deck(deck_omitted, backup=False, allow_unapproved=True,
+                                    output=deck_omitted / "06_output/fixture.pptx")
     assert allowed["purpose"] == "fixture"
     assert allowed["slides_built"] == [1, 2, 3]
 

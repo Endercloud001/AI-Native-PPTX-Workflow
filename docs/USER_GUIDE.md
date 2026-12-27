@@ -176,14 +176,12 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    - 先检查 `05_qa/qa_report.json` 中的 `static_warnings`（如 `TEMPLATE_NAME_LEAK_WARNING`），再结合 `05_qa/contact_sheet.png` 对每一页被标记的或高密度的 `05_qa/pages/slide_NN.png` 进行逐页多模态放大核验。
    - 再由新的只读审稿人核对全稿配图、语义色、图表单位和量级、卡片文案、模板名及核心锚点覆盖。主控记录问题和复查结果。
    - 对照 `references/failure-modes-checklist.md` 的 8 类失败模式（`FM-01`–`FM-08`），发现问题时必须遵守修复铁律：**先删减内容密度 → 再调版式结构 → 最后微调装饰**，严禁把字号缩到 `12px`/`12pt` 以下掩盖溢出；仅修改缺陷页 SVG 后重跑校验、组装与渲染（最多 2 轮自动返工）。
-3. **原子记录巡检结果（支持幂等去重）**：
+3. 主控按[逐页复看规则](../references/orca-parallel-guide.md)核对本轮 PNG 和告警，将五条红线、锚点落点与[问题处置](../references/issue-history.md)写入项目内的 `review.json`。下面的命令只在明确请求签收时使用。省略 `--status passed` 只登记审查。
    ```powershell
-   # 记录缺陷（同一页重复提交相同 (code, severity, description) 会自动去重，不虚增 p0_count）
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --issue 4:FM-01:"副标题超出右侧边框" --summary "第 4 页需精简文案" --json
-
-   # 修复并重渲染核验无误后清零该页缺陷并置为 passed
-   .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --record-review --clear-slide 4 --summary "全部页面通过视觉验收，零 P0 缺陷" --status passed --json
+   .\.venv\Scripts\python.exe scripts\render_qa.py "decks\<slug>" --record-review --render-id $renderId --review-file "decks\<slug>\review.json" --status passed --json
+   if ($LASTEXITCODE -ne 0) { throw "Review rejected" }
    ```
+   未解决的红线或 P0 会保留 `needs_fix`。每次自动返修用 `build_pptx.py "decks\<slug>" --auto-repair`，重新出图、独审和复看。两轮后仍未解决，按原页列出阻断项并停下。
 4. **终审 QA 门禁校验**：
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --json

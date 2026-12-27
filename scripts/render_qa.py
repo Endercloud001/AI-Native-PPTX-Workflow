@@ -545,7 +545,7 @@ def record_visual_review(
             raise ValueError("Review file outside project")
         review = render_evidence.read(path)
         lines = validate_review(project, report, review)
-        if status == "passed":
+        if status == "passed" and report.get("purpose") != "final":
             raise ValueError("Pilot review cannot grant final sign-off")
         from scripts.issue_history import record_dispositions
         if status is not None and status not in VALID_STATUSES:
@@ -564,6 +564,10 @@ def record_visual_review(
                 for items in active.values() for issue in items)
         report.update(review=review, reviewed_at=review["rechecked_at"], open_red_lines=lines,
                       status="needs_fix" if lines or report["p0_count"] else status or "pending_visual_review")
+        from scripts.signoff import decide
+        report.pop("page_reviews", None)
+        report.pop("approval_basis", None)
+        decide(project, report, status)
         _atomic_write_json(report_path, report)
         atomic(project / "06_output/review/reviews" / (render_id + ".json"),
                {"sha256": digest(report), "render_id": render_id})

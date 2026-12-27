@@ -1539,8 +1539,15 @@ def validate_qa(path, *, allow_pending=False, for_review=False):
             errors.append(Issue(report_path, "$.page_reviews", "REVIEW_PAGES",
                                 "Review each original page exactly once in order"))
         if not allow_pending:
-            errors.append(Issue(report_path, "$", "RELEASE_EVIDENCE",
-                                "Current final build and approval archives required for sign-off"))
+            if not __package__:
+                sys.path.insert(0, str(ROOT))
+            from scripts.signoff import final_errors
+            if report_path.resolve() != project.resolve() / "05_qa/qa_report.json" or data.get("purpose") != "final":
+                errors.append(Issue(report_path, "$", "RELEASE_EVIDENCE",
+                                    "A current registered final is required for sign-off"))
+            else:
+                for message in final_errors(project.resolve(), data):
+                    errors.append(Issue(report_path, "$", "RELEASE_EVIDENCE", message))
     return errors
 
 

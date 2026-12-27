@@ -689,6 +689,7 @@ def build_deck(
     check_templates: bool = False,
     templates_root: str | Path | None = None,
     verbose: bool = False,
+    auto_repair: bool = False,
 ) -> dict[str, Any]:
     """Validate boundaries and assemble an editable native PPTX for a deck."""
     deck_path = Path(deck_dir).expanduser().resolve()
@@ -697,6 +698,15 @@ def build_deck(
     if not deck_path.is_dir():
         raise BuildError(f"Deck directory not found: {deck_path}")
     final = not pilot and slides is None and not allow_unapproved
+    repair_round = None
+    if auto_repair:
+        if not final:
+            raise BuildError("--auto-repair requires a production final")
+        from scripts.signoff import start_repair
+        try:
+            repair_round = start_repair(deck_path)
+        except (ValueError, OSError, KeyError) as exc:
+            raise BuildError(str(exc)) from exc
     token = uuid.uuid4().hex
     if final:
         try:
@@ -704,8 +714,11 @@ def build_deck(
         except (ValueError, OSError) as exc:
             raise BuildError(str(exc)) from exc
     try:
-        return _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
+        result = _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
                               check_templates, templates_root, verbose, token)
+        if auto_repair:
+            result["repair_round"] = repair_round
+        return result
     except Exception as exc:
         if final:
             release_evidence.fail_final(deck_path, token, exc)
@@ -1017,6 +1030,7 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the machine-readable assembly report",
     )
+    parser.add_argument("--auto-repair", action="store_true", help="Consume one of two reviewed final repair rounds")
     parser.add_argument("--verbose", action="store_true", help="Enable converter diagnostics")
     return parser
 
@@ -1028,7 +1042,7 @@ def main(argv: list[str] | None = None) -> int:
         report = build_deck(
             args.deck_dir,
             slides=args.slides,
-            pilot=args.pilot,
+            pilot=args.pilot, auto_repair=args.auto_repair,
             allow_unapproved=bool(args.allow_unapproved),
             output=args.output,
             backup=not args.no_backup,
