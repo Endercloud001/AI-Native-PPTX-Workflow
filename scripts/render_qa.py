@@ -21,10 +21,9 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from pptx import Presentation
 
-if __package__:
-    from . import contract_versions as versions
-else:
-    import contract_versions as versions
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts import contract_versions as versions, render_evidence, validate
 
 PROGIDS = {"powerpoint": "PowerPoint.Application", "wps": "Kwpp.Application"}
 ENGINES = {"powerpoint": "powerpoint_com", "wps": "wps_com",
@@ -216,13 +215,13 @@ def _font(size):
     return ImageFont.load_default(size=size)
 
 
-def make_contact_sheet(paths, output, name, renderer):
+def make_contact_sheet(paths, output, name, renderer, numbers=None):
     """Tile pages in reading order with 16px gutters and a 64px banner."""
     count = len(paths)
     columns = min(4, math.ceil(math.sqrt(count)))
     rows = math.ceil(count / columns)
     width = columns * 496 + 16
-    sheet = Image.new("RGB", (width, 64 + rows * 286 + 16), "#dce3ec")
+    sheet = Image.new("RGB", (width, 64 + rows * 318 + 16), "#dce3ec")
     draw = ImageDraw.Draw(sheet)
     draw.rectangle((0, 0, width, 63), fill="#101e32")
     heading, label = _font(22), _font(16)
@@ -233,12 +232,12 @@ def make_contact_sheet(paths, output, name, renderer):
     draw.text((16, 32), name, font=heading, fill="white", anchor="lm")
     draw.text((right, 32), meta, font=label, fill="#93e8de", anchor="lm")
     for i, path in enumerate(paths):
-        x, y = 16 + i % columns * 496, 80 + i // columns * 286
+        x, y = 16 + i % columns * 496, 80 + i // columns * 318
         with Image.open(path) as image:
             sheet.paste(image.convert("RGB").resize((480, 270), Image.Resampling.LANCZOS), (x, y))
-        draw.rounded_rectangle((x+6, y+6, x+54, y+34), radius=5,
+        draw.rounded_rectangle((x, y+272, x+54, y+300), radius=5,
                                fill="#101e32", outline="white", width=2)
-        draw.text((x+30, y+20), f"{i+1:02d}", fill="white", font=label, anchor="mm")
+        draw.text((x+27, y+286), f"{numbers[i] if numbers else i+1:02d}", fill="white", font=label, anchor="mm")
     sheet.save(output)
 
 
@@ -247,10 +246,6 @@ def _collect_static_warnings(source, directory):
     slides = source / "04_slides"
     if not directory or not slides.is_dir() or not any(slides.glob("*.svg")):
         return []
-    try:
-        from scripts import validate
-    except ImportError:  # executed as a plain script: scripts/ is sys.path[0]
-        import validate
     spec_path = source / "03_spec.json"
     return validate.collect_svg_static_warnings(
         slides, spec=spec_path if spec_path.is_file() else None)
@@ -282,31 +277,68 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
     source = Path(source).expanduser().resolve()
     directory = source.is_dir()
     deck = source / "06_output/deck.pptx" if directory else source
-    out = Path(out_dir).expanduser().resolve() if out_dir else (
-        source if directory else source.parent) / "05_qa"
-    if not deck.is_file() or deck.suffix.lower() != ".pptx":
-        raise ValueError(f"Expected a .pptx file at {deck}")
+    project = source if directory else next(
+        (p.parent for p in source.parents if p.name.lower() == "06_output"), None)
+    registered = project and (project / "06_output/review/builds").is_dir()
+    default_root = project if directory or registered else source.parent
+    out = Path(out_dir).expanduser().resolve() if out_dir else default_root / "05_qa"
+    if registered and (out != project / "05_qa" or out.resolve() != out):
+        raise ValueError("Registered QA output outside project 05_qa")
+    if project and out.name == "05_qa" and out.parent not in (project, source.parent):
+        raise ValueError("Refusing QA output outside this project")
+    for target in (out / "pages", out / "qa_report.json", out / "contact_sheet.png"):
+        render_evidence.local(target)
+    versions.require_current(project, report=out / "qa_report.json")
+    if out.name == "05_qa" and out.parent != project:
+        versions.require_current(out.parent)
+    attempt = render_evidence.RenderAttempt(project, deck, out)
+    try:
+        if not deck.is_file() or deck.suffix.lower() != ".pptx":
+            raise ValueError(f"Expected a .pptx file at {deck}")
+        attempt.bind()
+        report = _export(source, directory, deck, out, renderer, width, height, timeout, attempt)
+        attempt.finish(report)
+        return report
+    except Exception as exc:
+        attempt.fail(exc)
+        raise
+
+
+def _export(source, directory, deck, out, renderer, width, height, timeout, attempt):
     if width <= 0 or height <= 0 or width * 9 != height * 16:
         raise ValueError("Expected positive 16:9 dimensions")
     if timeout <= 0 or not math.isfinite(timeout):
         raise ValueError("Expected positive finite timeout")
-    project = source if directory else (deck.parent.parent if deck.parent.name == "06_output" else None)
-    versions.require_current(project, report=out / "qa_report.json")
-    if out.name == "05_qa" and out.parent != project:
-        versions.require_current(out.parent)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
         # A stalled or shared Office server must never lock the user's original.
         copy = root / "input.pptx"
         shutil.copyfile(deck, copy)
+        if render_evidence.file_digest(copy) != attempt.info["pptx_sha256"]:
+            raise ValueError("Changed package during copy")
         count = len(Presentation(copy).slides)
+        numbers = attempt.build["pages"] if attempt.build else list(range(1, count + 1))
+        if count != len(numbers):
+            raise ValueError("Build and package page counts differ")
+        if attempt.build:
+            warnings = []
+            spec = render_evidence.read(attempt.deck / "03_spec.json")
+            for n in numbers:
+                svg = attempt.deck / "04_slides" / spec["slides"][n-1]["output_svg"]
+                issues = validate.validate_svg(svg, spec=spec)
+                if issues:
+                    raise ValueError(f"slide {n}: {issues}")
+                warnings.extend(validate.collect_svg_static_warnings(svg, spec=spec))
+        else:
+            warnings = _collect_static_warnings(source, directory)
         if not count:
             raise ValueError("Presentation has no slides")
         errors = []
         if renderer != "auto" and renderer not in ENGINES:
             raise ValueError(f"Unknown renderer: {renderer}")
         for engine in ENGINES if renderer == "auto" else [renderer]:
+            attempt.engine(ENGINES[engine])
             pages = root / engine
             pages.mkdir()
             try:
@@ -330,10 +362,11 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
                     raise RuntimeError(f"{path.name}: unexpected format or size {image.size}")
                 if not any(lo != hi for lo, hi in image.convert("RGB").getextrema()):
                     raise RuntimeError(f"{path.name}: blank slide")
-            records.append(dict(slide_number=n, png_path=f"pages/{path.name}",
+            records.append(dict(slide_number=numbers[n-1], png_path=f"pages/{path.name}",
+                                png_sha256=render_evidence.file_digest(path),
                                 width=width, height=height, non_blank=True, issues=[]))
         sheet = root / "contact_sheet.png"
-        make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine])
+        make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(
             schema_version=versions.CURRENT, pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
             fallback_warning=None if engine == "powerpoint" else
@@ -341,7 +374,8 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
             rendered_at=datetime.now(timezone.utc).isoformat(), slide_count=count, pages=records,
             contact_sheet_path=sheet.name, p0_count=0, p1_count=0,
             status="pending_visual_review", checklist_ref="references/failure-modes-checklist.md",
-            static_warnings=_collect_static_warnings(source, directory),
+            static_warnings=warnings, **attempt.info, render_id=attempt.id,
+            contact_sheet_sha256=render_evidence.file_digest(sheet),
         )
         manifest = root / "qa_report.json"
         manifest.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -373,7 +407,9 @@ def _resolve_report_path(source, out_dir=None):
         if path.suffix.lower() == ".json":
             return path
         if path.suffix.lower() == ".pptx":
-            candidate = path.parent / "05_qa" / "qa_report.json"
+            base = next((parent.parent for parent in path.parents if parent.name.lower() == "06_output"
+                         and (parent / "review/builds").is_dir()), path.parent)
+            candidate = base / "05_qa" / "qa_report.json"
             if candidate.is_file():
                 return candidate
             raise FileNotFoundError(f"qa_report.json not found at {candidate}")
@@ -405,7 +441,7 @@ def _parse_issue_spec(spec):
     return record
 
 
-def _normalize_issue(item, slide_count):
+def _normalize_issue(item, pages_by_slide):
     if isinstance(item, str):
         item = _parse_issue_spec(item)
     if not isinstance(item, dict):
@@ -416,8 +452,8 @@ def _normalize_issue(item, slide_count):
     slide_number = item.get("slide_number")
     if isinstance(slide_number, bool) or not isinstance(slide_number, int):
         raise ValueError(f"Invalid slide_number: {slide_number!r}")
-    if not 1 <= slide_number <= slide_count:
-        raise ValueError(f"slide_number {slide_number} out of range 1..{slide_count}")
+    if slide_number not in pages_by_slide:
+        raise ValueError(f"slide_number {slide_number} out of range for pages {sorted(pages_by_slide)}")
     code = item.get("code")
     if not isinstance(code, str) or code not in FAILURE_MODE_SEVERITIES:
         raise ValueError(f"Invalid failure mode code: {code!r}")
@@ -484,6 +520,12 @@ def record_visual_review(
     report = json.loads(report_path.read_text(encoding="utf-8-sig"))
     if not isinstance(report, dict):
         raise ValueError("qa_report.json root must be a JSON object")
+    if report.get("purpose") in {"pilot", "final"}:
+        if Path(source).suffix.lower() == ".pptx" and (
+            report_path.parent / report["pptx_path"]
+        ).resolve() != Path(source).resolve():
+            raise ValueError("Cannot record review for a different PPTX")
+        render_evidence.check_render(project, report)
     slide_count = report.get("slide_count")
     pages = report.get("pages")
     if isinstance(slide_count, bool) or not isinstance(slide_count, int) or slide_count < 1:
@@ -495,7 +537,7 @@ def record_visual_review(
         if not isinstance(page, dict):
             raise ValueError(f"Invalid page record in {report_path}")
         num = page.get("slide_number")
-        if isinstance(num, bool) or not isinstance(num, int) or not 1 <= num <= slide_count:
+        if isinstance(num, bool) or not isinstance(num, int) or num < 1:
             raise ValueError(f"Invalid page slide_number in {report_path}: {num!r}")
         if num in pages_by_slide or not isinstance(page.get("issues"), list):
             raise ValueError(f"Duplicate slide_number or invalid issues list for slide {num}")
@@ -506,8 +548,8 @@ def record_visual_review(
         if isinstance(clear_slides, (str, bytes, int, dict)):
             raise ValueError("clear_slides must be a sequence of slide numbers")
         for num in clear_slides:
-            if isinstance(num, bool) or not isinstance(num, int) or not 1 <= num <= slide_count:
-                raise ValueError(f"clear_slides value {num!r} out of range 1..{slide_count}")
+            if isinstance(num, bool) or not isinstance(num, int) or num not in pages_by_slide:
+                raise ValueError(f"clear_slides value {num!r} out of range for pages {sorted(pages_by_slide)}")
             slides_to_clear.append(num)
 
     normalized_issues = []
@@ -515,7 +557,7 @@ def record_visual_review(
         if isinstance(issues, (str, bytes, dict)):
             raise ValueError("issues must be a sequence of issue records or specs")
         for item in issues:
-            normalized_issues.append(_normalize_issue(item, slide_count))
+            normalized_issues.append(_normalize_issue(item, pages_by_slide))
 
     if summary is not None and not isinstance(summary, str):
         raise ValueError("summary must be a string")

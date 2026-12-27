@@ -85,7 +85,11 @@ Deck directory layout under `decks/<project-slug>/`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
    .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot [--no-motion] --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
+   .\.venv\Scripts\python.exe scripts\validate.py qa decks\<slug> --for-review --json
+   if ($LASTEXITCODE -ne 0) { throw "Pilot evidence is stale" }
    ```
 5. **Pre-Gate Critic Pass**. Dispatch a fresh, read-only Independent Critic with only the anchor sheet, spec, `references/failure-modes-checklist.md` and rendered PNGs. Apply all five red lines. Check remaining anchors against the full spec. Complete one internal review and correction round. Revalidate, rebuild, render and obtain fresh review after fixes. Clear red lines before presentation.
 6. **GATE 2 — MANDATORY PAUSE**: Show `05_qa/pages/` and `05_qa/contact_sheet.png` to the user, end your turn immediately, and **WAIT for explicit user approval** before Stage 4. Once approved, set `"pilot_approved_by_user": true` in `03_spec.json`.
@@ -99,6 +103,7 @@ Deck directory layout under `decks/<project-slug>/`:
    ```powershell
    .\.venv\Scripts\python.exe scripts\validate.py svg decks\<slug>\04_slides --spec decks\<slug>\03_spec.json
    .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> [--no-motion] --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
    ```
 
 ---
@@ -108,6 +113,7 @@ Deck directory layout under `decks/<project-slug>/`:
 1. Render every slide of `06_output/deck.pptx` to 16:9 PNGs and generate `05_qa/contact_sheet.png` + `05_qa/qa_report.json` (auto-populates `static_warnings`):
    ```powershell
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug> --renderer auto --json
+   if ($LASTEXITCODE -ne 0) { throw "Stop at the failed command" }
    ```
 2. **Pre-Gate Critic Pass**. Dispatch a fresh, read-only Independent Critic with the same four inputs and the full-deck PNGs. Check all five red lines again and verify every anchor on screen.
 3. The Coordinator follows `references/failure-modes-checklist.md` independently. Inspect `static_warnings` and `05_qa/contact_sheet.png`, then open all flagged, dense, sparse, media, template and anchor pages in `05_qa/pages/`. Inspect every PNG for decks of at most 12 slides.

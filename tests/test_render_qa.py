@@ -1,4 +1,5 @@
 """Stage 5 CLI contracts and live desktop integration."""
+import hashlib
 import json
 import shutil
 import subprocess
@@ -65,7 +66,7 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
     for n, record in enumerate(report["pages"], 1):
         path = out / "pages" / f"slide_{n:02d}.png"
         assert record == dict(slide_number=n, png_path=f"pages/{path.name}", width=1920,
-                              height=1080, non_blank=True, issues=[])
+                              height=1080, non_blank=True, issues=[], png_sha256=hashlib.sha256(path.read_bytes()).hexdigest())
         with Image.open(path) as image:
             assert image.format == "PNG" and image.size == (1920, 1080)
             assert image.convert("RGB").getcolors(2) is None
@@ -73,7 +74,7 @@ def test_native_deck_auto_export_and_unlock(deck, tmp_path):
             assert (blue > red) == (n == 1)
     assert report["contact_sheet_path"] == "contact_sheet.png"
     with Image.open(out / report["contact_sheet_path"]) as sheet:
-        assert sheet.size == (1008, 366)
+        assert sheet.size == (1008, 398)
         sheet.verify()
 
 
@@ -194,7 +195,7 @@ def test_reject_bad_exports(monkeypatch, deck, error):
 
 
 @pytest.mark.parametrize("count,size,cols", [
-    (1, (512, 366), 1), (2, (1008, 366), 2), (5, (1504, 652), 3),
+    (1, (512, 398), 1), (2, (1008, 398), 2), (5, (1504, 716), 3),
 ])
 def test_contact_sheet(tmp_path, count, size, cols):
     paths = []
@@ -208,9 +209,10 @@ def test_contact_sheet(tmp_path, count, size, cols):
         assert sheet.crop((0, 0, size[0], 64)).getcolors(2) is None
         badges = set()
         for i in range(count):
-            x, y = 16 + i % cols * 496, 80 + i // cols * 286
+            x, y = 16 + i % cols * 496, 80 + i // cols * 318
             assert sheet.getpixel((x + 240, y + 135)) == (30*i, 100, 80)
-            badge = sheet.crop((x + 10, y + 10, x + 50, y + 30))
+            assert sheet.crop((x, y, x+480, y+270)).getcolors(1) is not None
+            badge = sheet.crop((x, y+270, x+54, y+301))
             assert badge.getcolors(2) is None
             badges.add(badge.tobytes())
         assert len(badges) == count

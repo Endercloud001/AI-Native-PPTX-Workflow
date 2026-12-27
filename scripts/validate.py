@@ -201,6 +201,8 @@ def validate_spec(path, *, outline=None, templates_root=ROOT / "templates", chec
             errors.append(Issue(path, f"$.slides[{i}].image_slot", "IMAGE_SLOT_REQUIRED",
                                 f"layout_pattern {pattern!r} requires an image_slot", i + 1))
     numbers = {s["slide_number"] for s in slides}
+    if len(set(data["pilot_slides"])) > 3:
+        errors.append(Issue(path, "$.pilot_slides", "PILOT", "Select at most three distinct pilot pages"))
     for i, number in enumerate(data["pilot_slides"]):
         if number not in numbers:
             errors.append(Issue(path, f"$.pilot_slides[{i}]", "PILOT", "Slide does not exist", int(number)))
@@ -1433,7 +1435,7 @@ def _qa_asset_exists(report_path, raw_path):
     return candidate is not None and candidate.is_file()
 
 
-def validate_qa(path, *, allow_pending=False):
+def validate_qa(path, *, allow_pending=False, for_review=False):
     path = Path(path)
     if path.is_dir():
         direct = path / "qa_report.json"
@@ -1462,7 +1464,11 @@ def validate_qa(path, *, allow_pending=False):
         errors.append(Issue(report_path, "$.slide_count", "COUNT",
                             f"Found {len(pages)} pages, expected {data['slide_count']}"))
     for i, page in enumerate(pages):
-        if page["slide_number"] != i + 1:
+        if data.get("purpose") in {"pilot", "preview"}:
+            if i and page["slide_number"] <= pages[i-1]["slide_number"]:
+                errors.append(Issue(report_path, f"$.pages[{i}].slide_number", "SEQUENCE",
+                                    "Expected unique original pages in ascending order"))
+        elif page["slide_number"] != i + 1:
             errors.append(Issue(report_path, f"$.pages[{i}].slide_number", "SEQUENCE",
                                 f"Expected {i + 1}, got {page['slide_number']}", i + 1))
     for field in ("pptx_path", "contact_sheet_path"):
@@ -1475,11 +1481,11 @@ def validate_qa(path, *, allow_pending=False):
     for i, page in enumerate(pages):
         if not _qa_asset_exists(report_path, page["png_path"]):
             errors.append(Issue(report_path, f"$.pages[{i}].png_path", "MISSING_FILE",
-                                f"Page PNG missing or outside QA root: {page['png_path']}", i + 1))
+                                f"Page PNG missing or outside QA root: {page['png_path']}", page["slide_number"]))
         if page["non_blank"] is not True:
             has_blank = True
             errors.append(Issue(report_path, f"$.pages[{i}].non_blank", "BLANK_PAGE",
-                                f"Slide {page['slide_number']} is blank", i + 1))
+                                f"Slide {page['slide_number']} is blank", page["slide_number"]))
         for item in page["issues"]:
             if item["severity"] == "P0":
                 actual_p0 += 1
@@ -1494,10 +1500,18 @@ def validate_qa(path, *, allow_pending=False):
     if data["status"] == "passed" and (data["p0_count"] > 0 or actual_p0 > 0 or has_blank):
         errors.append(Issue(report_path, "$.status", "QA_STATUS",
                             "status cannot be 'passed' while P0 issues or blank pages exist"))
-    elif not allow_pending and data["status"] != "passed":
+    elif not allow_pending and not for_review and data["status"] != "passed":
         errors.append(Issue(report_path, "$.status", "QA_STATUS",
                             f"status must be 'passed' for final QA gate, got {data['status']!r} "
                             "(pass --allow-pending for intermediate states)"))
+    if for_review and not errors:
+        if not __package__:
+            sys.path.insert(0, str(ROOT))
+        from scripts.render_evidence import check_render
+        try:
+            check_render(project, data)
+        except (OSError, ValueError, TypeError, KeyError, ParseError) as exc:
+            errors.append(Issue(report_path, "$", "RENDER_EVIDENCE", str(exc)))
     if data["status"] == "passed" and not errors:
         if [r["slide_number"] for r in data["page_reviews"]] != [p["slide_number"] for p in pages]:
             errors.append(Issue(report_path, "$.page_reviews", "REVIEW_PAGES",
@@ -1545,6 +1559,7 @@ def main(argv=None):
             command.add_argument("--asset-root", type=Path, default=None,
                                  help="Allow relative image hrefs that resolve strictly within this directory.")
         elif name == "qa":
+            command.add_argument("--for-review", action="store_true", help="Verify current pilot or final images")
             command.add_argument("--allow-pending", action="store_true",
                                  help="Allow intermediate QA statuses (pending_visual_review / needs_fix) "
                                       "to pass structural validation.")
