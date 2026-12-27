@@ -258,7 +258,8 @@ def test_date_separators_do_not_invent_a_ratio():
     assert not check_claim_plan(outline, design)
 
 
-def test_separate_native_number_objects_are_not_one_large_integer(tmp_path):
+@pytest.mark.parametrize("container", ["text", "tspan"])
+def test_separate_native_number_objects_are_not_one_large_integer(tmp_path, container):
     from scripts.claim_evidence import audit_claims
     from scripts.native_text import audit_native_text
     from scripts.ppt_master_runtime import convert_svgs_to_native_pptx
@@ -271,9 +272,37 @@ def test_separate_native_number_objects_are_not_one_large_integer(tmp_path):
                    '<g data-block-id="rate" font-size="16">' +
                    "".join(f'<text x="80" y="{i*44}">{t}</text>' for i, t in enumerate(texts, 1))
                    + '</g></svg>', encoding="utf-8")
+    if container == "tspan":
+        markup = svg.read_text("utf8").replace("<text ", "<tspan ").replace("</text>", "</tspan>")
+        svg.write_text(markup.replace('<g data-block-id', '<text data-block-id').replace('</g>', '</text>'),
+                       encoding="utf8")
     pptx = tmp_path / "preview.pptx"
     convert_svgs_to_native_pptx([svg], pptx)
     native = audit_native_text(pptx, [(1, svg)])
     result = audit_claims(tmp_path, *plan(), [1], native)
     assert not result["errors"] and not result["manual_review"]
     assert [r["text"] for r in result["landings"][0]["objects"]] == texts
+
+
+@pytest.mark.parametrize("qualifier,ok", [
+    ('<tspan x="80" y="145">仍须</tspan><tspan x="80" y="170">人工授权</tspan>', True),
+    ('<tspan fill="none">仍须人工授权</tspan>', False),
+    ('<tspan fill="none"><tspan fill="#111111">仍须人工授权</tspan></tspan>', True),
+    ('<tspan fill="transparent">仍须人工授权</tspan>', False),
+])
+def test_v5_02_qualifier_wrap_and_paint(tmp_path, qualifier, ok):
+    from scripts.claim_evidence import audit_claims
+
+    result = audit_claims(tmp_path, *plan(), [7], package(tmp_path, qualifier=qualifier))
+    assert bool(result["errors"]) != ok, result["errors"]
+
+
+def test_v5_02_year_in_wrapped_limitation(tmp_path):
+    from scripts.claim_evidence import audit_claims
+    outline, spec = plan()
+    block = spec["slides"][1]["blocks"][0]
+    for item in [outline["slides"][1]["required_claims"][0], block["evidence"][0]]:
+        item["limitations"] = ["2025仍须人工授权"]
+    block["content"]["text"] = "首次调用外部工具，2025仍须人工授权"
+    native = package(tmp_path, qualifier='<tspan x="80" y="145">2025</tspan><tspan x="80" y="170">仍须人工授权</tspan>')
+    assert not audit_claims(tmp_path, outline, spec, [7], native)["errors"]

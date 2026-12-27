@@ -49,7 +49,7 @@ def _compact(text):
     return "".join(text.split())
 
 
-def _painted_text(node, inline=False):
+def _painted_text(node, inline=False, painted=True):
     tag = node.tag.rsplit("}", 1)[-1]
     if tag in {"defs", "clipPath", "metadata", "mask", "pattern", "symbol", "marker", "title", "desc"}:
         return
@@ -58,20 +58,23 @@ def _painted_text(node, inline=False):
         if ":" in rule:
             key, value = rule.split(":", 1)
             props[key.strip()] = value.strip()
+    if "fill" in props and props["fill"] != "inherit":
+        painted = props["fill"].strip().lower() not in {"none", "transparent"}
     if props.get("display") == "none" or props.get("visibility") in {"hidden", "collapse"}:
         return
     for key in ("opacity", "fill-opacity"):
         if key in props and props[key] != "inherit" and float(props[key].rstrip("%")) <= 0:
             return
     if tag == "text" or inline:
-        parts = [node.text or ""]
+        parts = [node.text or ""] if painted else []
         for child in node:
-            parts.extend(_painted_text(child, inline=True))
-            parts.append(child.tail or "")
+            parts.extend(_painted_text(child, inline=True, painted=painted))
+            if painted:
+                parts.append(child.tail or "")
         yield _compact("".join(parts))
     else:
         for child in node:
-            yield from _painted_text(child)
+            yield from _painted_text(child, painted=painted)
 
 
 def _check_page(page, approved, svg):

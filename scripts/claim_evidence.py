@@ -48,7 +48,11 @@ def _matches(term, text):
     token = _compact(term)
     left = r"(?<![\d.+-])" if token[0].isdigit() else ""
     right = r"(?!\d|\.\d)" if token[-1].isdigit() else ""
-    return re.finditer(left + re.escape(token) + right, text)
+    # Positioned tspans can become distinct shapes. Allow a line boundary
+    # between words or glyphs, never fuse separate numeric objects.
+    chunks = re.findall(r"[+-]?\d+(?:\.\d+)?%?|.", token)
+    pattern = r"\x00*".join(map(re.escape, chunks))
+    return re.finditer(left + pattern + right, text)
 
 
 def _leaves(value):
@@ -150,7 +154,7 @@ def _svg_blocks(path):
     """Collect explicitly marked visible text. An SVG id alone is not a block marker."""
     groups = defaultdict(list)
 
-    def visit(node, block="", inline=False):
+    def visit(node, block="", inline=False, painted=True):
         tag = node.tag.rsplit("}", 1)[-1]
         if tag in {"defs", "clipPath", "mask", "pattern", "symbol", "marker", "metadata", "title", "desc"}:
             return
@@ -159,20 +163,22 @@ def _svg_blocks(path):
             if ":" in style:
                 key, value = style.split(":", 1)
                 props[key.strip()] = value.strip()
+        if "fill" in props and props["fill"] != "inherit":
+            painted = props["fill"].strip().lower() not in {"none", "transparent"}
         if props.get("display") == "none" or props.get("visibility") in {"hidden", "collapse"}:
             return
         for field in ("opacity", "fill-opacity"):
             if field in props and props[field] != "inherit" and float(props[field].rstrip("%")) <= 0:
                 return
         block = node.get("data-block-id", block).strip()
-        if tag == "text":
+        if tag == "text" or (tag == "tspan" and ("x" in node.attrib or "y" in node.attrib)):
             groups[block].append("\0")
         inline = inline or tag == "text"
-        if inline and node.text:
+        if inline and painted and node.text:
             groups[block].append(node.text)
         for child in node:
-            visit(child, block, inline)
-            if inline and child.tail:
+            visit(child, block, inline, painted)
+            if inline and painted and child.tail:
                 groups[block].append(child.tail)
 
     visit(ET.parse(local(path)).getroot())

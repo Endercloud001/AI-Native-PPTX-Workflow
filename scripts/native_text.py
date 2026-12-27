@@ -80,6 +80,11 @@ def _match(source, native, number, review):
     names = {s["svg_id"] for s in source if s["svg_id"]} & {r["shape_name"] for r in native}
 
     def key(name, text):
+        if name and name not in names:
+            # The converter names positioned continuations <id>-line-2, etc.
+            base, _, suffix = name.rpartition("-line-")
+            if suffix.isdigit() and base in names:
+                name = base
         return name if name in names else None, text
 
     available = defaultdict(deque)
