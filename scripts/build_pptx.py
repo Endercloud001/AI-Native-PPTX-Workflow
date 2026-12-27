@@ -697,6 +697,10 @@ def build_deck(
         raise BuildError("Use either --slides or --pilot, not both")
     if not deck_path.is_dir():
         raise BuildError(f"Deck directory not found: {deck_path}")
+    try:
+        contract_versions.check_migration(deck_path)
+    except (ValueError, OSError) as exc:
+        raise BuildError(str(exc)) from exc
     final = not pilot and slides is None and not allow_unapproved
     repair_round = None
     if auto_repair:

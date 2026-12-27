@@ -69,22 +69,41 @@ def release_bytes(path):
     return path.read_bytes().replace(b"\r\n", b"\n")
 
 
-def require_release() -> str:
+def registered_11() -> str:
+    """Prove the archived 1.1 release without enabling this checkout to write 1.0 projects."""
     try:
         record = release_bytes(ROOT / RECORD)
         revision = _acceptance(json.loads(record, object_pairs_hook=_unique_fields))
         if _git("show", f"HEAD:{RECORD}").replace(b"\r\n", b"\n") != record:
             raise ValueError("Uncommitted 1.1 release record")
-        _git("merge-base", "--is-ancestor", revision, "HEAD")
+        activations = _git("log", "--no-renames", "--diff-filter=A", "--format=%H",
+                           "HEAD", "--", RECORD).decode().splitlines()
+        if len(activations) != 1:
+            raise ValueError("Expected a single original 1.1 release record")
+        activation = activations[0]
+        if _git("show", f"{activation}:{RECORD}").replace(b"\r\n", b"\n") != record:
+            raise ValueError("Changed 1.1 release record")
+        _git("merge-base", "--is-ancestor", revision, activation)
+        for kind in FILES.values():
+            name = f"contracts/v1.1/{kind}.schema.json"
+            frozen = release_bytes(ROOT / name)
+            if frozen != _git("show", f"{revision}:{name}").replace(b"\r\n", b"\n"):
+                raise ValueError(f"Different frozen 1.1 contract: {name}")
+            if CURRENT == "1.1" and frozen != release_bytes(ROOT / "contracts" / f"{kind}.schema.json"):
+                raise ValueError(f"Different active 1.1 contract: {kind}")
+        return revision
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise MigrationClosed(f"Unverified 1.1 release (#37): {exc}") from exc
+
+
+def require_release() -> str:
+    try:
+        revision = registered_11()
         changes = _git("diff", "--no-ext-diff", "--name-only", revision, "--", *TOOL_PATHS)
         additions = _git("ls-files", "--others", "--exclude-standard", "--", *TOOL_PATHS)
         if changes or additions:
             raise ValueError(f"Different tools or contracts from {revision}: "
                              + (changes + additions).decode(errors="replace").strip())
-        for kind in FILES.values():
-            name = f"{kind}.schema.json"
-            if release_bytes(ROOT / "contracts" / "v1.1" / name) != release_bytes(ROOT / "contracts" / name):
-                raise ValueError(f"Different frozen 1.1 contract: {name}")
         return revision
     except (OSError, ValueError, RuntimeError) as exc:
         raise MigrationClosed(f"--apply / --recover / --rollback closed (#37): {exc}") from exc

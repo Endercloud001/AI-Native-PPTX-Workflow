@@ -1,6 +1,8 @@
 """Version guard shared by project readers and writers. No implicit upgrades."""
+import hashlib
 import json
 from pathlib import Path
+import re
 
 CURRENT = "1.1"
 DEVELOPMENT = "1.2"
@@ -25,7 +27,48 @@ def project_version(deck, *, spec=None, report=None):
     return CURRENT
 
 
-def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=None):
+def check_migration(deck, *, expected=None, structural=False):
+    """Reject historical roots and detect a live tree swapped across batches."""
+    deck = deck.resolve()
+    if any(part.casefold() in {".slot-migration", ".migration"} for part in deck.parts):
+        if structural and deck.name in ("stage", "restore"):
+            return
+        raise ValueError(f"Read-only migration history cannot be a live project: {deck}")
+    marker = deck / ".slot-migration/current.json"
+    binding = deck / "06_output/.slot-migration-active.json"
+    if not marker.exists() and not marker.is_symlink():
+        if binding.exists() or binding.is_symlink():
+            raise ValueError("Missing .slot-migration/current.json for upgraded output")
+        return
+    if marker.resolve() != marker or binding.resolve() != binding:
+        raise ValueError("Redirected slot migration state")
+    state = json.loads(marker.read_text(encoding="utf-8-sig"))
+    phase = state.get("phase") if isinstance(state, dict) else None
+    if phase not in ("active", "rolled_back"):
+        raise ValueError(f"Incomplete 1.2 migration ({phase!r}). Run migrate_slots.py --recover")
+    token = state.get("batch_id")
+    if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+        raise ValueError("Invalid migration batch")
+    manifest = marker.parent / token / "manifest.json"
+    if manifest.resolve() != manifest or hashlib.sha256(manifest.read_bytes()).hexdigest() != state.get("manifest_sha256"):
+        raise ValueError("Different slot migration manifest")
+    if (expected or project_version(deck)) != ("1.2" if phase == "active" else "1.1"):
+        raise ValueError("Project version disagrees with its migration batch")
+    if phase == "active":
+        label = {k: state[k] for k in ("batch_id", "manifest_sha256")}
+        if not binding.is_file() or label != json.loads(binding.read_text(encoding="utf-8-sig")):
+            raise ValueError("Missing or changed active slot migration binding")
+    elif binding.exists():
+        raise ValueError("Rolled-back project still has active 1.2 output")
+
+
+def project_conflicts(deck, *, report=None, spec=None, exclude=None, expected=None, structural=False):
+    if deck:
+        try:
+            check_migration(deck, expected=expected, structural=structural)
+        except (OSError, ValueError) as exc:
+            yield deck / ".slot-migration/current.json", str(exc)
+            return
     expected = expected or project_version(deck, spec=spec, report=report)
     paths = {deck / name: kind for name, kind in FILES.items()} if deck else {}
     if spec:

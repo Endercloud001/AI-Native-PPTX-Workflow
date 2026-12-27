@@ -1443,8 +1443,9 @@ def validate_qa(path, *, allow_pending=False, for_review=False):
     if errors:
         return errors
     project = report_path.parent.parent if report_path.parent.name == "05_qa" else report_path.parent
-    for other, message in versions.project_conflicts(project, exclude=report_path,
-                                                      expected=data["schema_version"]):
+    for other, message in versions.project_conflicts(
+            project, exclude=report_path, expected=data["schema_version"],
+            structural=allow_pending and data.get("status") == "pending_visual_review"):
         errors.append(Issue(other, "$.schema_version", "VERSION_MISMATCH", message))
     if data["schema_version"] == versions.DEVELOPMENT and not errors:
         errors.extend(validate_spec(project / "03_spec.json", allow_unapproved=True))
