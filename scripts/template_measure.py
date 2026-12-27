@@ -208,3 +208,14 @@ def main(argv):
     except (OSError, TypeError, KeyError, IndexError, ValueError) as exc:
         print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
         return 1
+
+
+def require_ready(outline, page):
+    duty = structure(outline, page)
+    if not duty:
+        return
+    if duty.get("calibration"):
+        if page.get("layout_decision", {}).get("mode") != "selected":
+            raise ValueError(f"Slide {page['slide_number']} needs a selected measurement")
+    elif duty["reuse"] != "adapted" or not duty.get("reason", "").strip():
+        raise ValueError("Uncalibrated structure requires a justified adaptation")

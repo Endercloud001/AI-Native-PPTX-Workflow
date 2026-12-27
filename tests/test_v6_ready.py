@@ -1,4 +1,4 @@
-from copy import deepcopy
+from test_validate import outline, spec
 import pytest
 from scripts import handoff, approvals as a
 from test_v6_build import candidate, upstream
@@ -37,3 +37,19 @@ def test_bad_assignment(candidate, change):
     record["roles"][1].update(change)
     with pytest.raises(ValueError):
         handoff.assign(candidate, record)
+
+def test_declared_manual_cannot_replace_measured_toc(tmp_path, outline, spec, upstream, capsys):
+    from test_v6_template_measure import make_toc
+    (tmp_path / "01_sources").mkdir()
+    (tmp_path / "01_sources/KEY_FACTS_ANCHOR.md").write_text("Synthetic")
+    spec["pilot_slides"] = [1, 2]
+    deck = make_toc(tmp_path, outline, spec, upstream, capsys)
+    sp = deck / "03_spec.json"
+    doc = a.read(sp)
+    doc["slides"][1]["layout_decision"] = dict(mode="manual", layout_id="15", reason="跳过实测")
+    a.atomic(sp, doc)
+    with pytest.raises(ValueError, match="measurement"):
+        record = task()
+        for person in record["roles"]:
+            person["writes"] = ["04_slides/" + doc["slides"][person["pages"][0]-1]["output_svg"]]
+        handoff.assign(deck, record)

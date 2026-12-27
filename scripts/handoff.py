@@ -378,6 +378,8 @@ def _materials(deck, record):
             if n not in pilots:
                 second = gate2_record(deck)
             page = spec["slides"][n-1]
+            from scripts.template_measure import require_ready
+            require_ready(outline, page)
             owners[str(n)] = actor
             name = _relative("04_slides/" + page["output_svg"])
             if name not in (f"04_slides/slide_{n:02d}.svg", f"04_slides/slide_{n:03d}.svg"):

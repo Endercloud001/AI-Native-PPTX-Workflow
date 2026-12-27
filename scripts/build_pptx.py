@@ -766,6 +766,11 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         if not isinstance(scenario, str) or not scenario:
             raise BuildError("02_outline.json: missing presentation scenario")
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
+    if spec["schema_version"] == contract_versions.CANDIDATE and outline_path.is_file():
+        from scripts.template_measure import require_ready
+        outline = release_evidence.read(outline_path)
+        for _, page in selected:
+            require_ready(outline, page)
     if spec["schema_version"] == contract_versions.CANDIDATE and partial:
         numbers = {n for n, _ in selected}
         pilots = set(spec["pilot_slides"])
