@@ -324,3 +324,34 @@ def test_a_copied_migration_folder_does_not_own_another_project_with_the_same_sl
     before = _snapshot(other)
     result = released(other, "--rollback", first["batch_id"], "--tool-version", LEGACY, status=1)
     assert "batch" in result["errors"][0] and before == _snapshot(other)
+
+
+@pytest.mark.parametrize("winerror,failures,attempts,ok", [(32, 2, 3, True), (32, 4, 3, False), (5, 1, 1, False)])
+def test_v5_03_atomic_json_sharing_violation(tmp_path, monkeypatch, winerror, failures, attempts, ok):
+    from scripts.approvals import atomic
+    from pathlib import Path
+
+    dest = tmp_path / "current.json"
+    dest.write_bytes(b"{}")
+    replace = Path.replace
+    calls = []
+
+    def busy(source, target):
+        assert target == dest
+        calls.append(source)
+        if len(calls) <= failures:
+            error = PermissionError("sharing violation")
+            error.winerror = winerror
+            raise error
+        return replace(source, target)
+
+    monkeypatch.setattr(Path, "replace", busy)
+    if ok:
+        atomic(dest, {"记录": "本轮"})
+        assert json.loads(dest.read_bytes()) == {"记录": "本轮"}
+    else:
+        with pytest.raises(PermissionError):
+            atomic(dest, {"记录": "本轮"})
+        assert dest.read_bytes() == b"{}"
+    assert len(calls) == attempts
+    assert set(tmp_path.iterdir()) == {dest}

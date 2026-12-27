@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import time
 from uuid import uuid4
 from xml.etree.ElementTree import ParseError
 
@@ -37,7 +38,14 @@ def atomic(path, data):
     tmp = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
     try:
         tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-        tmp.replace(path)
+        for delay in (0.1, 0.3, None):
+            try:
+                tmp.replace(path)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) != 32 or delay is None:
+                    raise
+                time.sleep(delay)
     finally:
         tmp.unlink(missing_ok=True)
 
