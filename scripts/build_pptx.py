@@ -962,6 +962,15 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
         if spec["schema_version"] == contract_versions.CANDIDATE:
             from scripts.template_measure import structure
             from scripts.template_skeleton import audit_native_toc
+            from scripts.template_duties import duties
+            if duties(outline):
+                from scripts.fulfillment import structural
+                numbers = [p.slide_number for p in plans]
+                structural(slides_dir.parent, temp_deck, numbers)
+                if any(spec["slides"][n-1]["layout_pattern"] in ("navigation", "prediction")
+                       and spec["slides"][n-1].get("duty_refs") for n in numbers):
+                    from scripts.template_story import audit
+                    audit(slides_dir.parent, temp_deck, numbers)
             for position, plan in enumerate(plans, 1):
                 page = spec["slides"][plan.slide_number-1]
                 approved = outline["slides"][plan.slide_number-1]

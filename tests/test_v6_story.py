@@ -255,6 +255,19 @@ def synthetic_comparison(deck, report, packet, event, send):
         rows.append(dict(duty_id=pair["duty_id"], slide_number=n, features=[
             dict(feature=f, result="pass", location=location, observation=detail)
             for f in pair["required_features"]]))
+    # Isolated host-boundary input. Never treat this pair as actual playback evidence.
+    if report["purpose"] == "final":
+        from scripts.release_evidence import file_digest
+        for row in rows:
+            if row["duty_id"] != "experiment":
+                continue
+            rec = dict(host="WPS", slide_number=6, pptx_sha256=report["pptx_sha256"], click_ms=1500,
+                       first_answer_visible=False, revealed_together=True, origin="synthetic")
+            for state, ms, color in [("first",1200,"white"), ("revealed",1700,"navy")]:
+                path = deck / f"fixture-{report['render_id']}-{state}.png"
+                Image.new("RGB", (320,180), color).save(path)
+                rec[state] = dict(ms=ms, path=path.name, sha256=file_digest(path))
+            row["playback"] = rec
     token = "compare" + report["render_id"]
     send(deck, "comparison", token, binding, json.dumps(dict(comparisons=rows)), actor="viewer")
     return tc.receive_comparison(deck, report, token)

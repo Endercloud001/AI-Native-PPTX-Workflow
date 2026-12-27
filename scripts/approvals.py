@@ -177,6 +177,13 @@ def gate1(deck, args):
             from scripts.template_duties import diff
             current = root / "current.json"
             previous = read(root / read(current)["snapshot"] / "shown.json")["content"]["outline"] if current.exists() else {}
+            from scripts.fulfillment import measure
+            from scripts.template_duties import duties
+            if previous:
+                prior = measure(duties(previous), set())
+                shown["previous_denominator"] = dict(snapshot=read(current)["snapshot"],
+                    pairs=prior["pairs"][1] if prior["pairs"] else None,
+                    duties=prior["duties"][1] if prior["duties"] else None)
             changes = shown["changes"] = diff(previous, content["outline"])
         atomic(root / token / "shown.json", shown)
         if outline["schema_version"] == "1.3":
