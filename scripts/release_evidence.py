@@ -153,6 +153,7 @@ class BuildAttempt:
         self.record.update(status="success", finished_at=now(), pptx_sha256=file_digest(output),
                            backup_sha256=file_digest(backup) if backup else None,
                            manual_review=report["native_text"]["manual_review"] + report["claim_evidence"]["manual_review"],
+                           contrast_review=report["contrast"]["manual_review"],
                            landings=report["claim_evidence"]["landings"], density=report["density"])
         atomic(self.path, self.record)
         if self.record["purpose"] == "final":

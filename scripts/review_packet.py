@@ -23,6 +23,7 @@ def _required(deck, report, build):
     spec = read(deck / "03_spec.json")
     outline = read(deck / "02_outline.json")
     pages = {w.get("slide_number") for w in report["static_warnings"]}
+    pages.update(p["slide_number"] for p in report["pages"] if p.get("contrast_review"))
     pages.update(w["slide_number"] for w in build.get("manual_review", []))
     pages.update(p["slide_number"] for p in build.get("density", []) if p["warnings"])
     for plan, slide in zip(outline["slides"], spec["slides"], strict=True):
@@ -153,6 +154,9 @@ def validate_review(deck, report, review):
         errors.append(f"Missing or incorrect spec-only anchor locations {planned ^ unselected}")
     if errors:
         raise ValueError(" | ".join(errors))
+    if any(p.get("contrast_review") for p in report["pages"]):
+        from scripts.contrast import validate_contrast_review
+        validate_contrast_review(deck, report, review)
     return open_lines
 
 

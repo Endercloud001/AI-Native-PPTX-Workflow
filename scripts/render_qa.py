@@ -365,6 +365,10 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             records.append(dict(slide_number=numbers[n-1], png_path=f"pages/{path.name}",
                                 png_sha256=render_evidence.file_digest(path),
                                 width=width, height=height, non_blank=True, issues=[]))
+        if attempt.build:
+            from scripts.contrast import render_targets
+            for page in records:
+                page["contrast_review"] = render_targets(attempt.build, page)
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(

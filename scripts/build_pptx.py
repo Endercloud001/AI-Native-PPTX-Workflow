@@ -893,6 +893,10 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                                           spec, [p.slide_number for p in plans], native_text)
             if claim_evidence["errors"]:
                 raise BuildError(claim_evidence["errors"])
+        from scripts.contrast import audit_contrast
+        contrast = audit_contrast(temp_deck, [(p.slide_number, p.svg_path) for p in plans], native_text)
+        if contrast["errors"]:
+            raise BuildError(contrast["errors"])
         from scripts.numeric_evidence import audit_numeric_evidence
         numeric = audit_numeric_evidence(slides_dir.parent, spec, [p.slide_number for p in plans],
                                          native_text, temp_deck)
@@ -947,6 +951,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
         "slide_count": len(plans),
         "slides_built": [plan.slide_number for plan in plans],
         "native_text": native_text,
+        "contrast": contrast,
         "claim_evidence": claim_evidence,
         "density": [{"slide_number": plan.slide_number, **item["density"]}
                     for plan, item in zip(plans, deck_info["slides"])],

@@ -375,7 +375,10 @@ _NUM = r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
 _TRANSLATE_RE = re.compile(r"\s*translate\(\s*(" + _NUM + r")(?:\s*[,\s]\s*(" + _NUM + r"))?\s*\)\s*,?")
 _HEX_RE = re.compile(r"^#(?:[0-9a-f]{3}|[0-9a-f]{6})$", re.I)
 _LENGTH_RE = re.compile(r"^\s*(" + _NUM + r")\s*(px|pt)?\s*$", re.I)
-FM04_MIN_CONTRAST = 3.0
+if __package__:
+    from .contrast import svg_threshold
+else:
+    from contrast import svg_threshold
 
 
 def _local(node):
@@ -709,7 +712,7 @@ def _background_at(items, upto, point, canvas):
                     return None  # inside the rounded-corner zone: uncertain
                 continue
             opacity = item["opacity"]
-            if fill[0] != "solid" or opacity is None or opacity < 0.85:
+            if fill[0] != "solid" or opacity is None or opacity < 1:
                 return None
             return fill[1]
         if tag in {"circle", "ellipse", "image", "polygon", "polyline", "path", "use"}:
@@ -751,7 +754,7 @@ def _contrast_issues(items, canvas, has_css_fill):
         info = _text_info(item, lower_bound=True)
         if fg is None or info is None or info["fill_override"] or not info["content"]:
             continue
-        if item["opacity"] is None or item["opacity"] < 0.85:
+        if item["opacity"] is None or item["opacity"] < 1:
             continue
         left = min(l for l, _ in info["lines"])
         right = max(r for _, r in info["lines"])
@@ -762,9 +765,10 @@ def _contrast_issues(items, canvas, has_css_fill):
             continue
         bg = next(iter(backgrounds))
         ratio = _contrast(fg, bg)
-        if ratio < FM04_MIN_CONTRAST:
+        minimum = svg_threshold(item["node"], info["size"])
+        if ratio < minimum:
             yield item, (f"Text {info['content'][:40]!r} fill {item['fill'].strip()} on solid "
-                         f"#{bg[0]:02X}{bg[1]:02X}{bg[2]:02X} has contrast {ratio:.2f}:1 (< {FM04_MIN_CONTRAST:g}:1)")
+                         f"#{bg[0]:02X}{bg[1]:02X}{bg[2]:02X} has contrast {ratio:.2f}:1 (< {minimum:g}:1)")
 
 
 def _css_has_fill(root):
