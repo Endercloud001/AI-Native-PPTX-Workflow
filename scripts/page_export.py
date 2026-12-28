@@ -1,0 +1,288 @@
+"""Export staged pages in an isolated Office process or via LibreOffice."""
+from contextlib import contextmanager
+import gc
+import multiprocessing
+import shutil
+import subprocess
+import sys
+import time
+
+from scripts.project_io import file_digest
+
+PROGIDS = {"powerpoint": "PowerPoint.Application", "wps": "Kwpp.Application"}
+ENGINES = {"powerpoint": "powerpoint_com", "wps": "wps_com",
+           "libreoffice": "libreoffice_fallback"}
+
+
+class RendererUnavailable(RuntimeError):
+    """Only absent engines may be skipped in auto mode."""
+
+
+def _owned_pid(app, engine, before):
+    import pythoncom
+    import win32com.client
+    import win32process
+
+    if engine == "powerpoint":
+        try:
+            hwnd = app.HWND
+            if hwnd:
+                pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+                return pid if pid not in before else None
+        except (AttributeError, TypeError, pythoncom.com_error):
+            pass
+
+    # WPS 12.1 exposes an unusable HWND member in windowless mode.
+    exe = "wpp.exe" if engine == "wps" else "POWERPNT.EXE"
+    query = f"SELECT ProcessId,CommandLine FROM Win32_Process WHERE Name='{exe}'"
+    candidates = []
+    for p in win32com.client.GetObject("winmgmts:").ExecQuery(query):
+        flags = set((p.CommandLine or "").lower().split())
+        if int(p.ProcessId) in before or not flags.intersection({"-embedding", "/embedding"}):
+            continue
+        if engine == "wps" and "/automation" not in flags:
+            continue
+        candidates.append(int(p.ProcessId))
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _office_worker(pipe, engine, source, pages, width, height):
+    """Keep all COM proxies inside a disposable STA process."""
+    try:
+        import pythoncom
+        import win32com.client
+        import win32process
+    except ImportError as exc:
+        pipe.send(("unavailable", str(exc)))
+        return
+
+    pythoncom.CoInitialize()
+    app = None
+    owned = False
+    try:
+        before = set(win32process.EnumProcesses())
+        try:
+            app = win32com.client.DispatchEx(PROGIDS[engine])
+        except pythoncom.com_error as exc:
+            pipe.send(("unavailable", str(exc)))
+            return
+        try:
+            pid = _owned_pid(app, engine, before)
+            owned = bool(pid and app.Presentations.Count == 0)
+            keep_open = False
+            if owned:
+                pipe.send(("owner", pid))
+                keep_open = pipe.recv()  # supervisor holds a process handle before Open
+            while True:
+                # Never keep the presentation or its proxies between edits.
+                deck = app.Presentations.Open(str(source), True, False, False)
+                try:
+                    for n in range(1, deck.Slides.Count + 1):
+                        deck.Slides.Item(n).Export(str(pages / f"slide_{n:02d}.png"),
+                                                   "PNG", width, height)
+                finally:
+                    deck.Close()
+                    deck = None
+                if not keep_open or app.Presentations.Count:
+                    break
+                pipe.send(("ready", None))
+                if not pipe.poll(90):
+                    pipe.send(("expired", None))
+                    break
+                job = pipe.recv()
+                if job is None:
+                    break
+                if app.Presentations.Count:
+                    raise RuntimeError("Preview host is now shared")
+                source, pages, width, height = job
+        finally:
+            if owned:
+                if app.Presentations.Count == 0:
+                    app.Quit()
+                else:
+                    pipe.send(("shared", None))
+    except Exception as exc:
+        pipe.send(("error", str(exc)))
+    finally:
+        app = None
+        gc.collect()
+        pythoncom.CoUninitialize()
+    pipe.send(("done", None))
+
+
+def _office_exports(engine, source, pages, width, height, timeout, *, reuse):
+    """Suspend only after an owned host has closed the previous presentation."""
+    if sys.platform != "win32":
+        raise RendererUnavailable(f"{engine} requires Windows")
+    try:
+        import win32api
+        import win32con
+        import win32event
+    except ImportError as exc:
+        raise RendererUnavailable(f"{engine} requires pywin32: {exc}") from exc
+
+    ctx = multiprocessing.get_context("spawn")
+    parent, child = ctx.Pipe()
+    process = ctx.Process(target=_office_worker,
+                          args=(child, engine, source, pages, width, height))
+    deadline = time.monotonic() + timeout
+    handle = None
+    failure = None
+    completed = expired = False
+    try:
+        try:
+            process.start()
+        finally:
+            child.close()
+        while parent.poll(max(0, deadline - time.monotonic())):
+            try:
+                kind, value = parent.recv()
+            except EOFError:
+                break
+            if kind == "owner":
+                handle = win32api.OpenProcess(win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE,
+                                              False, value)
+                parent.send(reuse)
+            elif kind == "ready":
+                job = yield
+                # Idle time does not consume the next export's timeout. Drain
+                # shared/expired before releasing any process handle.
+                deadline = time.monotonic() + (timeout if job else min(timeout, 5))
+                if not parent.poll():
+                    parent.send(job)
+            elif kind == "expired":
+                expired = True
+            elif kind == "shared":
+                handle.Close()
+                handle = None
+            elif kind == "error":
+                failure = RuntimeError(f"{engine} export failed: {value}")
+            elif kind == "unavailable":
+                failure = RendererUnavailable(f"{PROGIDS[engine]} unavailable: {value}")
+                break
+            elif kind == "done":
+                completed = True
+                break
+        process.join(max(0, deadline - time.monotonic()))
+        if process.is_alive():
+            raise TimeoutError(f"{engine} timed out after {timeout:g}s")
+        if failure:
+            raise failure
+        if process.exitcode:
+            raise RuntimeError(f"{engine} worker exited with {process.exitcode}")
+        if not completed:
+            raise RuntimeError(f"{engine} worker exited without completion")
+        return expired
+    finally:
+        parent.close()
+        if process.is_alive():
+            process.kill()
+            process.join(2)
+        if not process.is_alive():
+            process.close()
+        if handle is not None:
+            try:
+                if win32event.WaitForSingleObject(handle, 2000) == win32event.WAIT_TIMEOUT:
+                    win32api.TerminateProcess(handle, 1)
+                    win32event.WaitForSingleObject(handle, 2000)
+            finally:
+                handle.Close()
+
+
+def render_com(engine, source, pages, width, height, timeout):
+    next(_office_exports(engine, source, pages, width, height, timeout, reuse=False), None)
+
+
+@contextmanager
+def wps_session():
+    """Lazily reuse only an owned WPS worker. Shared instances stay single-use."""
+    worker = None
+
+    def export(source, pages, width, height, timeout):
+        nonlocal worker
+        job = (source, pages, width, height)
+        if worker is not None:
+            try:
+                worker.send(job)
+                return
+            except StopIteration as done:
+                worker = None
+                if not done.value:  # shared after export, already complete
+                    return
+        worker = _office_exports("wps", *job, timeout, reuse=True)
+        try:
+            next(worker)
+        except StopIteration:
+            worker = None
+
+    try:
+        yield export
+    finally:
+        if worker is not None:
+            next(worker, None)
+
+
+def render_libreoffice(source, pages, width, height, timeout):
+    office = shutil.which("soffice")
+    poppler = shutil.which("pdftoppm")
+    if not office or not poppler:
+        raise RendererUnavailable("LibreOffice requires soffice and Poppler pdftoppm on PATH")
+    root = pages.parent
+    deadline = time.monotonic() + timeout
+    commands = [
+        [office, f"-env:UserInstallation={(root / 'profile').as_uri()}", "--headless",
+         "--convert-to", "pdf:impress_pdf_Export", "--outdir", str(root), str(source)],
+        [poppler, "-png", "-scale-to-x", str(width), "-scale-to-y", str(height),
+         str(source.with_suffix(".pdf")), str(pages / "page")],
+    ]
+    for command in commands:
+        subprocess.run(command, check=True, capture_output=True,
+                       timeout=max(0, deadline - time.monotonic()))
+    for path in pages.glob("page-*.png"):
+        number = int(path.stem.split("-")[-1])
+        path.rename(pages / f"slide_{number:02d}.png")
+
+
+def export_pages(copy, root, numbers, renderer, width, height, timeout, *, on_engine=None,
+                 wps_export=None):
+    """Export a staged package and validate every original page before publication."""
+    from PIL import Image
+
+    count = len(numbers)
+    if not count:
+        raise ValueError("Presentation has no slides")
+    errors = []
+    if renderer != "auto" and renderer not in ENGINES:
+        raise ValueError(f"Unknown renderer: {renderer}")
+    for engine in ENGINES if renderer == "auto" else [renderer]:
+        if on_engine:
+            on_engine(ENGINES[engine])
+        pages = root / engine
+        pages.mkdir()
+        try:
+            if engine == "libreoffice":
+                render_libreoffice(copy, pages, width, height, timeout)
+            elif engine == "wps" and wps_export is not None:
+                wps_export(copy, pages, width, height, timeout)
+            else:
+                render_com(engine, copy, pages, width, height, timeout)
+            break
+        except RendererUnavailable as exc:
+            errors.append(str(exc))
+    else:
+        raise RendererUnavailable(" | ".join(errors))
+
+    paths = [pages / f"slide_{i:02d}.png" for i in range(1, count + 1)]
+    if set(pages.glob("*.png")) != set(paths):
+        raise RuntimeError(f"{engine} did not export exactly {count} pages")
+    records = []
+    for n, path in enumerate(paths, 1):
+        with Image.open(path) as image:
+            if image.format != "PNG" or image.size != (width, height):
+                raise RuntimeError(f"{path.name}: unexpected format or size {image.size}")
+            if not any(lo != hi for lo, hi in image.convert("RGB").getextrema()):
+                raise RuntimeError(f"{path.name}: blank slide")
+        records.append(dict(slide_number=numbers[n-1], png_path=f"pages/{path.name}",
+                            png_sha256=file_digest(path),
+                            width=width, height=height, non_blank=True, issues=[]))
+    return engine, paths, records

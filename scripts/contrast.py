@@ -252,7 +252,7 @@ def _validate_target(image, target, finding, row, decisions):
 
 def validate_contrast_review(deck, report, review):
     """Verify local samples after check_render has authenticated the report."""
-    from scripts.release_evidence import file_digest
+    from scripts.project_io import file_digest
 
     rows = {row["slide_number"]: row for row in review.get("pages", [])}
     decisions = {item["issue_id"]: item for item in review.get("dispositions", [])}

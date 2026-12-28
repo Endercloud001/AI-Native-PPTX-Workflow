@@ -170,12 +170,12 @@ def test_registered_11_move_upgrade_refresh_publish_and_rollback(deck, tmp_path,
     _audit_main(deck, templates, [])
 
     pilot = build(deck, "--pilot", "--templates-root", templates)
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     pilot_review(deck, render_qa.render_qa(pilot["pptx_path"], renderer="libreoffice"))
     approve_pilot(deck)
     package = build(deck, "--templates-root", templates)
     _check_pair(deck, package, [[generated, photo], [page_two], []])
-    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export_three)
     assert sign(deck)["build_id"] == package["build_id"]
     call("validate", "qa", deck)
 

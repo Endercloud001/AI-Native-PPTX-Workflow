@@ -257,7 +257,7 @@ def _native_chart(slide, item, slide_width):
 
 
 def _native_blocks(slide, page_no, native_text):
-    from scripts.native_text import iter_native_runs
+    from scripts.native_runs import iter_native_runs
 
     mapping = {(r["shape_id"], r["run_index"]): r["block_id"]
                for r in native_text["runs"] if r["slide_number"] == page_no}
@@ -273,7 +273,7 @@ def _native_blocks(slide, page_no, native_text):
 def audit_numeric_evidence(deck, spec, original_numbers, native_text, pptx_path) -> dict:
     """Verify both representations, retaining visual checks for the current host PNGs."""
     from pptx import Presentation
-    from scripts.approvals import local
+    from scripts.project_io import local
     from scripts.claim_evidence import visible_svg_blocks
 
     result = {"checks": [], "errors": check_numeric_plan(spec), "manual_review": []}

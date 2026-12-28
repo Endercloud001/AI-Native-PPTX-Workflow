@@ -14,7 +14,8 @@ from lxml import etree
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.template_onboard import REPO_ROOT, layout_canvas, load_layout_catalog
+from scripts.ppt_master_runtime import REPO_ROOT
+from scripts.template_layout import layout_canvas, load_layout_catalog
 
 
 TOLERANCE = 0.0001  # 0.01% of the canvas dimension or area, for rounded SVG coordinates.

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
 import json
 from pathlib import Path
 import sys
@@ -18,27 +17,16 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import contract_versions
-from scripts.approvals import gate1_record, gate2_record, local, read
+from scripts.outline_approval import gate1_record
+from scripts.pilot_approval import gate2_record
+from scripts.project_io import write_text, local, read
 from scripts.template_duties import verify_source
 from scripts.template_measure import selected_measurement, structure
-from scripts.template_onboard import (SVG, _atomic_write_text, _resolve_local_image_source, _svg_parser,
-                                      extract_svg_inner_group)
+from scripts.template_onboard import (SVG, original_svg as _original, _svg_parser,
+                                      extract_svg_inner_group, name_picture)
 
 ROMAN = "ⅠⅡⅢⅣ"
 CROSS = {"toc-horizontal": (0, 360, 1280, 360), "toc-vertical": (640, 0, 640, 720)}
-
-
-def _original(path):
-    root = ET.parse(str(path), _svg_parser()).getroot()
-    for node in root.iter(SVG + "image"):
-        key = "href" if node.get("href") else "{http://www.w3.org/1999/xlink}href"
-        if node.get(key, "").startswith("data:"):
-            continue
-        file = _resolve_local_image_source(path, node.get(key, ""))
-        suffix = file.suffix.lower()[1:]
-        mime = {"jpg": "jpeg", "svg": "svg+xml"}.get(suffix, suffix)
-        node.set(key, f"data:image/{mime};base64," + base64.b64encode(file.read_bytes()).decode("ascii"))
-    return root
 
 
 def _cross(original, reserved):
@@ -132,7 +120,7 @@ def _assemble(deck, number):
             raise ValueError("Remove template example text from the reusable element")
         group.set("data-duty-id", duty["duty_id"])
         for index, image in enumerate(group.iter(SVG + "image"), 1):
-            image.set("id", f"toc-image-{i}-{index}")
+            name_picture(image, f"toc-image-{i}-{index}")
         carrier.append(group)
     receipt = dict(svg="04_slides/" + page["output_svg"], source=source, intersection=[640, 360],
                    reference=f"06_output/review/template-originals/{source['revision_sha256']}.svg",
@@ -142,7 +130,8 @@ def _assemble(deck, number):
 
 def generate(deck, number):
     """Write one approved page, never overwrite an author's edits or work past either gate."""
-    from scripts.validate import validate_spec, validate_svg
+    from scripts.plan_validation import validate_spec
+    from scripts.svg_validation import validate_svg
 
     deck = Path(deck).resolve()
     contract_versions.require_current(deck)
@@ -161,7 +150,7 @@ def generate(deck, number):
         if target.exists() and target.read_text(encoding="utf-8") != text:
             raise ValueError(f"Preserve existing edits at {receipt[key]} before regenerating")
         if not target.exists():
-            _atomic_write_text(target, text)
+            write_text(target, text)
     return receipt
 
 
@@ -186,7 +175,7 @@ def check_svg(deck, number):
 
 def audit_native_toc(package, position, title, chapters):
     """Read editable drawing objects at a 1-based package position, independent of SVG metadata."""
-    presentation = Presentation(str(package))
+    presentation = package if hasattr(package, "slides") else Presentation(str(package))
     if len(chapters) != 4 or not 1 <= position <= len(presentation.slides):
         raise ValueError("Expected four chapters and a valid package position")
     if (presentation.slide_width, presentation.slide_height) != (1280 * 9525, 720 * 9525):

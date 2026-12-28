@@ -12,10 +12,12 @@ from typing import Any, Sequence
 from xml.etree import ElementTree as ET
 
 from pptx import Presentation
-from pptx.oxml.ns import qn
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-MIN_PT = {"title": 18, "source": 9, "page_number": 9}
+from scripts.native_runs import MIN_PT, iter_native_runs
+
 EMU_PER_POINT = 12700
 
 
@@ -47,32 +49,6 @@ def _svg_text(root: ET.Element):
 
     visit(root)
     return spans
-
-
-def iter_native_runs(slide_element):
-    """Yield nonblank runs, including grouped text, fields and table cells."""
-    for shape in slide_element.iter(qn("p:sp"), qn("p:graphicFrame")):
-        identity = shape.find(f"*/{qn('p:cNvPr')}")
-        index = 0
-        for paragraph in shape.iter(qn("a:p")):
-            defaults = paragraph.find(f"{qn('a:pPr')}/{qn('a:defRPr')}")
-            for run in paragraph.iterchildren(qn("a:r"), qn("a:fld")):
-                index += 1
-                text = run.findtext(qn("a:t"), "").strip()
-                if not text:
-                    continue
-                props = dict(defaults.attrib) if defaults is not None else {}
-                explicit = run.find(qn("a:rPr"))
-                if explicit is not None:
-                    props.update(explicit.attrib)
-                yield {
-                    "shape_id": int(identity.get("id")),
-                    "shape_name": identity.get("name"),
-                    "run_index": index,
-                    "text": text,
-                    "font_pt": int(props["sz"]) / 100 if "sz" in props else None,
-                    "bold": props.get("b") in ("1", "true"),
-                }
 
 
 def _match(source, native, number, review):
@@ -169,11 +145,9 @@ def audit_native_text(
 
 
 def _audit_project(args):
-    # Import only in CLI mode. The build command itself imports audit_native_text.
-    if not __package__:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from scripts import validate
-    from scripts.build_pptx import parse_slide_selection
+    from scripts.plan_validation import validate_spec
+    from scripts.svg_validation import validate_svg
+    from scripts.slide_selection import parse_slide_selection
 
     deck = args.deck_dir.resolve()
 
@@ -184,7 +158,7 @@ def _audit_project(args):
         return path
 
     spec_path = inside(deck / "03_spec.json")
-    for issue in validate.validate_spec(spec_path):
+    for issue in validate_spec(spec_path):
         if issue.code != "LEGACY_READ_ONLY":
             raise ValueError(f"{issue.file} {issue.path} [{issue.code}] {issue.message}")
     spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
@@ -203,7 +177,7 @@ def _audit_project(args):
     # the source minimum when the converter rounds a sub-12 px font up to 9 pt.
     source_errors = []
     for number, path in pages:
-        for issue in validate.validate_svg(path):
+        for issue in validate_svg(path):
             if issue.code in {"DOCTYPE", "XML_PARSE", "SVG_ROOT"}:
                 raise ValueError(f"{path} [{issue.code}] {issue.message}")
             if issue.code == "FM-01":

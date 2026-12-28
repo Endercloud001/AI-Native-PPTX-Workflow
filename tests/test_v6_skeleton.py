@@ -71,6 +71,27 @@ def selected_toc(tmp_path, outline, spec, upstream, capsys):
     return make_skeleton_toc(tmp_path, outline, spec, upstream, capsys)
 
 
+def test_imported_crop_names_the_native_picture_not_the_inner_image(selected_toc):
+    from scripts.template_skeleton import generate
+    deck = selected_toc
+    element = deck / "01_sources/templates/试点/elements/decor_15_01.svg"
+    element.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
+        '<svg x="1192" y="645" width="24" height="24" viewBox="0 0 0.8 1" overflow="hidden" '
+        'preserveAspectRatio="none"><image href="../assets/logo.png" x="0" y="0" width="1" '
+        'height="1" preserveAspectRatio="none"/></svg></svg>', encoding="utf8")
+    svg = deck / generate(deck, 2)["svg"]
+    plain_page(deck, 1)
+    package = build_pptx.build_deck(deck, pilot=True)["pptx_path"]
+    assert "toc-image-1-1" in {s.name for s in Presentation(package).slides[1].shapes}
+    tree = ET.parse(str(svg))
+    image = tree.find(".//{*}image")
+    assert image.get("id") is None
+    image.set("id", "misplaced")
+    tree.write(str(svg), encoding="utf-8")
+    assert "CROP_IMAGE_ID" in {e.code for e in validate.validate_svg(svg)}
+
+
 def test_offline_packet_and_native_pilot(selected_toc, capsys):
     from scripts.template_skeleton import generate, audit_native_toc, check_svg
     from scripts import template_skeleton

@@ -28,25 +28,140 @@ def test_representative_uses_shared_pages_and_shows_exact_gap():
     assert select_pilot(plan)["pilot_slides"] == [1, 2]
 
 
-def synthetic_original(deck, source_path, target_png):
-    assert "原版目录示例" in source_path.read_text("utf8")
-    image = Image.new("RGB", (320, 180), "white")
-    draw = ImageDraw.Draw(image)
-    draw.line((0, 90, 319, 90), "navy", 2)
-    draw.line((160, 0, 160, 179), "navy", 2)
-    image.save(target_png)
-    return "fixture"
+def test_impossible_pilot_warns_before_approval_without_changing_duties(tmp_path):
+    from scripts.validate import collect_outline_warnings
+    path = tmp_path / "02_outline.json"
+    duties = [dict(duty_id=f"role{i}", required=True, target_slides=[i]) for i in range(1, 5)]
+    plan = dict(schema_version="1.3", slides=[dict(slide_number=n) for n in range(1, 5)],
+                visual_strategy=dict(template_duties=duties))
+    a.atomic(path, plan)
+    warnings = collect_outline_warnings(path)
+    assert [w["code"] for w in warnings] == ["PILOT_COVERAGE_WARNING"]
+    assert "role4" in warnings[0]["message"] and a.read(path) == plan
+    duties[-1]["target_slides"].append(1)
+    a.atomic(path, plan)
+    assert not collect_outline_warnings(path)
+
+
+def test_representative_pilot_keeps_the_full_denominator(tmp_path):
+    from scripts.template_duties import select_pilot, require_pilot, measure_duties, diff
+    from scripts.validate import collect_outline_warnings
+    from test_e2e_workflow import _run_cli
+    duties = [dict(duty_id=f"d{i}", required=True, target_slides=[i]) for i in range(1, 17)]
+    for n in range(17, 23):
+        duties[0]["target_slides"].append(n)
+    plan = dict(schema_version="1.3", slides=[dict(slide_number=n) for n in range(1, 23)],
+                visual_strategy=dict(template_duties=duties, web_photo_count=1))
+    path = tmp_path / "02_outline.json"
+    a.atomic(path, plan)
+    strict = _run_cli("review_packet.py", tmp_path, "--select-pilot")
+    assert strict.returncode == 1 and json.loads(strict.stdout) == select_pilot(plan)
+    with pytest.raises(ValueError, match="Missing pilot duties"):
+        require_pilot(plan, [1, 2, 3])
+    old = deepcopy(plan)
+    plan["visual_strategy"]["pilot_policy"] = "representative"
+    a.atomic(path, plan)
+    result = _run_cli("review_packet.py", tmp_path, "--select-pilot")
+    assert result.returncode == 0 and json.loads(result.stdout) == select_pilot(plan)
+    sample = json.loads(result.stdout)
+    assert sample["pilot_slides"] == [1, 2, 3] and len(sample["missing"]) == 13
+    assert len(sample["deferred"]) == 19 and ["d1", 22] in sample["deferred"]
+    assert not collect_outline_warnings(path)
+    assert diff(old, plan)["duties"] == [dict(field="pilot_policy", before=None, after="representative")]
+    assert a.read(path) == plan and measure_duties(duties, set())["pairs"] == [0, 22]
+    assert select_pilot(plan, [2, 3, 4])["pilot_slides"] == [2, 3, 4]
+    with pytest.raises(ValueError, match="coverage"):
+        select_pilot(plan, [1, 17, 18])
+    plan["visual_strategy"]["pilot_policy"] = "strict"
+    assert select_pilot(plan) == json.loads(strict.stdout)
+
+
+def test_init_preserves_strict_and_rejects_unknown_policy(tmp_path, outline):
+    from scripts.contract_versions import initialize
+    draft = tmp_path / "draft.json"
+    outline.update(schema_version="1.3", approved_by_user=False, visual_strategy={"pilot_policy": "skip"})
+    a.atomic(draft, outline)
+    with pytest.raises(ValueError):
+        initialize(tmp_path, draft)
+    outline["visual_strategy"]["pilot_policy"] = "strict"
+    a.atomic(draft, outline)
+    initialize(tmp_path, draft)
+    assert a.read(tmp_path / "02_outline.json")["visual_strategy"]["pilot_policy"] == "strict"
+
+
+def test_three_page_representative_defers_only_unsampled_work(tmp_path, outline, spec, upstream,
+                                                               capsys, monkeypatch):
+    from scripts import template_comparison as tc, template_skeleton, validate
+    from scripts.fulfillment import coverage
+    from test_v6_skeleton import make_skeleton_toc
+    from test_v6_pilot import cycle
+
+    def prepare(deck, outline, spec):
+        strategy = outline["visual_strategy"]
+        strategy["pilot_policy"] = "representative"
+        toc, = strategy["template_duties"]
+        for n in (1, 3):
+            key = f"style{n}"
+            strategy["template_duties"].append(dict(duty_id=key, role="style", reuse="reference",
+                required=True, source=toc["source"], target_slides=[n], required_features=["沿用深色标题"]))
+            spec["slides"][n-1]["duty_refs"] = [key]
+
+    def styled_page(deck, n):
+        plain_page(deck, n)
+        path = deck / f"04_slides/slide_{n:02}.svg"
+        marker = f'<g data-duty-id="style{n}" data-template-layout="试点/layouts/layout_15.svg">'
+        svg = path.read_text("utf8").replace("<text ", marker + "<text ").replace("</text>", "</text></g>")
+        path.write_text(svg, encoding="utf8")
+
+    (tmp_path / "01_sources").mkdir(exist_ok=True)
+    (tmp_path / "01_sources/KEY_FACTS_ANCHOR.md").write_text("四章试点", encoding="utf8")
+    deck = make_skeleton_toc(tmp_path, outline, spec, upstream, capsys, prepare=prepare)
+    sample = tc.select_pilot(a.read(deck / "02_outline.json"))
+    assert sample["pilot_slides"] == [1, 2] and sample["deferred"] == [["style3", 3]]
+    sp = deck / "03_spec.json"
+    saved = a.read(sp)
+    for selection in ([1, 2, 3], [1, 1]):
+        a.atomic(sp, dict(saved, pilot_slides=selection))
+        assert any(e.code == "TEMPLATE_DUTY" for e in validate.validate_spec(sp))
+    incomplete = deepcopy(saved)
+    del incomplete["slides"][2]["duty_refs"]
+    a.atomic(sp, incomplete)
+    assert any("missing required duty style3" in e.message for e in validate.validate_spec(sp))
+    a.atomic(sp, saved)
+    template_skeleton.generate(deck, 2)
+    styled_page(deck, 1)
+    cycle(deck, upstream, monkeypatch, lambda d: styled_page(d, 3))
+    gate = deck / "06_output/review/gate2"
+    shown_path = gate / a.read(gate / "current.json")["snapshot"] / "shown.json"
+    shown = a.read(shown_path)
+    assert shown["content"]["pilot_coverage"]["deferred"] == [["style3", 3]]
+    assert coverage(deck, a.read(deck / "05_qa/qa_report.json"))["pairs"] == [3, 3]
+    shown["content"]["pilot_coverage"]["deferred"] = []
+    a.atomic(shown_path, shown)
+    with pytest.raises(ValueError):
+        a.gate2_record(deck)
+
+
+def synthetic_original(deck, sources, targets):
+    for source_path, target_png in zip(sources, targets, strict=True):
+        assert "原版目录示例" in source_path.read_text("utf8")
+        image = Image.new("RGB", (320, 180), "white")
+        draw = ImageDraw.Draw(image)
+        draw.line((0, 90, 319, 90), "navy", 2)
+        draw.line((160, 0, 160, 179), "navy", 2)
+        image.save(target_png)
+    return ["fixture"] * len(sources)
 
 
 @pytest.fixture
 def issued(selected_toc, upstream, monkeypatch):
-    from scripts import template_comparison as tc, template_skeleton
+    from scripts import template_skeleton
     deck = selected_toc
     template_skeleton.generate(deck, 2)
     plain_page(deck, 1)
     (deck / "01_sources/KEY_FACTS_ANCHOR.md").write_text("四区目录测试", encoding="utf8")
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
-    monkeypatch.setattr(tc, "render_original", synthetic_original)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.comparison_evidence.render_originals", synthetic_original)
     pilot = build_pptx.build_deck(deck, pilot=True)
     report = render_qa.render_qa(pilot["pptx_path"], renderer="libreoffice", width=320, height=180)
     roles = dict(critic="viewer", authors=["maker"], coordinator="owner", isolation="fresh_read_only")

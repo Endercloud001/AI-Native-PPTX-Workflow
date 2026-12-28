@@ -96,6 +96,14 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 `--pilot` 默认写入 `06_output/pilot.pptx`，`--slides 1-3` 默认写入 `06_output/preview.pptx`，即使三页全选也只能预览。自定义输出放在本项目 `06_output` 内，避开正式包、备份和 `review` 目录。按构建返回的 `build_id` 在 `06_output/review/builds` 查原页、用途、输入及成品摘要。失败或中断后先排查该次记录，禁止用旧文件继续交付。
 
+**V6 局部返修**。主控运行 `.\.venv\Scripts\python.exe scripts\preview.py "decks\<slug>"`，默认检查样稿。加 `--slides 4,7-9` 可指定原页。门 2 前只允许已登记样页。首次生成选定页，以后只构建和渲染输入改变或 PNG 损坏的页。按返回的 `pages` 打开图片，`rebuilt` 列出本次重做页，`reused` 列出复用页。更新 Office、转换器或同名字体后用 `--refresh`。预览保存在 `06_output/preview/`，`preview.pptx` 只含最近重做的页。正式送审仍需完整构建样稿或终稿、渲染和独审。
+
+**连续用 WPS 改同一组页**时，在可持续输入的终端运行下列命令。首次预览立即输出一行 JSON。改完 SVG 后输入 `next` 并回车，每轮重新核验审批和输入。输入 `quit` 或关闭标准输入即可退出，送审前先退出。只复用本次启动且没有其他文稿的 WPS 实例。空闲 90 秒后释放该实例，下一次需要导出时自动重开。命令仍等候输入，不轮询文件。工具无法保留输入流时用原来的单次命令。
+
+```powershell
+.\.venv\Scripts\python.exe scripts\preview.py "decks\<slug>" --renderer wps --session
+```
+
 1. **大纲前拆解和检索模板，门 1 后才提取素材到 `04_slides`**
    若已将参考模板放到 `templates/_inbox/<file>.pptx`，先拆解到 `templates/<template-name>/`（自动产出去重后的 `elements/el_<hash12>.svg`、`elements_index.json` 与外链 `assets/img_<hash12>.<ext>`；外部模板 `< 12px` 小字号记入 `brand.json` 的 `small_font_warnings` 不再阻断导入，新制稿件仍严格拦截 `FM-01`）。推荐先用 `search` 检索去重后的唯一素材，再用 `extract-element --copy-assets-to` 迁移依赖图片（或 `--embed-images` 内嵌），确保移走源模板后仍可离线编辑和构建：
    ```powershell
@@ -149,7 +157,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
    # .\.venv\Scripts\python.exe scripts\build_pptx.py decks\<slug> --pilot --no-motion --json
    .\.venv\Scripts\python.exe scripts\render_qa.py decks\<slug>\06_output\pilot.pptx --out-dir decks\<slug>\05_qa --renderer auto --json
    ```
-   样稿和终稿均按[本地独审派发](../references/critic-dispatch.md)归档逐页原话。模板项目另按[两轮对照](../references/template-comparison.md)逐项核查。独立审稿人在全新上下文中只读核心锚点表、规格、检查清单和样页 PNG。样页之外的锚点先在全稿规格中逐条定位，到 Stage 5 再对照终稿 PNG 核验。主控根据审稿单修正并重新渲染，再把样页交给用户。
+   样稿和终稿均按[本地独审派发](../references/critic-dispatch.md)归档逐页原话。收件时加 `--inspect` 可直接查看本轮逐页结果。检查 `status` 为 `ready` 后，将 `event_id` 填入主控复看的 `observation_id`。用 `--observations` 追溯所有批次。模板项目另按[两轮对照](../references/template-comparison.md)逐项核查。V6 首轮用 `--viewer-brief`，只把 `viewer` 和对应附件交给独立审稿人。主控按 `coordinator.packet_path` 读取完整包，在全稿规格中逐条定位样页之外的锚点，到 Stage 5 再对照终稿 PNG 核验。主控根据审稿单修正并重新渲染，再把样页交给用户。
 5. **Gate 2 人工确认清单**：查看渲染出的 `decks/<slug>/05_qa/pages/slide_01.png`、`slide_02.png` 与 `contact_sheet.png`，重点确认：
    - 主色/辅色、字体阶梯与留白比例是否符合预期；
    - 标题、正文、卡片与页脚的对齐与对比度是否清晰；

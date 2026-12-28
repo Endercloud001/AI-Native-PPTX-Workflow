@@ -2,119 +2,17 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
-import re
 import sys
 
 from lxml import etree as ET
 
-from scripts.approvals import digest
-from scripts.layout_fit import rank_layouts
-from scripts.template_onboard import (
-    REPO_ROOT, SVG, _atomic_write_text, _check_layout_geometry,
-    _resolve_local_image_source, _svg_parser, layout_canvas,
+from scripts.ppt_master_runtime import REPO_ROOT
+from scripts.project_io import write_text
+from scripts.template_layout import (
+    _page, _read, _template, _text, _validate, calibrate, layout_canvas, rank_layouts, verify_calibration,
 )
-
-
-def _read(path):
-    value = json.loads(path.read_text(encoding="utf-8-sig"))
-    if not isinstance(value, dict):
-        raise ValueError(f"Expected a JSON object in {path.name}")
-    return value
-
-
-def _text(obj, key):
-    value = obj.get(key) if isinstance(obj, dict) else None
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"{key}: expected nonempty text")
-    return value
-
-
-def _template(root, name):
-    if (not re.fullmatch(r"[^/\\:]+", name) or name.startswith(".")
-            or name != name.strip() or name.endswith(".")):
-        raise ValueError(f"TEMPLATE_DIR: invalid template ID {name!r}")
-    root = root.resolve()
-    directory = (root / name).resolve()
-    if directory.parent != root or directory.name != name:
-        raise ValueError(f"TEMPLATE_DIR: invalid template ID {name!r}")
-    metadata = (directory / "brand.json").resolve()
-    if metadata.parent != directory or metadata.name != "brand.json" or not metadata.is_file():
-        raise ValueError(f"TEMPLATE_METADATA: brand.json does not identify {name}")
-    return directory
-
-
-def _page(directory, layout_id, ref):
-    if not re.fullmatch(r"layouts/[^/\\:]+\.svg", ref):
-        raise ValueError(f"LAYOUT_REF: expected layouts/<name>.svg, got {ref!r}")
-    file = (directory / ref).resolve()
-    if file.parent != directory / "layouts" or file.name != ref.split("/")[1]:
-        raise ValueError(f"LAYOUT_REF: page outside template or aliased: {ref}")
-    raw = file.read_bytes()
-    svg = ET.fromstring(raw, parser=_svg_parser(huge_tree=True))
-    if svg.tag not in ("svg", SVG + "svg") or svg.getroottree().docinfo.doctype:
-        raise ValueError(f"LAYOUT_REF: invalid SVG in {ref}")
-    brand = _read(directory / "brand.json")
-    if brand.get("template_name") != directory.name:
-        raise ValueError(f"TEMPLATE_METADATA: brand.json does not identify {directory.name}")
-    canvas = brand.get("canvas")
-    size = layout_canvas(canvas)
-    viewbox = tuple(map(float, re.split(r"[\s,]+", svg.get("viewBox", "").strip())))
-    if viewbox != (0, 0, *size):
-        raise ValueError(f"CANVAS: {ref} viewBox {viewbox} differs from {size}")
-    assets = {}
-    for image in svg.iter("{*}image"):
-        href = image.get("href") or image.get("{http://www.w3.org/1999/xlink}href", "")
-        if not href.startswith("data:"):
-            asset = _resolve_local_image_source(file, href)
-            assets[asset.relative_to(directory).as_posix()] = hashlib.sha256(asset.read_bytes()).hexdigest()
-    revision = digest({"svg": hashlib.sha256(raw).hexdigest(), "assets": assets})
-    return {"template_id": directory.name, "revision_sha256": revision,
-            "layout_id": layout_id, "template_layout_ref": ref}, canvas
-
-
-def _intersects(a, b):
-    return all(a[i] < b[i] + b[i + 2] and b[i] < a[i] + a[i + 2] for i in (0, 1))
-
-
-def _validate(layout, canvas):
-    for key in ("reading_task", "relation", "layout_id", "template_layout_ref"):
-        _text(layout, key)
-    size = layout_canvas(canvas)
-    _check_layout_geometry(layout, size)
-    title = layout.get("title_slot")
-    # Use the same padding and baseline rules, but never impose a body row's baseline on the title.
-    _check_layout_geometry({**layout, "slots": [title]}, size)
-    seen, occupied = set(), list(layout["reserved"])
-    for slot in [title, *layout["slots"]]:
-        sid = slot["slot_id"]
-        if sid in seen or any(_intersects(slot["rect"], rect) for rect in occupied):
-            raise ValueError(f"CALIBRATION: duplicate or overlapping slot {sid}")
-        if "max_term_chars" in slot:
-            limit = slot["max_term_chars"]
-            if type(limit) is not int or limit < 1:
-                raise ValueError(f"CALIBRATION: invalid max_term_chars for {sid}")
-        seen.add(sid)
-        occupied.append(slot["rect"])
-
-
-def calibrate(templates_root: Path, template_id: str, layout: dict) -> dict:
-    """Bind a maintainer's geometry to an original page. No writes to the library."""
-    directory = _template(templates_root, template_id)
-    source, canvas = _page(directory, _text(layout, "layout_id"), _text(layout, "template_layout_ref"))
-    _validate(layout, canvas)
-    return {"source": source, "canvas": canvas, "layout": layout}
-
-
-def verify_calibration(templates_root: Path, calibration: dict) -> dict:
-    """Reopen the original and referenced media before handing geometry downstream."""
-    current = calibrate(templates_root, _text(calibration.get("source"), "template_id"),
-                        calibration.get("layout"))
-    if current != calibration:
-        raise ValueError("STALE_CALIBRATION: recalibrate the current original page")
-    return current
 
 
 def _estimate(request):
@@ -259,7 +157,7 @@ def main(argv):
             if args.output.resolve().is_relative_to(args.templates_root.resolve()):
                 raise ValueError("READ_ONLY: choose an output outside the template library")
             result = calibrate(args.templates_root, args.template, payload)
-            _atomic_write_text(args.output, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+            write_text(args.output, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
             result = {"status": "calibrated", "source": result["source"]}
         else:
             result = preselect(args.templates_root, payload, args.calibration)

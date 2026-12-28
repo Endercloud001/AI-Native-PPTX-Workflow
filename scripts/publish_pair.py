@@ -8,30 +8,19 @@ import os
 from pathlib import Path
 import re
 import shutil
-import time
 from uuid import uuid4
 
-
-def replace_with_retry(source, target):
-    for delay in (0.1, 0.3, None):
-        try:
-            os.replace(source, target)
-            return
-        except OSError as exc:
-            if getattr(exc, "winerror", None) != 32 or delay is None:
-                raise
-            time.sleep(delay)
+if __package__:
+    from .project_io import file_digest, replace_with_retry
+else:
+    from project_io import file_digest, replace_with_retry
 
 
 def _digest(path):
-    hasher = hashlib.sha256()
     try:
-        with path.open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                hasher.update(chunk)
+        return file_digest(path)
     except FileNotFoundError:
         return None
-    return hasher.hexdigest()
 
 
 def _marker(primary):

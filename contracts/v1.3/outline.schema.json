@@ -97,6 +97,10 @@
             "visual_reference"
           ]
         },
+        "pilot_policy": {
+          "enum": ["strict", "representative"],
+          "description": "未声明沿用 strict，样稿须覆盖每项必选职责。representative 选出可覆盖最多必选职责的 2–3 页，整稿仍须逐页兑现全部必选职责。"
+        },
         "template_duties": {
           "type": "array",
           "items": {

@@ -6,10 +6,10 @@ import re
 from lxml import etree
 
 if __package__:
-    from .native_text import MIN_PT
+    from .native_runs import MIN_PT
     from .ppt_master_runtime import ensure_ppt_master_on_path
 else:
-    from native_text import MIN_PT
+    from native_runs import MIN_PT
     from ppt_master_runtime import ensure_ppt_master_on_path
 
 

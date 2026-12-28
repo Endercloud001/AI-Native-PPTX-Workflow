@@ -26,12 +26,12 @@ def registered(tmp_path_factory):
     (sources / "KEY_FACTS_ANCHOR.md").write_text("Synthetic study", encoding="utf8")
     (sources / "counterexample.png").write_bytes(image_bytes("PNG"))
     with pytest.MonkeyPatch.context() as boundary:
-        boundary.setattr(render_qa, "render_libreoffice", fake_export)
+        boundary.setattr("scripts.page_export.render_libreoffice", fake_export)
         pilot = build(deck, "--pilot")
         pilot_review(deck, render_qa.render_qa(pilot["pptx_path"], renderer="libreoffice"))
         approve_pilot(deck)
         build(deck)
-        boundary.setattr(render_qa, "render_libreoffice", export_three)
+        boundary.setattr("scripts.page_export.render_libreoffice", export_three)
         assert sign(deck)["status"] == "passed"
     return deck
 
@@ -95,7 +95,7 @@ def test_pilot_creators_can_split_pages_and_match_the_signed_review(deck, record
     from scripts.review_packet import bind_review
     from test_v5_01_review import review_data
 
-    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export_three)
     qa = render_qa.render_qa(deck, renderer="libreoffice", width=320, height=180)
     packet = bind_review(deck, qa, "Critic", ["Designer", "Owner", "Writer"], "Owner", "fresh_read_only")
     _write(deck / "final-review.json", review_data(packet))
@@ -252,7 +252,7 @@ def test_migration_does_not_erase_author_of_rebound_nonpilot_svg(deck, record, m
     link = f'<image href="{item["svg_href"]}" x="600" y="200" width="480" height="270"/>'
     svg.write_text(svg.read_text("utf8").replace("</svg>", link + "</svg>"), encoding="utf8")
     build(deck)
-    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export_three)
     qa = render_qa.render_qa(deck, renderer="libreoffice", width=320, height=180)
     packet = bind_review(deck, qa, "Critic", ["Designer", "Writer"], "Owner", "fresh_read_only")
     _write(deck / "final-review.json", review_data(packet))
@@ -427,7 +427,7 @@ def test_pending_packet_is_bound_to_actual_creators(deck, record, monkeypatch, f
     from scripts.handoff import capture
     from scripts.review_packet import bind_review
 
-    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export_three)
     qa = render_qa.render_qa(deck, renderer="libreoffice", width=320, height=180)
     assert qa["status"] == "pending_visual_review" and not qa.get("review")
     actors = dict(critic="Critic", authors=["Designer"], coordinator="Owner")

@@ -1,113 +1,54 @@
-"""Per-page image identity. Legacy access never changes the source document."""
+"""Publish or stage per-page media. Keep approved references intact on failure."""
 from __future__ import annotations
 
-from collections import Counter
-import hashlib
+import argparse
 import json
+import os
 from pathlib import Path
-import re
+import sys
+from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from lxml import etree
 
-if __package__:
-    from .contract_versions import MULTI, project_version
-else:
-    from contract_versions import MULTI, project_version
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-KINDS = ("media", "assets")
-XLINK = "{http://www.w3.org/1999/xlink}href"
-
-
-def slots_for(page):
-    if "image_slot" in page and "image_slots" in page:
-        raise ValueError(f"slide {page['slide_number']}: mixed image declarations")
-    if page.get("image_slot"):
-        return [{**page["image_slot"], "slot_id": "main"}]
-    slots = page.get("image_slots", [])
-    seen = set()
-    for slot in slots:
-        key = slot["slot_id"]
-        if key in seen:
-            raise ValueError(f"slide {page['slide_number']}: duplicate slot_id {key!r}")
-        seen.add(key)
-    return slots
+from scripts.contract_versions import MULTI, project_version, require_current
+from scripts.media_evidence import (
+    ASSETS_DIRNAME, ASSETS_SUBDIR, CACHED, GENERATED, KINDS, XLINK,
+    _images, _key, _local, _manifest, check_embedded, check_media, check_resolved_inputs,
+    compute_cache_key, compute_prompt_hash, local_cache_key, records, slots_for, verify_cached_generation,
+)
+from scripts.project_io import atomic, digest, read, replace_with_retry
 
 
-def _local(deck, name):
-    target = deck / name
-    if (not target.resolve().is_relative_to(deck.resolve()) or target.resolve() != target.absolute()
-            or ".." in Path(name).parts):
-        raise ValueError(f"Unsafe project path {name}")
-    return target
+def write_checked_spec(spec_path: Path, spec: dict, *, error_type: type[Exception]) -> None:
+    """Validate the staged UTF-8 document before publishing it under its live name."""
+    from scripts.plan_validation import validate_spec
 
-
-def _manifest(deck, kind):
-    if kind not in KINDS:
-        raise ValueError(f"Unknown media manifest {kind}")
-    return _local(deck, f"04_slides/assets/{kind}_manifest.json")
-
-
-def _key(row):
-    return row["slide_number"], row["slot_id"]
-
-
-def local_cache_key(raw_sha256, crop=None):
-    if crop is None:
-        return raw_sha256
-    return _sha(json.dumps([raw_sha256, list(crop)], separators=(",", ":")).encode("ascii"))
-
-
-def records(deck, kind):
-    path = _manifest(deck, kind)
-    if not path.exists():
-        return []
-    data = json.loads(path.read_text("utf-8-sig"))
-    if (not isinstance(data, dict) or data.get("schema_version") != project_version(deck)
-            or not isinstance(data.get(kind), list)):
-        raise ValueError(f"{path.name}: expected 1.2 {kind} records")
-    seen = set()
-    for row in data[kind]:
-        if (not isinstance(row, dict) or type(row.get("slide_number")) is not int
-                or not isinstance(row.get("slot_id"), str) or not row["slot_id"]):
-            raise ValueError(f"{path.name}: missing original page or slot_id")
-        if _key(row) in seen:
-            raise ValueError(f"{path.name}: duplicate page and slot {_key(row)}")
-        seen.add(_key(row))
-    return data[kind]
-
-
-def check_resolved_inputs(deck, spec):
-    """Do not treat a lost or corrupt registered image as a fresh request."""
-    deck = deck.resolve()
-    current = {}
-    for kind in KINDS:
-        for row in records(deck, kind):
-            if _key(row) in current:
-                raise ValueError(f"Two manifests claim {_key(row)}")
-            current[_key(row)] = row
-    for page in spec["slides"]:
-        for slot in slots_for(page):
-            relative = slot.get("resolved_asset_path")
-            if not relative:
-                continue
-            number, name = page["slide_number"], slot["slot_id"]
-            prefix = f"slide {number} slot {name}"
-            row = current.get((number, name))
-            if not row or row.get("relative_path") != relative:
-                raise ValueError(f"{prefix}: missing or mismatched existing image record")
-            for field in ("raw_sha256", "final_sha256", "cache_key"):
-                if not slot.get(field) or row.get(field) != slot[field]:
-                    raise ValueError(f"{prefix}: missing or mismatched {field}")
-            path = _local(deck, relative)
-            if (not path.is_relative_to(deck / "04_slides/assets") or not path.is_file()
-                    or _sha(path.read_bytes()) != row["final_sha256"]):
-                raise ValueError(f"{prefix}: final_sha256 mismatch")
+    serialized = json.dumps(spec, ensure_ascii=False, indent=2) + "\n"
+    stream = NamedTemporaryFile("w", encoding="utf-8", newline="\n", delete=False,
+                                prefix=f".{spec_path.name}.", suffix=".tmp", dir=spec_path.parent)
+    try:
+        with stream:
+            stream.write(serialized)
+            stream.flush()
+            os.fsync(stream.fileno())
+        issues = validate_spec(Path(stream.name))
+        if issues:
+            details = "; ".join(f"{i.path} [{i.code}] {i.message}" for i in issues)
+            raise error_type(f"Updated deck spec failed validation: {details}")
+        os.replace(stream.name, spec_path)
+    except BaseException:
+        try:
+            os.unlink(stream.name)
+        except OSError:
+            pass
+        raise
 
 
 def save_records(deck, kind, rows):
-    from scripts.approvals import atomic
-
     replaced = {_key(r) for r in rows}
     if len(rows) != len(replaced) or kind not in KINDS:
         raise ValueError(f"Duplicate slot or invalid media kind {kind}")
@@ -133,8 +74,7 @@ def _selection(spec, requested):
 
 def publish_records(deck, spec, kind, rows, *, update_spec, write_spec, report=None):
     """Keep a worker's proposed replacement separate from the approved image."""
-    from scripts.approvals import atomic, digest
-    from scripts.publish_pair import replace_with_retry
+    from scripts.project_lock import exclusive
 
     if not rows:
         return False
@@ -150,26 +90,38 @@ def publish_records(deck, spec, kind, rows, *, update_spec, write_spec, report=N
         if report is not None:
             report["proposal_path"] = pending.relative_to(deck).as_posix()
         return False
+    # Acquisition runs outside the lock. Serialize the live file set, including rollback.
+    with exclusive(deck / ".tmp/media-publish.lock"):
+        return _publish(deck, spec, kind, rows, requested, write_spec)
+
+
+def _publish(deck, spec, kind, rows, requested, write_spec):
     paths = [_manifest(deck, k) for k in KINDS]
     spec_path = _local(deck, "03_spec.json")
-    if update_spec:
-        paths.extend(_local(deck, Path("04_slides") / page["output_svg"])
-                     for page in spec["slides"]
-                     if any((page["slide_number"], s["slot_id"]) in requested for s in slots_for(page)))
-        paths.append(spec_path)
+    if read(spec_path) != spec:
+        raise ValueError("Project spec changed during media acquisition. Reload before publishing.")
+    slots = []
+    for page in spec["slides"]:
+        selected = [s for s in slots_for(page) if (page["slide_number"], s["slot_id"]) in requested]
+        if selected:
+            paths.append(_local(deck, Path("04_slides") / page["output_svg"]))
+            slots.extend((slot, slot.copy()) for slot in selected)
+    paths.append(spec_path)
     before = {p: p.read_bytes() if p.exists() else None for p in paths}
     changed = False
     try:
         save_records(deck, kind, rows)
-        if update_spec:
-            for row in rows:
-                changed |= set_resolved(deck, spec, row)
-            if changed:
-                write_spec(spec_path, spec)
-            else:
-                check_media(deck, spec)
-    except Exception:
+        for row in rows:
+            changed |= set_resolved(deck, spec, row)
+        if changed:
+            write_spec(spec_path, spec)
+        else:
+            check_media(deck, spec)
+    except BaseException:
         # New immutable blobs may remain cached. Only restore live references.
+        for slot, original in slots:
+            slot.clear()
+            slot.update(original)
         for path, content in before.items():
             if content is None:
                 path.unlink(missing_ok=True)
@@ -182,17 +134,6 @@ def publish_records(deck, spec, kind, rows, *, update_spec, write_spec, report=N
                     tmp.unlink(missing_ok=True)
         raise
     return changed
-
-
-def _images(path):
-    tree = etree.parse(str(path), etree.XMLParser(resolve_entities=False, no_network=True))
-    images = {}
-    for node in tree.xpath("//*[local-name()='image' and @data-slot-id]"):
-        name = node.get("data-slot-id")
-        if name in images:
-            raise ValueError(f"{path.name}: duplicate image slot {name}")
-        images[name] = node
-    return tree, images
 
 
 def _update_svg(deck, page, slot_id, relative):
@@ -271,116 +212,8 @@ def set_resolved(deck, spec, row):
     return old != slot or svg_changed
 
 
-def _sha(data):
-    return hashlib.sha256(data).hexdigest()
-
-
-def check_media(deck, spec, *, pages=None, package=None):
-    """Check source identity, SVG binding and native images at their respective stages."""
-    if spec.get("schema_version") not in MULTI:
-        return
-    deck = deck.resolve()
-    rows = {}
-    for kind in KINDS:
-        for row in records(deck, kind):
-            if _key(row) in rows:
-                raise ValueError(f"Two media manifests claim {_key(row)}")
-            rows[_key(row)] = kind, row
-    if rows or any(_manifest(deck, k).exists() for k in KINDS):
-        for k in KINDS:
-            if not _manifest(deck, k).is_file():
-                raise ValueError(f"Missing {k}_manifest.json")
-    expected = {}
-    for page in spec["slides"]:
-        n = page["slide_number"]
-        slots = slots_for(page)
-        by_slot = {}
-        for slot in slots:
-            name = slot["slot_id"]
-            prefix = f"slide {n} slot {name}"
-            relative = slot.get("resolved_asset_path")
-            mode = slot.get("acquisition_mode", "ai_generate")
-            found = rows.pop((n, name), None)
-            if not relative and not found:
-                if pages is not None and n in pages:
-                    raise ValueError(f"{prefix}: missing media or explicit fallback record")
-                continue
-            kind = "assets" if mode == "ai_generate" else "media"
-            if not found or found[0] != kind:
-                raise ValueError(f"{prefix}: missing {kind}_manifest.json record")
-            row = found[1]
-            if not relative and kind == "assets" and row.get("status") == "degraded_to_vector_only":
-                if row.get("relative_path") or not row.get("fallback_reason"):
-                    raise ValueError(f"{prefix}: invalid fallback")
-                continue
-            if not relative or relative != row.get("relative_path"):
-                raise ValueError(f"{prefix}: resolved_asset_path differs from {kind}_manifest.json")
-            for key in ("cache_key", "raw_sha256", "final_sha256"):
-                if (not re.fullmatch("[a-f0-9]{64}", str(row.get(key, "")))
-                        or slot.get(key) != row.get(key)):
-                    raise ValueError(f"{prefix}: missing or mismatched {key}")
-            path = _local(deck, relative)
-            if kind == "media":
-                source = "web_photo" if mode == "web_photo" else "local"
-                if (row.get("source_type") != source or not row.get("source")
-                        or (source == "web_photo" and row["source"] != slot.get("source_url"))
-                        or row.get("crop") != slot.get("crop") or row.get("credit") != slot.get("credit")):
-                    raise ValueError(f"{prefix}: source, credit or crop differs from media_manifest.json")
-                cache = (_sha(row["source"].encode("utf8")) if source == "web_photo" else
-                         local_cache_key(row["raw_sha256"], row.get("crop")))
-                if cache != row["cache_key"]:
-                    raise ValueError(f"{prefix}: cache_key differs from source")
-                if (not path.resolve().is_relative_to((deck / "04_slides/assets").resolve())
-                        or not path.is_file() or _sha(path.read_bytes()) != row["final_sha256"]):
-                    raise ValueError(f"{prefix}: missing or changed media_manifest.json final bytes")
-            else:
-                if __package__:
-                    from .generate_assets import verify_cached_generation
-                else:
-                    from generate_assets import verify_cached_generation
-                verify_cached_generation(row, path, deck, slot["prompt"], slot["aspect_ratio"])
-            by_slot[name] = row
-        if pages is not None and n in pages:
-            path = _local(deck, Path("04_slides") / page["output_svg"])
-            _, images = _images(path)
-            if images.keys() != by_slot.keys():
-                raise ValueError(f"slide {n}: missing or extra SVG image slots {images.keys() ^ by_slot.keys()}")
-            for name, row in by_slot.items():
-                node = images[name]
-                href = Path(row["relative_path"]).relative_to("04_slides").as_posix()
-                if node.get("href", node.get(XLINK)) != href or node.get("href") and node.get(XLINK):
-                    raise ValueError(f"slide {n} slot {name}: SVG reference mismatch")
-            expected[n] = Counter(row["final_sha256"] for row in by_slot.values())
-    if rows:
-        raise ValueError(f"Unexpected media manifest records {sorted(rows)}")
-    if package:
-        check_embedded(package, pages, expected)
-
-
-def check_embedded(package, pages, expected):
-    """Count actual native picture bytes by original slide, including nested groups."""
-    from pptx import Presentation
-
-    def embedded(shapes):
-        for shape in shapes:
-            if shape.shape_type == 6:
-                yield from embedded(shape.shapes)
-            elif shape.shape_type == 13:
-                yield _sha(shape.image.blob)
-
-    for n, slide in zip(pages, Presentation(str(package)).slides, strict=True):
-        if expected[n] - Counter(embedded(slide.shapes)):
-            raise ValueError(f"slide {n}: native package missing expected image bytes")
-
-
 def main(argv=None):
-    import argparse
-    import sys
-    if not __package__:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from scripts.approvals import atomic, digest, read
-    from scripts.contract_versions import require_current
-    from scripts.validate import validate_spec
+    from scripts.plan_validation import validate_spec
 
     parser = argparse.ArgumentParser(description="Adopt a staged 1.2 media proposal")
     parser.add_argument("deck", type=Path)

@@ -1,111 +1,32 @@
 """Project-local inputs and publication records shared by build, render and QA."""
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
-from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
-from scripts.approvals import atomic, digest, gate1_record, gate2_record, local, now, read
-
-
-def file_digest(path):
-    return hashlib.sha256(local(path).read_bytes()).hexdigest()
-
-
-def slide_inputs(deck, pages):
-    slides = deck / "04_slides"
-    files = {}
-    for page in pages:
-        path = local(slides / page["output_svg"])
-        files[path.name] = file_digest(path)
-        root = ET.parse(path).getroot()
-        for image in root.iter():
-            if image.tag.rsplit("}", 1)[-1] != "image":
-                continue
-            ref = image.get("href") or image.get("{http://www.w3.org/1999/xlink}href", "")
-            if ref.lower().startswith("data:"):
-                continue
-            name = unquote(ref.split("#")[0].split("?")[0])
-            asset = (slides / name).resolve()
-            if not asset.is_relative_to(slides):
-                raise ValueError(f"Asset outside slide directory: {name}")
-            files[asset.relative_to(slides).as_posix()] = file_digest(asset)
-    return files
-
-
-def _words(obj):
-    if isinstance(obj, list):
-        for value in obj:
-            yield from _words(value)
-    elif isinstance(obj, dict):
-        for value in obj.values():
-            yield from _words(value)
-    elif isinstance(obj, (str, int, float)):
-        yield str(obj)
-
-
-def _compact(text):
-    return "".join(text.split())
-
-
-def _painted_text(node, inline=False, painted=True):
-    tag = node.tag.rsplit("}", 1)[-1]
-    if tag in {"defs", "clipPath", "metadata", "mask", "pattern", "symbol", "marker", "title", "desc"}:
-        return
-    props = dict(node.attrib)
-    for rule in node.get("style", "").split(";"):
-        if ":" in rule:
-            key, value = rule.split(":", 1)
-            props[key.strip()] = value.strip()
-    if "fill" in props and props["fill"] != "inherit":
-        painted = props["fill"].strip().lower() not in {"none", "transparent"}
-    if props.get("display") == "none" or props.get("visibility") in {"hidden", "collapse"}:
-        return
-    for key in ("opacity", "fill-opacity"):
-        if key in props and props[key] != "inherit" and float(props[key].rstrip("%")) <= 0:
-            return
-    if tag == "text" or inline:
-        parts = [node.text or ""] if painted else []
-        for child in node:
-            parts.extend(_painted_text(child, inline=True, painted=painted))
-            if painted:
-                parts.append(child.tail or "")
-        yield _compact("".join(parts))
-    else:
-        for child in node:
-            yield from _painted_text(child, painted=painted)
-
-
-def _check_page(page, approved, svg):
-    n = page["slide_number"]
-    if approved["slide_number"] != n or page["action_title"] != approved["action_title"]:
-        raise ValueError(f"Gate 1 slide {n}: action_title or page order changed")
-    content = [_compact(s) for b in page["blocks"] for s in _words(b["content"])]
-    for point in approved["key_points"]:
-        if _compact(point) not in content:
-            raise ValueError(f"Gate 1 slide {n}: missing block content {point!r}")
-    if svg:
-        root = ET.parse(svg).getroot()
-        visible = set(_painted_text(root))
-        for phrase in approved.get("must_show", []):
-            if not any(_compact(phrase) in text for text in visible):
-                raise ValueError(f"Gate 1 slide {n}: missing visible condition {phrase!r}")
-        for text in [approved["action_title"], *approved["key_points"]]:
-            if _compact(text) not in visible:
-                raise ValueError(f"Gate 1 slide {n}: missing SVG text {text!r}")
+from scripts.outline_approval import gate1_record
+from scripts.pilot_approval import _gate2_record, gate2_record
+from scripts.project_io import atomic, digest, file_digest, local, now, read
+from scripts.slide_inputs import check_approved_sizes, check_page, slide_inputs
 
 
 def build_inputs(deck, spec, numbers):
-    outline = read(deck / "02_outline.json")
-    gate = gate1_record(deck, outline)
+    return _build_inputs(deck, spec, numbers, None)
+
+
+def _build_inputs(deck, spec, numbers, verified):
+    if verified is None:
+        outline = read(deck / "02_outline.json")
+        gate = gate1_record(deck, outline)
+    else:
+        outline, gate = verified
     selected = []
     for page, approved in zip(spec["slides"], outline["slides"], strict=True):
         svg = None
         if page["slide_number"] in numbers:
             selected.append(page)
             svg = local(deck / "04_slides" / page["output_svg"])
-        _check_page(page, approved, svg)
+        check_page(page, approved, svg)
     spec = {k: v for k, v in spec.items() if k != "pilot_approved_by_user"}
     return digest({"gate1": gate, "spec": spec, "pages": numbers, "files": slide_inputs(deck, selected)})
 
@@ -194,20 +115,39 @@ def fail_final(deck, token, error):
 
 def check_release(deck: Path, purpose: str) -> list[str]:
     """List all applicable Gate 1, Gate 2 and current package errors."""
-    from scripts.publish_pair import publication_blockers
-    errors = publication_blockers(deck / "06_output/deck.pptx")
-    try:
-        gate1_record(deck, read(deck / "02_outline.json"))
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        errors.append(f"Gate 1: {exc}")
-    try:
-        gate2_record(deck)
-    except ValueError as exc:
-        errors.append(f"Gate 2 pilot_approved_by_user and archive required: {exc}")
-    if purpose == "build":
-        return errors
-    if purpose not in {"render", "final"}:
-        raise ValueError("Unknown release check")
+    return ReleaseInspection(deck, purpose).errors
+
+
+class ReleaseInspection:
+    """One live read of the gates and publication, scoped to a single traversal."""
+
+    def __init__(self, deck, purpose):
+        from scripts.publish_pair import publication_blockers
+        if purpose not in {"build", "render", "final"}:
+            raise ValueError("Unknown release check")
+        self.deck = deck
+        self.errors = publication_blockers(deck / "06_output/deck.pptx")
+        self.gate1_error = self.gate2_error = None
+        approved = None
+        try:
+            outline = read(deck / "02_outline.json")
+            self.gate1 = gate1_record(deck, outline)
+            approved = outline, self.gate1
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self.gate1_error = str(exc)
+            self.errors.append(f"Gate 1: {exc}")
+        self.build = _published_build(deck, self.errors, approved) if purpose != "build" else None
+        try:
+            self.gate2 = _gate2_record(deck, approved)
+            if self.build is not None and digest(self.gate2) != self.build["gate2"]:
+                self.errors.append("Gate 2 approval changed after publication")
+        except ValueError as exc:
+            self.gate2_error = str(exc)
+            self.errors.append(f"Gate 2 pilot_approved_by_user and archive required: {exc}")
+
+
+def _published_build(deck, errors, approved):
+    """Check the package and return its publication record for this inspection."""
     root = deck / "06_output/review/builds"
     try:
         key = read(root / "latest-final.json")["build_id"]
@@ -229,36 +169,12 @@ def check_release(deck: Path, purpose: str) -> list[str]:
                 errors.append("Missing or changed package deck.pptx")
             spec = read(deck / "03_spec.json")
             numbers = list(range(1, len(spec["slides"])+1))
-            if numbers != record["pages"] or build_inputs(deck, spec, numbers) != record["input_sha256"]:
+            if (numbers != record["pages"]
+                    or _build_inputs(deck, spec, numbers, approved) != record["input_sha256"]):
                 errors.append("Final inputs or original page order changed. Rebuild before rendering.")
-            if digest(gate2_record(deck)) != record["gate2"]:
-                errors.append("Gate 2 approval changed after publication")
+            if not isinstance(record["gate2"], str):
+                raise ValueError("Invalid Gate 2 approval digest")
+            return record
     except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as exc:
         errors.append(f"Final build evidence: {exc}")
-    return errors
-
-
-def check_approved_sizes(outline, plans, native_text):
-    """Enforce role floors even when the SVG labels an approved sentence as a folio."""
-    for plan in plans:
-        n = plan.slide_number
-        page = outline["slides"][n-1]
-        runs = [r for r in native_text["runs"] if r["slide_number"] == n]
-        text, ranges = "", []
-        for run in runs:
-            start = len(text)
-            text += _compact(run["text"])
-            ranges.append((start, len(text), run))
-        for phrase, floor in [(page["action_title"], 18), *((p, 12) for p in page["key_points"])]:
-            term = _compact(phrase)
-            pos = text.find(term)
-            if pos < 0:
-                raise ValueError(f"Gate 1 slide {n}: missing approved native text {phrase!r}")
-            while pos >= 0:
-                for start, end, run in ranges:
-                    if start < pos + len(term) and pos < end:
-                        run["min_pt"] = max(run["min_pt"], floor)
-                        if run["font_pt"] is None or run["font_pt"] < floor:
-                            raise ValueError(f"FM-01 slide {n} block {run['block_id']}: "
-                                             f"approved text {phrase!r} requires {floor} pt")
-                pos = text.find(term, pos + 1)
+    return None

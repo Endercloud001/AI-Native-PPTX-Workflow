@@ -19,7 +19,7 @@ def export_three(source, pages, width, height, timeout):
 @pytest.fixture
 def final(reviewed, monkeypatch):
     approve_pilot(reviewed)
-    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export_three)
     build(reviewed)
     return reviewed
 

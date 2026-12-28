@@ -10,42 +10,11 @@ import sys
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.approvals import atomic, digest, gate1_record, read
+from scripts.outline_approval import gate1_record
+from scripts.contract_checks import style_digest
+from scripts.plan_validation import check_layout_plan, selection_digest, validate_spec
+from scripts.project_io import atomic, digest, read
 from scripts import contract_versions
-
-
-def _selection_digest(page):
-    decision = page["layout_decision"]
-    return digest({k: page[k] for k in ("slide_number", "action_title", "layout_pattern", "template_layout_ref", "blocks")}
-                  | {k: decision.get(k) for k in ("layout_id", "assignments", "report_sha256")})
-
-
-def _style_digest(spec):
-    return digest({"canvas": spec["canvas"], "theme": spec["theme"]})
-
-
-def check_layout_plan(spec: dict, *, deck=None) -> list[str]:
-    """A production plan needs exactly one decision per page, including manual matches."""
-    errors = []
-    for page in spec["slides"]:
-        decision = page.get("layout_decision", {})
-        if ("template_layout_ref" not in page or decision.get("mode") not in {"manual", "selected"}
-                or not decision.get("layout_id", "").strip() or not decision.get("reason", "").strip()):
-            errors.append(f"LAYOUT_DECISION slide {page['slide_number']}: select one layout and give a reason")
-        elif decision["mode"] == "selected" and (
-            not decision.get("report_sha256") or not decision.get("assignments")
-            or decision.get("input_sha256") != _selection_digest(page)
-            or ("canvas" in spec and decision.get("style_sha256") != _style_digest(spec))
-        ):
-            errors.append(f"STALE_LAYOUT slide {page['slide_number']}: remeasure and select again")
-        elif (spec.get("schema_version") == "1.3" and decision["mode"] == "selected"
-              and deck is not None):
-            from scripts.template_measure import selected_measurement
-            try:
-                selected_measurement(deck, page)
-            except (OSError, KeyError, TypeError, ValueError, IndexError) as exc:
-                errors.append(f"STALE_LAYOUT slide {page['slide_number']}: {exc}")
-    return errors
 
 
 def _lines(path):
@@ -157,12 +126,11 @@ def _choose(page, report, layout_id, reason):
     page["template_layout_ref"] = row.get("template_layout_ref", "")
     page["layout_decision"] = {"mode": "selected", "layout_id": layout_id, "reason": reason,
                                "assignments": mapping, "report_sha256": digest(report)}
-    page["layout_decision"]["input_sha256"] = _selection_digest(page)
+    page["layout_decision"]["input_sha256"] = selection_digest(page)
 
 
 def _run(args):
-    from scripts import validate
-    from scripts.release_evidence import _check_page
+    from scripts.slide_inputs import check_page
 
     deck = args.deck.resolve()
     contract_versions.require_current(deck)
@@ -175,7 +143,7 @@ def _run(args):
         if args.handoff:
             raise ValueError("Gate 1: 请主控核对来源和批准记录。") from exc
         raise ValueError(f"Gate 1: {exc}") from exc
-    issues = [e for e in validate.validate_spec(path) if e.code != "LAYOUT_DECISION"]
+    issues = [e for e in validate_spec(path) if e.code != "LAYOUT_DECISION"]
     if issues:
         # Validation messages can quote an entire block, including another author's text.
         raise ValueError(" | ".join(
@@ -184,7 +152,7 @@ def _run(args):
             for e in issues))
     for slide, original in zip(spec["slides"], outline["slides"], strict=True):
         try:
-            _check_page(slide, original, None)
+            check_page(slide, original, None)
         except ValueError as exc:
             if args.handoff and slide["slide_number"] != args.slide:
                 raise ValueError(f"Gate 1 slide {slide['slide_number']}: 请主控核对本页与大纲。") from exc
@@ -201,7 +169,7 @@ def _run(args):
             if args.manual or (args.handoff and page.get("layout_decision", {}).get("mode") != "selected"):
                 raise ValueError("STALE_LAYOUT: measure the approved original before authoring")
     if args.handoff:
-        from scripts.media_slots import slots_for
+        from scripts.media_evidence import slots_for
         from scripts.typeset import suggest_title
         if errors := check_layout_plan(spec):
             raise ValueError(" | ".join(errors))
@@ -253,7 +221,7 @@ def _run(args):
         if candidate:
             template_measure.verify_report(deck, args.slide, report)
         _choose(page, report, args.select, args.reason)
-        page["layout_decision"]["style_sha256"] = _style_digest(spec)
+        page["layout_decision"]["style_sha256"] = style_digest(spec)
         if candidate:
             atomic(template_measure.archive_path(deck, digest(report)), report)
     else:

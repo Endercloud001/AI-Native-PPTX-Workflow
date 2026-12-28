@@ -1,7 +1,12 @@
 """Kernel-owned lock released on process exit. Never delete a live lock file."""
 from contextlib import contextmanager
 import os
-from scripts.approvals import local
+from scripts.project_io import local
+
+
+def critic_lock(deck):
+    """Serialize dispatches, observations and issue reconciliation on one project."""
+    return exclusive(local(deck / "06_output/review") / "critic.lock")
 
 
 @contextmanager

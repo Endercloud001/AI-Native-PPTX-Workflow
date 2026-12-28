@@ -16,15 +16,19 @@ from pptx.oxml.ns import qn
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import contract_versions, validate
-from scripts.approvals import gate1_record, gate2_record, local, read
+from scripts import contract_versions
+from scripts.plan_validation import validate_spec
+from scripts.svg_validation import validate_svg
+from scripts.outline_approval import gate1_record
+from scripts.pilot_approval import gate2_record
+from scripts.project_io import write_text, file_digest, local, read
 from scripts.motion_audit import _motion_branch
-from scripts.release_evidence import file_digest
 from scripts.template_contribution import audit_contributions, check_declarations
 from scripts.template_duties import verify_source
 from scripts.template_measure import selected_measurement, structure
-from scripts.template_onboard import SVG, _atomic_write_text, _svg_parser, extract_svg_inner_group
-from scripts.template_skeleton import _label, _original
+from scripts.template_onboard import SVG, _svg_parser, extract_svg_inner_group, name_picture
+from scripts.template_skeleton import _label
+from scripts.template_onboard import original_svg as _original
 
 
 def _rect(parent, name, bounds, color):
@@ -99,7 +103,7 @@ def _prediction(root, original, path, row, duty, page, approved):
             raise ValueError("Reject original panels with baked-in labels")
         node.set("data-duty-id", duty["duty_id"])
         textures += 1
-        images[0].set("id", f"texture-{textures}")
+        name_picture(images[0], f"texture-{textures}")
         root.append(node)
     family = row["typography"]["body"]["family"]
     _text(root, "experiment-control", "共同条件", 79, 213, 25, "#195464", family, True)
@@ -156,7 +160,7 @@ def _assemble(deck, number):
 def generate(deck, number):
     deck = Path(deck).resolve()
     contract_versions.require_current(deck)
-    if problems := validate.validate_spec(deck / "03_spec.json"):
+    if problems := validate_spec(deck / "03_spec.json"):
         raise ValueError(" | ".join(p.message for p in problems))
     root, reference, receipt = _assemble(deck, number)
     for key, element in (("reference", reference), ("svg", root)):
@@ -165,8 +169,8 @@ def generate(deck, number):
         if path.exists() and path.read_text("utf8") != text:
             raise ValueError(f"Preserve existing edits at {receipt[key]} before regenerating")
         if not path.exists():
-            _atomic_write_text(path, text)
-    if issues := validate.validate_svg(deck / receipt["svg"], spec=deck / "03_spec.json"):
+            write_text(path, text)
+    if issues := validate_svg(deck / receipt["svg"], spec=deck / "03_spec.json"):
         raise ValueError(" | ".join(issue.message for issue in issues))
     return receipt
 

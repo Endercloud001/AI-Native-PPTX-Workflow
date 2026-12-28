@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import re
 
+STRUCTURAL = frozenset({"cover", "toc", "section_divider", "ending"})
 CURRENT = "1.1"  # Registered 1.0 -> 1.1 migration target, not the new-deck default.
 DEVELOPMENT = "1.2"
 CANDIDATE = "1.3"
@@ -161,7 +162,7 @@ def require_current(deck, *, report=None, spec=None):
 
 
 def initialize(deck, source, *, signed=False):
-    from scripts.approvals import atomic, local, read
+    from scripts.project_io import atomic, local, read
     from scripts.project_lock import exclusive
     from jsonschema import Draft202012Validator
     require_writable(DEFAULT)
@@ -170,6 +171,9 @@ def initialize(deck, source, *, signed=False):
         raise ValueError("Expected a new outline object")
     data.setdefault("schema_version", DEFAULT)
     data.setdefault("approved_by_user", False)
+    strategy = data.setdefault("visual_strategy", {})
+    if isinstance(strategy, dict):
+        strategy.setdefault("pilot_policy", "representative")
     mode = "signed" if signed else "local"
     if data.setdefault("evidence_mode", mode) != mode:
         raise ValueError("Conflicting evidence mode")

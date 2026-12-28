@@ -134,3 +134,97 @@ def test_two_findings_survive_invalid_color_then_round_trip_without_duplicates(b
     (deck / item["raw_path"]).unlink()
     with pytest.raises(ValueError, match="receipt"):
         review_packet.validate_review(deck, report, review)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+def test_inspect_receipt_matches_committed_history(batch, valid, monkeypatch, capsys):
+    import sys
+    from scripts.critic_observations import history
+
+    deck, report, _ = batch
+    packet = assign(batch)
+    raw = json.dumps({"pages": pages_for(packet)}) if valid else "incomplete {"
+    event_id = evidence(batch, packet, text=raw)
+    monkeypatch.setattr(sys, "argv", ["review_packet.py", str(deck), "--observe", event_id, "--inspect"])
+    capsys.readouterr()
+    assert review_packet.main() == 0
+    item = json.loads(capsys.readouterr().out)
+    assert [item] == history(deck)
+    assert item["status"] == ("ready" if valid else "pending_organization")
+    assert read(deck / item["raw_path"])["text"] == raw
+    assert critic_packets.receive(deck, report, event_id)["text"] == raw
+    monkeypatch.setattr(sys, "argv", ["review_packet.py", str(deck), "--status", "--inspect"])
+    assert review_packet.main() == 1
+
+
+def test_replay_verifies_once_per_read_and_again_after_commit(batch, monkeypatch):
+    from collections import Counter
+    from scripts import critic_observations, trusted_events
+
+    deck, report, events = batch
+    for i in range(3):
+        packet = assign(batch, f"Reader{i}", f"dispatch{i}", context=f"viewer-{i}")
+        event_id = evidence(batch, packet, event_id=f"reply{i}",
+                            text=json.dumps({"pages": pages_for(packet)}))
+        critic_packets.receive(deck, report, event_id)
+    calls = Counter()
+    verify = trusted_events.verify
+
+    def track(deck, kind, event_id, binding):
+        calls[event_id] += 1
+        return verify(deck, kind, event_id, binding)
+
+    monkeypatch.setattr(trusted_events, "verify", track)
+    for read_all in (critic_observations.history, critic_observations.status):
+        calls.clear()
+        assert len(read_all(deck)) == 3
+        assert calls == Counter(events.keys())
+    calls.clear()
+    review = dict(review_data(packet), observation_id=event_id)
+    assert not review_packet.validate_review(deck, report, review)
+    assert calls == Counter(events.keys())
+    calls.clear()
+    assert critic_packets.receive(deck, report, event_id, inspect=True)["status"] == "ready"
+    assert calls == Counter({key: 2 for key in events})
+    events["reply0"]["text"] = "changed original"
+    with pytest.raises(ValueError, match="Changed critic receipt"):
+        critic_packets.receive(deck, report, event_id, inspect=True)
+
+
+def test_inspect_replays_committed_history_even_if_preflight_passed(batch, monkeypatch):
+    deck, report, events = batch
+    packet = assign(batch)
+    event_id = evidence(batch, packet, text=json.dumps({"pages": pages_for(packet)}))
+
+    def damage(path, data):
+        atomic(path, data)
+        if path.name == "dispatches.json":
+            events["dispatch"]["text"] = "changed after write"
+
+    monkeypatch.setattr(critic_packets, "atomic", damage)
+    with pytest.raises(ValueError, match="Invalid review dispatch history"):
+        critic_packets.receive(deck, report, event_id, inspect=True)
+
+
+def test_receipt_never_overwrites_a_changed_assignment(batch, monkeypatch):
+    from scripts import trusted_events
+
+    deck, report, _ = batch
+    packet = assign(batch)
+    event_id = evidence(batch, packet, text=json.dumps({"pages": pages_for(packet)}))
+    dispatches = deck / "06_output/review/dispatches.json"
+    verify = trusted_events.verify
+
+    def external_change(deck, kind, event_id, binding):
+        if kind == "observation":
+            # Python considers 1 and True equal, but they have different JSON types.
+            rows = read(dispatches)
+            rows[-1]["request"]["required_pages"][0] = True
+            atomic(dispatches, rows)
+        return verify(deck, kind, event_id, binding)
+
+    monkeypatch.setattr(trusted_events, "verify", external_change)
+    with pytest.raises(ValueError, match="dispatch changed"):
+        critic_packets.receive(deck, report, event_id)
+    assert read(dispatches)[-1]["request"]["required_pages"][0] is True
+    assert not (dispatches.parent / "observations").exists()

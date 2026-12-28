@@ -42,6 +42,7 @@ Library usage::
 from __future__ import annotations
 
 import argparse
+from functools import partial
 import base64
 import hashlib
 import io
@@ -49,7 +50,6 @@ import json
 import os
 import re
 import sys
-import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Mapping
@@ -59,13 +59,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import requests
+from scripts.project_io import write_asset_bytes as _atomic_write_bytes
+from scripts.media_evidence import (
+    ASSETS_DIRNAME, ASSETS_SUBDIR, CACHED, GENERATED,
+    compute_cache_key, compute_prompt_hash, verify_cached_generation,
+)
 
-from scripts import media_slots, validate
+from scripts import media_slots, plan_validation
 from scripts.contract_versions import MULTI, require_current
 
 SCHEMA_VERSION = "1.0"
-ASSETS_DIRNAME = "assets"
-ASSETS_SUBDIR = Path("04_slides") / ASSETS_DIRNAME
 MANIFEST_FILENAME = "assets_manifest.json"
 SPEC_FILENAME = "03_spec.json"
 
@@ -82,8 +85,6 @@ STATUS_OK = "ok"
 STATUS_DEGRADED = "degraded_to_vector_only"
 STATUS_NO_SLOTS = "no_image_slots"
 
-GENERATED = "generated"
-CACHED = "cached"
 
 # Manifest entries intentionally contain ONLY these non-secret metadata fields.
 MANIFEST_ENTRY_KEYS = (
@@ -170,40 +171,6 @@ def sanitize_text(text: Any, secrets: tuple[str, ...] = ()) -> str:
     result = _BEARER_RE.sub("Bearer [redacted]", result)
     result = _SK_RE.sub("[redacted]", result)
     return result
-
-
-# ---------------------------------------------------------------------------
-# Content hashing and cache keys
-# ---------------------------------------------------------------------------
-
-
-def _sha256_json(payload: Mapping[str, Any]) -> str:
-    canonical = json.dumps(
-        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-    )
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
-
-
-def compute_prompt_hash(prompt: str, aspect_ratio: str) -> str:
-    """Deterministic SHA-256 over ``(prompt, aspect_ratio)`` for local caching."""
-    return _sha256_json({"aspect_ratio": aspect_ratio, "prompt": prompt})
-
-
-def compute_cache_key(
-    provider: str,
-    model: str | None,
-    prompt: str,
-    aspect_ratio: str,
-) -> str:
-    """Deterministic SHA-256 over provider, model, prompt, and aspect ratio."""
-    return _sha256_json(
-        {
-            "aspect_ratio": aspect_ratio,
-            "model": model or "",
-            "prompt": prompt,
-            "provider": provider or "",
-        }
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -533,25 +500,6 @@ def build_provider(
 # ---------------------------------------------------------------------------
 
 
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-
-
 def _ensure_png(data: Any) -> bytes:
     """Validate provider bytes and normalize them to a PNG payload."""
     if not isinstance(data, (bytes, bytearray)) or not data:
@@ -620,32 +568,7 @@ def _relative_path(asset_path: Path, workspace_root: Path) -> str:
     return relative.as_posix()
 
 
-def _write_spec_atomic(spec_path: Path, spec: dict[str, Any]) -> None:
-    serialized = json.dumps(spec, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{spec_path.name}.", suffix=".tmp", dir=str(spec_path.parent)
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(serialized)
-            stream.flush()
-            os.fsync(stream.fileno())
-        tmp_path = Path(tmp_name)
-        issues = validate.validate_spec(tmp_path)
-        if issues:
-            details = "; ".join(
-                f"{issue.path} [{issue.code}] {issue.message}" for issue in issues
-            )
-            raise GenerateAssetsError(
-                f"Updated deck spec failed validation: {details}"
-            )
-        os.replace(tmp_path, spec_path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+_write_spec_atomic = partial(media_slots.write_checked_spec, error_type=GenerateAssetsError)
 
 
 # ---------------------------------------------------------------------------
@@ -728,34 +651,6 @@ def _resolve_manifest_file(
     except OSError:
         return None
     return resolved if resolved.is_file() else None
-
-
-def verify_cached_generation(
-    entry: Mapping[str, Any], path: Path, root: Path, prompt: str, aspect_ratio: str
-) -> None:
-    """Reject unverifiable 1.2 provenance before a cache hit or native build."""
-    prefix = f"assets_manifest.json slide {entry['slide_number']} slot {entry['slot_id']}"
-    if entry.get("status") not in (GENERATED, CACHED):
-        raise ValueError(f"{prefix}: invalid generation status")
-    for field in ("provider", "model"):
-        if not isinstance(entry.get(field), str) or not entry[field].strip():
-            raise ValueError(f"{prefix}: missing {field}")
-    if entry.get("aspect_ratio") != aspect_ratio or entry.get("prompt_hash") != compute_prompt_hash(
-        prompt, aspect_ratio
-    ):
-        raise ValueError(f"{prefix}: prompt or aspect_ratio mismatch")
-    expected = compute_cache_key(entry["provider"], entry["model"], prompt, aspect_ratio)
-    if entry.get("cache_key") != expected:
-        raise ValueError(f"{prefix}: cache_key mismatch")
-    if not re.fullmatch(r"[a-f0-9]{64}", str(entry.get("raw_sha256", ""))):
-        raise ValueError(f"{prefix}: invalid raw_sha256")
-    root = root.resolve()
-    path = path.resolve()
-    if (not path.is_relative_to(root / ASSETS_SUBDIR) or path.suffix.lower() != ".png"
-            or entry.get("relative_path") != path.relative_to(root).as_posix() or not path.is_file()):
-        raise ValueError(f"{prefix}: missing or unsafe relative_path")
-    if hashlib.sha256(path.read_bytes()).hexdigest() != entry.get("final_sha256"):
-        raise ValueError(f"{prefix}: final_sha256 mismatch")
 
 
 # ---------------------------------------------------------------------------
@@ -871,7 +766,7 @@ def generate_assets(
     if per_slot:
         if not assets_root.resolve().is_relative_to(workspace_root / ASSETS_SUBDIR):
             raise GenerateAssetsError("Multi-slot --assets-dir must be inside the project's 04_slides/assets")
-        issues = validate.validate_spec(spec_path, check_media=False)
+        issues = plan_validation.validate_spec(spec_path, check_media=False)
         if issues:
             raise GenerateAssetsError("; ".join(f"{i.path} [{i.code}] {i.message}" for i in issues))
         slots = [(index, page["slide_number"], slot)

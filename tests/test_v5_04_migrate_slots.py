@@ -61,7 +61,7 @@ def original(tmp_path_factory):
             image = f'<image href="{href}" x="600" y="200" width="480" height="270"/>'
             svg.write_text(svg.read_text("utf8").replace("</svg>", image + "</svg>"), encoding="utf8")
         pilot = build(deck, "--pilot")
-        boundary.setattr(render_qa, "render_libreoffice", fake_export)
+        boundary.setattr("scripts.page_export.render_libreoffice", fake_export)
         render_qa.render_qa(Path(pilot["pptx_path"]), out_dir=deck / "05_qa", renderer="libreoffice")
     return deck
 
@@ -171,7 +171,7 @@ def test_local_only_project_moves_offline_without_a_generation_log(tmp_path, mon
     link = f'<image href="{item["svg_href"]}" x="600" y="200" width="480" height="270"/>'
     svg.write_text(svg.read_text("utf8").replace("</svg>", link + "</svg>"), encoding="utf8")
     pilot = build(deck, "--pilot")
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     render_qa.render_qa(Path(pilot["pptx_path"]), out_dir=deck / "05_qa", renderer="libreoffice")
     moved = deck.rename(tmp_path / "副本")
     before = _snapshot(moved)
@@ -347,7 +347,7 @@ def test_vector_fallback_migrates_without_inventing_image_provenance(tmp_path, m
     generated = generate_assets.generate_assets(deck, update_spec=True, env={})
     assert generated["degraded"] == 1
     pilot = build(deck, "--pilot")
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     render_qa.render_qa(Path(pilot["pptx_path"]), out_dir=deck / "05_qa", renderer="libreoffice")
     old, = read(deck / ASSETS)["assets"]
     assert migrate(deck, "--development", "--apply")["status"] == "applied"

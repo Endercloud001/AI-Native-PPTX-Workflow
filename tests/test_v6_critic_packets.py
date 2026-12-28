@@ -14,6 +14,14 @@ from test_render_qa import fake_export
 verify_signed_event = trusted_events.verify
 
 
+def test_dispatch_and_reconciliation_share_the_existing_project_lock(tmp_path):
+    from scripts import critic_issues, critic_packets, project_lock
+
+    assert critic_packets.exclusive is critic_issues.critic_lock is project_lock.critic_lock
+    with critic_packets.exclusive(tmp_path):
+        assert (tmp_path / "06_output/review/critic.lock").is_file()
+
+
 @pytest.fixture
 def batch(tmp_path, monkeypatch, request):
     purpose = getattr(request, "param", "pilot")
@@ -38,7 +46,7 @@ def batch(tmp_path, monkeypatch, request):
                                          glyphs=[[.07, .04, .14, .14]], minimum=4.5,
                                          foreground=[0, 0, 0])]
     monkeypatch.setattr(render_evidence, "current_build", lambda *args: build)
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     report = render_qa.render_qa(package, renderer="libreoffice", width=320, height=180)
     events = {}
 
@@ -173,6 +181,46 @@ def test_retry_after_dispatch_committed_before_derived_pointers(batch, monkeypat
     issued = review_packet.bind_review(deck, report, **actors(), event_id="dispatch")
     assert len(critic_packets.status(deck)) == 1
     assert critic_packets.current_packet(deck, report) == issued
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_viewer_brief_shares_only_first_pass_inputs(batch, monkeypatch, capsys, local):
+    import json
+    import sys
+
+    deck, report, _ = batch
+    if local:
+        monkeypatch.setattr(trusted_events, "verify", verify_signed_event)
+        monkeypatch.setattr(trusted_events, "evidence_mode", lambda deck: "local")
+        args = ["--can-view"]
+    else:
+        assign(batch)
+        args = ["--event", "dispatch"]
+    command = ["review_packet.py", str(deck), "--author", "Maker", "--critic", "Reader",
+               "--coordinator", "Owner", "--isolation", "fresh_read_only", *args, "--json"]
+    monkeypatch.setattr(sys, "argv", [*command, "--viewer-brief"])
+    capsys.readouterr()
+    assert review_packet.main() == 0
+    result = json.loads(capsys.readouterr().out)
+    owner, viewer = result["coordinator"], result["viewer"]
+    packet = read(deck / owner["packet_path"])
+    assert owner["render_id"] == report["render_id"]
+    for key in ("pending_ids", "reference_sha256"):
+        assert owner[key] == packet[key]
+    assert set(viewer) == {"packet_id", "context", "page_facts", "attachments"}
+    for key in ("packet_id", "context"):
+        assert viewer[key] == packet[key]
+    files = packet["attachments"]
+    assert viewer["attachments"] == dict(anchor=files["anchor"], checklist=files["checklist"],
+                                         spec_sha256=files["spec"][1], contact_sheet=files["images"][0])
+    assert viewer["page_facts"] == [dict(p, png_path="05_qa/" + p["png_path"])
+                                     for p in packet["page_facts"]]
+    assert [p["slide_number"] for p in viewer["page_facts"]] == [3, 1]
+    monkeypatch.setattr(sys, "argv", command)
+    assert review_packet.main() == 0
+    assert json.loads(capsys.readouterr().out) == packet
+    monkeypatch.setattr(sys, "argv", ["review_packet.py", str(deck), "--status", "--viewer-brief"])
+    assert review_packet.main() == 1
 
 
 def test_signer_must_attest_actual_creator_and_reviewer_contexts(batch):

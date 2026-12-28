@@ -47,15 +47,15 @@ def test_six_pages(tmp_path, outline, spec, upstream, capsys, monkeypatch):
 
 def test_partial_first_draft_then_repair(tmp_path, outline, spec, upstream, capsys, monkeypatch):
     import json
-    from scripts import render_qa, template_comparison, validate, signoff
+    from scripts import render_qa, validate, signoff
     from scripts.fulfillment import coverage
     from scripts.build_pptx import build_deck
     from scripts.recover_delivery import inspect_delivery
     from test_v6_release import review, approve
     from test_v6_pilot import reference, export
     deck = make_story(tmp_path, outline, spec, upstream, capsys)
-    monkeypatch.setattr(render_qa, "render_libreoffice", export)
-    monkeypatch.setattr(template_comparison, "render_original", reference)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export)
+    monkeypatch.setattr("scripts.comparison_evidence.render_originals", reference)
     def render(pilot):
         built = build_deck(deck, pilot=pilot)
         return render_qa.render_qa(built["pptx_path"], renderer="libreoffice", width=320, height=180)

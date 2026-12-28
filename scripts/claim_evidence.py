@@ -8,9 +8,9 @@ from unicodedata import normalize
 from xml.etree import ElementTree as ET
 
 if __package__:
-    from .approvals import local
+    from .project_io import local
 else:  # validate.py invoked directly
-    from approvals import local
+    from project_io import local
 
 
 def _where(number, bid, claim):

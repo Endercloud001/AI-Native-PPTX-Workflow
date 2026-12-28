@@ -44,8 +44,12 @@ from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Emu
 
-from scripts import contract_versions, motion_audit, release_evidence, validate
+from scripts import contract_versions, motion_audit, release_evidence, plan_validation, svg_validation
+from scripts.contract_checks import Issue
 from scripts.density import native_density
+from scripts.project_io import file_digest, local, read
+from scripts.slide_inputs import check_approved_sizes
+from scripts.slide_selection import parse_slide_selection
 from scripts.native_text import audit_native_text
 from scripts.claim_evidence import audit_claims
 from scripts.ppt_master_runtime import (
@@ -85,65 +89,18 @@ class SlidePlan:
     group_animations: dict[str, Any] | None = None
 
 
-def _format_issue(issue: validate.Issue) -> str:
+def _format_issue(issue: Issue) -> str:
     page = f" slide {issue.slide_number}" if issue.slide_number is not None else ""
     return f"{issue.file}{page} {issue.path} [{issue.code}] {issue.message}"
 
 
-def _issue_messages(issues: Sequence[validate.Issue]) -> list[str]:
+def _issue_messages(issues: Sequence[Issue]) -> list[str]:
     return [_format_issue(issue) for issue in issues]
 
 
 def _natural_slide_number(name: str) -> int:
     match = re.search(r"(\d+)", Path(name).stem)
     return int(match.group(1)) if match else 0
-
-
-def parse_slide_selection(value: str | Sequence[int]) -> list[int]:
-    """Parse ``1,2`` / ``1-3`` / ``3, 1-2`` into sorted unique positive slide numbers."""
-    numbers: set[int] = set()
-    if not isinstance(value, str):
-        for raw in value:
-            try:
-                number = int(raw)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"Invalid slide number: {raw!r}") from exc
-            if number < 1:
-                raise ValueError("Slide numbers must be positive integers")
-            numbers.add(number)
-        if not numbers:
-            raise ValueError("Slide selection must not be empty")
-        return sorted(numbers)
-
-    text = value.strip()
-    if not text:
-        raise ValueError("Slide selection must not be empty")
-    for token in text.split(","):
-        token = token.strip()
-        if not token:
-            raise ValueError(f"Invalid slide selection: {value!r}")
-        if "-" in token:
-            if token.count("-") != 1:
-                raise ValueError(f"Invalid slide range: {token!r}")
-            start_text, end_text = (part.strip() for part in token.split("-", 1))
-            if not start_text.isdigit() or not end_text.isdigit():
-                raise ValueError(f"Invalid slide range: {token!r}")
-            start, end = int(start_text), int(end_text)
-            if start < 1 or end < 1:
-                raise ValueError("Slide numbers must be positive integers")
-            if start > end:
-                raise ValueError(f"Invalid slide range: {token!r}")
-            numbers.update(range(start, end + 1))
-        else:
-            if not token.isdigit():
-                raise ValueError(f"Invalid slide selection: {value!r}")
-            number = int(token)
-            if number < 1:
-                raise ValueError("Slide numbers must be positive integers")
-            numbers.add(number)
-    if not numbers:
-        raise ValueError("Slide selection must not be empty")
-    return sorted(numbers)
 
 
 def _normalize_notes(text: str | None) -> str | None:
@@ -160,41 +117,14 @@ def _validate_spec_boundary(
     allow_unapproved: bool,
 ) -> dict[str, Any]:
     try:
-        issues = validate.validate_spec(
-            spec_path,
-            allow_unapproved=allow_unapproved,
-            templates_root=templates_root,
-            check_templates=False,
+        spec, issues = plan_validation.load_spec(
+            spec_path, allow_unapproved=allow_unapproved,
+            templates_root=templates_root, check_templates=True if check_templates else None,
         )
     except OSError as exc:
         raise BuildError(f"Cannot read deck spec {spec_path}: {exc}") from exc
     if issues:
-        raise BuildError(
-            ["Deck spec validation failed:"] + _issue_messages(issues)
-        )
-    try:
-        spec = json.loads(spec_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:
-        raise BuildError(f"Cannot read deck spec {spec_path}: {exc}") from exc
-    theme = spec["theme"]
-    must_check_templates = (
-        check_templates or theme["source_type"] == "user_template"
-    )
-    if must_check_templates:
-        try:
-            issues = validate.validate_spec(
-                spec_path,
-                allow_unapproved=allow_unapproved,
-                templates_root=templates_root,
-                check_templates=True,
-            )
-        except OSError as exc:
-            raise BuildError(f"Cannot read deck spec {spec_path}: {exc}") from exc
-        if issues:
-            raise BuildError(
-                ["Deck spec template validation failed:"]
-                + _issue_messages(issues)
-            )
+        raise BuildError(["Deck spec validation failed:"] + _issue_messages(issues))
     return spec
 
 
@@ -247,11 +177,11 @@ def _validate_selected_svgs(
     expected_canvas: tuple[int, int] | None = None
     if canvas is not None:
         expected_canvas = (int(canvas["width_px"]), int(canvas["height_px"]))
-    issues: list[validate.Issue] = []
+    issues: list[Issue] = []
     for plan in plans:
         if not plan.svg_path.is_file():
             issues.append(
-                validate.Issue(
+                Issue(
                     plan.svg_path,
                     "/",
                     "MISSING_SVG",
@@ -262,11 +192,11 @@ def _validate_selected_svgs(
             continue
         try:
             issues.extend(
-                validate.validate_svg(plan.svg_path, canvas=expected_canvas, spec=spec)
+                svg_validation.validate_svg(plan.svg_path, canvas=expected_canvas, spec=spec)
             )
         except OSError as exc:
             issues.append(
-                validate.Issue(
+                Issue(
                     plan.svg_path,
                     "/",
                     "IO",
@@ -738,6 +668,21 @@ def build_deck(
         raise BuildError(str(exc)) from exc
 
 
+def require_preview_access(deck_path, spec, numbers):
+    """Gate 1 authorizes the pilot subset. Other V6 pages require a current Gate 2."""
+    if spec["schema_version"] == contract_versions.CANDIDATE:
+        from scripts.template_duties import pilot_sizes
+        pilots = set(spec["pilot_slides"])
+        if len(pilots) not in pilot_sizes(len(spec["slides"])):
+            raise BuildError("Gate 2 requires a proper subset of two or three original pages")
+        if not numbers <= pilots:
+            from scripts.pilot_approval import gate2_record
+            try:
+                gate2_record(deck_path)
+            except (ValueError, OSError) as exc:
+                raise BuildError("Only registered pilot pages are available before Gate 2") from exc
+
+
 def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
                    check_templates, templates_root, verbose, token):
     spec_path = deck_path / "03_spec.json"
@@ -762,26 +707,17 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
     outline_path = deck_path / "02_outline.json"
     scenario = "live_talk"
     if outline_path.is_file():
-        scenario = json.loads(outline_path.read_text(encoding="utf-8-sig")).get("scenario")
+        outline = read(outline_path)
+        scenario = outline.get("scenario")
         if not isinstance(scenario, str) or not scenario:
             raise BuildError("02_outline.json: missing presentation scenario")
     selected, partial = _select_slide_entries(spec, slides=slides, pilot=pilot)
     if spec["schema_version"] == contract_versions.CANDIDATE and outline_path.is_file():
         from scripts.template_measure import require_ready
-        outline = release_evidence.read(outline_path)
         for _, page in selected:
             require_ready(outline, page)
-    if spec["schema_version"] == contract_versions.CANDIDATE and partial:
-        numbers = {n for n, _ in selected}
-        pilots = set(spec["pilot_slides"])
-        if not 2 <= len(pilots) <= 3 or len(pilots) >= len(spec["slides"]):
-            raise BuildError("Gate 2 requires a proper subset of two or three original pages")
-        if not numbers <= pilots:
-            from scripts.approvals import gate2_record
-            try:
-                gate2_record(deck_path)
-            except (ValueError, OSError) as exc:
-                raise BuildError("Only registered pilot pages are available before Gate 2") from exc
+    if partial:
+        require_preview_access(deck_path, spec, {n for n, _ in selected})
     purpose = "pilot" if pilot else "preview" if slides is not None else "final"
     if not allow_unapproved and not outline_path.is_file():
         raise BuildError("Gate 1: missing 02_outline.json")
@@ -824,8 +760,8 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
         else None
     )
     if not partial and not allow_unapproved:
-        release_evidence.local(output_root / "deck.pptx")
-        release_evidence.local(output_root / "deck_svg_backup.pptx")
+        local(output_root / "deck.pptx")
+        local(output_root / "deck_svg_backup.pptx")
     if allow_unapproved and (output_root / "review/builds/latest-final.json").exists():
         release_evidence.protect_output(deck_path, primary_path, backup_path)
     if partial and spec["schema_version"] == contract_versions.CANDIDATE:
@@ -912,6 +848,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 **motion_kwargs,
                 verbose=verbose,
                 spec_fonts=spec["theme"].get("fonts"),
+                image_optimize=(spec.get("schema_version") != "1.3"),
             )
         except BuildError:
             raise
@@ -924,7 +861,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
 
         notes_written = _finalize_deck_notes(temp_deck, plans)
         if attempt:
-            attempt.package_sha256 = release_evidence.file_digest(temp_deck)
+            attempt.package_sha256 = file_digest(temp_deck)
         try:
             native_text = audit_native_text(temp_deck, [(p.slide_number, p.svg_path) for p in plans])
         except ValueError as exc:
@@ -935,9 +872,9 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
         claim_evidence = {"errors": [], "manual_review": [], "landings": []}
         outline = {}
         if outline_path.exists():
-            outline = release_evidence.read(outline_path)
+            outline = read(outline_path)
             if attempt:
-                release_evidence.check_approved_sizes(outline, plans, native_text)
+                check_approved_sizes(outline, plans, native_text)
             claim_evidence = audit_claims(slides_dir.parent, outline,
                                           spec, [p.slide_number for p in plans], native_text)
             if claim_evidence["errors"]:
@@ -1003,7 +940,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 theme=spec["theme"],
             )
             if attempt:
-                attempt.backup_sha256 = release_evidence.file_digest(temp_backup)
+                attempt.backup_sha256 = file_digest(temp_backup)
             _verify_backup(temp_backup, plans)
 
         if attempt:

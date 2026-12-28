@@ -7,7 +7,7 @@ import re
 
 from lxml import etree
 
-from scripts.approvals import digest
+from scripts.project_io import digest
 from scripts.layout_geometry import _properties, _transform
 from scripts.media_slots import _images, _local
 

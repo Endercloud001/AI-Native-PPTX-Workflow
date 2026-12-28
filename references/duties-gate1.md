@@ -1,6 +1,7 @@
 # 1.3的模板职责与门 1
 
 模板承诺只写在 `02_outline.json` 的 `visual_strategy`。不指定模板时省略下列字段即可。
+门 1 同时展示 [样页抽样规则](template-comparison.md) 和完整职责清单。修改样页策略保留原有必选职责及目标页。
 指定模板时先做[原页预选](template-preselection.md)，复制返回的整个 `source`。
 示例中的摘要格式有效，必须换成本次自制或获授权原页的真实修订摘要。
 

@@ -28,6 +28,7 @@ Exit codes: 0 success, 1 partial failure (``--from-spec``), 2 usage/fatal error.
 from __future__ import annotations
 
 import argparse
+from functools import partial
 
 if __package__:
     from .contract_versions import require_current
@@ -36,9 +37,7 @@ else:
 import hashlib
 import io
 import json
-import os
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -48,9 +47,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import requests
+from scripts.project_io import write_asset_bytes as _atomic_write_bytes
 from PIL import Image, ImageOps
 
-from scripts import validate
+from scripts import media_slots, plan_validation
 
 SCHEMA_VERSION = "1.0"
 SPEC_FILENAME = "03_spec.json"
@@ -111,23 +111,6 @@ def watermark_warning(url: str) -> str:
                 "own-photo source"
             )
     return ""
-
-
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
 
 
 def _write_json_atomic(path: Path, payload: Any) -> None:
@@ -296,27 +279,7 @@ def _slide_entry(spec: dict[str, Any], number: int) -> dict[str, Any] | None:
     return None
 
 
-def _write_spec_atomic(spec_path: Path, spec: dict[str, Any]) -> None:
-    serialized = json.dumps(spec, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{spec_path.name}.", suffix=".tmp", dir=str(spec_path.parent)
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(serialized)
-            stream.flush()
-            os.fsync(stream.fileno())
-        issues = validate.validate_spec(Path(tmp_name))
-        if issues:
-            details = "; ".join(f"{i.path} [{i.code}] {i.message}" for i in issues)
-            raise FetchMediaError(f"Updated deck spec failed validation: {details}")
-        os.replace(tmp_name, spec_path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+_write_spec_atomic = partial(media_slots.write_checked_spec, error_type=FetchMediaError)
 
 
 def _nearest_aspect(width: int, height: int) -> str:
@@ -460,7 +423,7 @@ def _local_bytes(local):
 
 
 def _acquire_slot(deck, number, slot, url, local, credit, timeout, min_width, crop=None, previous=None):
-    from scripts.media_slots import _local, local_cache_key
+    from scripts.media_evidence import _local, local_cache_key
 
     if url is not None:
         url = _check_url(url)
@@ -504,7 +467,7 @@ def _acquire_slot(deck, number, slot, url, local, credit, timeout, min_width, cr
 
 
 def _slot_requests(spec, *, slide, slot_id, url, local, from_spec, credit):
-    from scripts.media_slots import slots_for
+    from scripts.media_evidence import slots_for
 
     if slot_id is not None and slide is None:
         raise FetchMediaError("--slot-id requires --slide")
@@ -538,7 +501,7 @@ def _slot_cache(deck, previous, n, slot, uri, credit, min_width):
     """The same URL may have different approved revisions on different slides."""
     if not uri:
         return None
-    from scripts.media_slots import _local
+    from scripts.media_evidence import _local
 
     uri = _check_url(uri)
     key = hashlib.sha256(uri.encode("utf-8")).hexdigest()
@@ -564,7 +527,6 @@ def _slot_cache(deck, previous, n, slot, uri, credit, min_width):
 
 def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_spec, refresh,
                  credit, timeout, min_width, update_spec, role, mode, target_box, review_exception):
-    from scripts import media_slots
     from scripts.media_review import check_options, placement_reviews
 
     if update_spec and role != "coordinator":
@@ -576,7 +538,7 @@ def _fetch_slots(deck, spec, report, *, slide, slot_id, url, local, crop, from_s
     if refresh and (local is not None or slide is None):
         raise FetchMediaError("--refresh requires --slide and a web source")
     path = deck / SPEC_FILENAME
-    issues = validate.validate_spec(path, check_media=False)
+    issues = plan_validation.validate_spec(path, check_media=False)
     if issues:
         raise FetchMediaError(" | ".join(i.message for i in issues))
     media_slots.check_resolved_inputs(deck, spec)

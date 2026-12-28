@@ -1,16 +1,94 @@
 """Candidate 1.3 Gate 1 changes and the single approved list of template duties."""
 from difflib import SequenceMatcher
 import hashlib
-from itertools import zip_longest
-from pathlib import Path
-import sys
-
-if not __package__:  # validate.py invoked directly
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from itertools import combinations, zip_longest
+from scripts.contract_checks import library_root
 
 
 def duties(outline):
     return outline.get("visual_strategy", {}).get("template_duties", [])
+
+
+def _targets(rows):
+    return {d["duty_id"]: set(d["target_slides"]) for d in rows if d["required"]}
+
+
+def measure_duties(rows, passed):
+    """A duty is fulfilled only when every required page has passed."""
+    targets = _targets(rows)
+    wanted = {(key, n) for key, numbers in targets.items() for n in numbers}
+    missing = wanted - set(passed)
+    incomplete = {key for key, _ in missing}
+    return dict(pairs=[len(wanted) - len(missing), len(wanted)] if wanted else None,
+                duties=[len(targets) - len(incomplete), len(targets)] if targets else None,
+                missing=[list(pair) for pair in sorted(missing)], ready=not missing)
+
+
+def pilot_sizes(page_count):
+    """Gate 2 must leave at least one page for the full build."""
+    return range(2, min(4, page_count))
+
+
+def _best_sample(pages, targets):
+    options = (group for count in pilot_sizes(len(pages)) for group in combinations(pages, count))
+    # A page covers the same duties in every combination. Score candidates
+    # without materializing full evidence for every pair and triple.
+    masks = dict.fromkeys(pages, 0)
+    for bit, nums in enumerate(targets.values()):
+        for n in nums:
+            if n in masks:
+                masks[n] |= 1 << bit
+    best, score = None, -1
+    for group in options:
+        mask = 0
+        for n in group:
+            mask |= masks[n]
+        if mask.bit_count() > score:
+            best, score = group, mask.bit_count()
+        if score == len(targets):
+            break
+    if best is None:
+        raise ValueError("A pilot needs two original pages and a remaining page")
+    return best, score
+
+
+def select_pilot(outline, selected=None):
+    """Maximize distinct duties, then prefer fewer and earlier pages. Manual ties are valid."""
+    pages = sorted(s["slide_number"] for s in outline["slides"])
+    rows = duties(outline)
+    targets = _targets(rows)
+    policy = outline.get("visual_strategy", {}).get("pilot_policy", "strict")
+    if policy not in ("strict", "representative"):
+        raise ValueError(f"Unknown pilot policy: {policy!r}")
+    manual = selected is not None
+    if not manual:
+        selected, _ = _best_sample(pages, targets)
+    elif (len(selected) not in pilot_sizes(len(pages)) or len(set(selected)) != len(selected)
+          or any(type(n) is not int or n not in pages for n in selected)):
+        raise ValueError("Use a proper subset of 2–3 distinct approved original pages for the pilot")
+    hits = {k: sorted(nums.intersection(selected)) for k, nums in targets.items()}
+    missing = sorted(k for k, hit in hits.items() if not hit)
+    result = dict(pilot_slides=sorted(selected), covered={k: v for k, v in hits.items() if v},
+                  missing=missing, next_step="prepare_pilot")
+    if policy == "representative":
+        if missing and manual:
+            best, score = _best_sample(pages, targets)
+            if len(result["covered"]) < score:
+                raise ValueError(f"Pilot coverage below maximum. Try pages {list(best)}.")
+        sampled = {(key, n) for key, numbers in hits.items() for n in numbers}
+        result.update(policy=policy, deferred=measure_duties(rows, sampled)["missing"])
+    elif missing:
+        result["next_step"] = "reselect_or_reapprove_gate1"
+    return result
+
+
+def require_pilot(outline, selected):
+    """Reject invalid samples before dispatch and bind the same scope at Gate 2."""
+    sample = select_pilot(outline, selected)
+    if sample["next_step"] != "prepare_pilot":
+        raise ValueError(f"Missing pilot duties {sample['missing']}. Reselect pages or revisit Gate 1.")
+    if "deferred" in sample:
+        return {k: sample[k] for k in ("policy", "covered", "missing", "deferred")}
 
 
 def diff(old_outline, new_outline):
@@ -48,7 +126,7 @@ def diff(old_outline, new_outline):
     for key in sorted(set(old) | set(new)):
         if old.get(key) != new.get(key):
             result["duties"].append(dict(duty_id=key, before=old.get(key), after=new.get(key)))
-    for key in ("template_mode", "discarded_templates", "require_native_master"):
+    for key in ("template_mode", "discarded_templates", "require_native_master", "pilot_policy"):
         before, after = (data.get("visual_strategy", {}).get(key) for data in (old_outline, new_outline))
         if before != after:
             result["duties"].append(dict(field=key, before=before, after=after))
@@ -58,20 +136,10 @@ def diff(old_outline, new_outline):
     return result
 
 
-def library_root(deck):
-    """An isolated project may supply an entire library; never mix two roots by ID."""
-    local = deck / "01_sources/templates"
-    if local.exists() or local.is_symlink():
-        if local.resolve() != local.absolute() or not local.is_dir():
-            raise ValueError("Redirected or invalid project template library")
-        return local
-    return Path(__file__).resolve().parents[1] / "templates"
-
-
 def verify_source(deck, duty):
     """Return a checked original page path, including a fresh digest of its local images."""
-    from scripts.approvals import read
-    from scripts.template_preselect import _page, _template, verify_calibration
+    from scripts.project_io import read
+    from scripts.template_layout import _page, _template, verify_calibration
 
     root = library_root(deck)
     source = duty["source"]
@@ -175,13 +243,23 @@ def check_outline(deck, outline):
 
 
 def check_spec(deck, outline, spec):
-    from scripts.claim_evidence import _leaves, _compact
-
     if outline is None:
         if any(page.get("duty_refs") for page in spec["slides"]):
             yield "Duty references require the approved outline"
         return
     yield from check_outline(deck, outline)
+    yield from _check_spec(deck, outline, spec)
+
+
+def _check_spec(deck, outline, spec):
+    """Check slide bindings after this outline has passed check_outline or Gate 1."""
+    from scripts.claim_evidence import _leaves, _compact
+
+    if "pilot_policy" in outline.get("visual_strategy", {}):
+        try:
+            require_pilot(outline, spec["pilot_slides"])
+        except ValueError as exc:
+            yield str(exc)
     approved = {s["slide_number"]: s for s in outline["slides"]}
     for page in spec["slides"]:
         number = page["slide_number"]

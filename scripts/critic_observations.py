@@ -2,13 +2,106 @@
 import json
 import re
 
-from scripts.approvals import digest
-from scripts.critic_packets import _history, _receipt, root
-from scripts.issue_history import _severity
+from scripts import trusted_events
+from scripts.project_io import digest, file_digest, local, read, timestamp, write_asset_bytes
+from scripts.issue_ledger import issue_severity
 
 EMPTY = re.compile(r"(?:已?覆盖(?:率)?|全部通过|已通过|通过|无问题|ok|pass(?:ed)?|allclear"
                    r"|(?:coverage|covered|total|已?覆盖(?:率)?)?[:：]?\d+/\d+)[。.!！]*", re.I)
 DETAIL = re.compile(r"颜色|色差|取色|细字|小字|压线|穿字|对比度|color|contrast|fine print|overlap", re.I)
+
+
+def root(deck):
+    return local(deck / "06_output/review")
+
+
+def _verified(deck, request, event_id):
+    event = trusted_events.verify(deck, "reviewer", event_id, request)
+    creators = set(request["authors"]) | {request["coordinator"]}
+    contexts = event.get("creator_contexts")
+    context = event.get("context")
+    if (event["actor"] != request["critic"] or event.get("can_view") is not True
+            or request["isolation"] != "fresh_read_only"
+            or not isinstance(contexts, dict) or set(contexts) != creators
+            or not all(isinstance(c, str) and c.strip() for c in [context, *contexts.values()])
+            or context.strip().casefold() in {v.strip().casefold() for v in contexts.values()}
+            or event["actor"].casefold() in {p.strip().casefold() for p in creators}
+            or timestamp(event["at"]) < timestamp(request["rendered_at"])):
+        raise ValueError("Pending independent visual review: invalid identity, context, or viewing capability")
+    return dict(**request, packet_id=digest(event)[:32], reviewer_event=event_id,
+                event_sha256=digest(event), issued_at=event["at"], context=context)
+
+
+def observation_binding(packet):
+    return dict(packet_id=packet["packet_id"], packet_sha256=digest(packet),
+                render_id=packet["render_id"], build_id=packet["build_id"],
+                context=packet["context"], critic=packet["critic"])
+
+
+def observation_event(deck, packet, event_id):
+    event = trusted_events.verify(deck, "observation", event_id, observation_binding(packet))
+    if (event.get("context") != packet["context"] or event["actor"] != packet["critic"]
+            or event.get("can_view") is not True or timestamp(event["at"]) < timestamp(packet["issued_at"])):
+        raise ValueError("Unrelated critic receipt")
+    return event
+
+
+def _receipt(deck, packet):
+    path = local(root(deck) / "observations" / (packet["packet_id"] + ".json"))
+    if not path.exists():
+        return None
+    saved = read(path)
+    if saved != observation_event(deck, packet, saved["id"]):
+        raise ValueError("Changed critic receipt")
+    return saved
+
+
+def _history(deck, *, receipts=None):
+    """Verify the chain. Optionally retain prior receipts for this traversal only."""
+    path = local(root(deck) / "dispatches.json")
+    if not path.exists():
+        if any((root(deck) / "packets").glob("*.json")):
+            raise ValueError("Missing review dispatch history")
+        return []
+    rows = read(path)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Invalid review dispatch history")
+    previous = None
+    for row in rows:
+        request, packet = row["request"], row["packet"]
+        if (_verified(deck, request, packet["reviewer_event"]) != packet
+                or request["previous"] != (digest(previous) if previous else None)):
+            raise ValueError("Invalid review dispatch history")
+        if previous:
+            if timestamp(packet["issued_at"]) < timestamp(previous["issued_at"]):
+                raise ValueError("Review assignments out of order")
+            if request["supersedes"] is not None:
+                if request["supersedes"] != previous["packet_id"] or not request["reason"].strip():
+                    raise ValueError("Invalid review revocation")
+            else:
+                receipt = _receipt(deck, previous)
+                if not receipt:
+                    raise ValueError("Missing receipt or explicit revocation")
+                if receipts is not None:
+                    receipts[previous["packet_id"]] = receipt
+        previous = packet
+    return rows
+
+
+def status(deck):
+    rows = _history(deck)
+    result = []
+    for i, row in enumerate(rows):
+        packet = row["packet"]
+        successor = rows[i+1]["request"] if i+1 < len(rows) else {}
+        # A non-revoking successor already required this verified receipt.
+        state = "revoked" if successor.get("supersedes") else (
+            "received" if successor or _receipt(deck, packet) else "pending")
+        result.append(dict(packet_id=packet["packet_id"], build_id=packet["build_id"],
+                           render_id=packet["render_id"], critic=packet["critic"],
+                           required_pages=packet["required_pages"], state=state,
+                           reason=successor.get("reason")))
+    return result
 
 
 def concrete(value):
@@ -35,7 +128,7 @@ def classification(issue, pages):
             or any(type(p) is not int or p not in pages for p in scope)
             or len(set(scope)) != len(scope) or (code == "SEMANTIC" and len(scope) < 2)):
         raise ValueError("invalid page group")
-    return scope, _severity(issue, code, "open", candidate=True)
+    return scope, issue_severity(issue, code, "open", candidate=True)
 
 
 def _inspect(deck, packet, event):
@@ -104,24 +197,21 @@ def keep_unparsed_images(deck, packet, event):
     """Retain the originals a later isolated reviewer needs to clarify a broken reply."""
     if not _inspect(deck, packet, event)["errors"]:
         return
-    from scripts.approvals import local
-    from scripts.fetch_media import _atomic_write_bytes
-    from scripts.release_evidence import file_digest
     for page in packet["page_facts"]:
         target = local(root(deck) / "originals" / (page["png_sha256"] + ".png"))
         if not target.exists():
             source = local(deck / "05_qa" / page["png_path"])
-            _atomic_write_bytes(target, source.read_bytes())
+            write_asset_bytes(target, source.read_bytes())
         if file_digest(target) != page["png_sha256"]:
             raise ValueError("Changed original PNG during observation archive")
 
 
 def history(deck):
     """All received messages, including unscored, replaced and unparseable replies."""
-    result = []
-    for entry in _history(deck):
+    result, receipts = [], {}
+    for entry in _history(deck, receipts=receipts):
         packet = entry["packet"]
-        event = _receipt(deck, packet)
+        event = receipts.pop(packet["packet_id"], None) or _receipt(deck, packet)
         if entry.get("observation_sha256") and digest(event) != entry["observation_sha256"]:
             raise ValueError(f"Missing or changed observation receipt {packet['packet_id']}")
         if event:
@@ -148,3 +238,21 @@ def validate_submission(deck, packet, event, review):
         for check in row.get("red_lines", {}).values():
             if not concrete(check.get("evidence")):
                 raise ValueError(f"Unsubstantiated observation on page {row['slide_number']}")
+
+
+def require_receipt(deck, packet, review):
+    batch = next((r for r in _history(deck) if r["packet"] == packet), None)
+    if not batch:
+        raise ValueError("Missing independent review receipt")
+    _require_committed_receipt(deck, batch, review)
+
+
+def _require_committed_receipt(deck, batch, review):
+    packet = batch["packet"]
+    event = _receipt(deck, packet)
+    if (not event or review.get("observation_id") != event["id"]
+            or batch.get("observation_sha256") != digest(event)):
+        raise ValueError("Missing independent review receipt")
+    if timestamp(review["reviewed_at"]) < timestamp(event["at"]):
+        raise ValueError("Review predates independent reply")
+    validate_submission(deck, packet, event, review)

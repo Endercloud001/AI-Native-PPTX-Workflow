@@ -330,9 +330,9 @@ def _delete_candidate(root: Path, candidate: CleanCandidate) -> None:
             raise CleanError("Refusing redirected render marker")
         if marker.is_file():
             if __package__:
-                from .approvals import atomic
+                from .project_io import atomic
             else:
-                from approvals import atomic
+                from project_io import atomic
             atomic(marker, {"render_id": None, "status": "cleaned"})
     if candidate.entry_type == "dir":
         if sys.version_info >= (3, 12):

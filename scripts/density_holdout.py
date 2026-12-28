@@ -18,7 +18,7 @@ from pptx.exc import PythonPptxError
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.approvals import atomic, local, timestamp
+from scripts.project_io import atomic, local, timestamp
 from scripts.contract_versions import schema_dir
 from scripts.density import native_density
 

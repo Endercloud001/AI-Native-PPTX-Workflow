@@ -332,9 +332,9 @@ def fix_cjk_font_bindings(
             raise
     try:
         if __package__:
-            from .publish_pair import replace_with_retry
+            from .project_io import replace_with_retry
         else:
-            from publish_pair import replace_with_retry
+            from project_io import replace_with_retry
         replace_with_retry(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)
@@ -412,57 +412,38 @@ def convert_svgs_to_native_pptx(
     resolved_output.parent.mkdir(parents=True, exist_ok=True)
     root = Path(resource_root).resolve() if resource_root else resolved_svgs[0].parent
 
-    # On Windows, builder.py unpacks OOXML inside output_path.parent/.pptx-build-<pid>-<uuid>/
-    # which can exceed the 260-char MAX_PATH limit when output_path is deeply nested.
+    def convert(target):
+        create_pptx_with_native_svg(
+            svg_files=resolved_svgs,
+            output_path=target,
+            resource_root=root,
+            notes=notes,
+            enable_notes=bool(notes),
+            use_native_shapes=use_native_shapes,
+            use_compat_mode=use_compat_mode,
+            pptx_structure=pptx_structure,
+            transition=transition,
+            transition_duration=transition_duration,
+            animation=animation,
+            animation_trigger=animation_trigger,
+            animation_config=animation_config,
+            verbose=verbose,
+            **kwargs,
+        )
+        if spec_fonts is not None:
+            fix_cjk_font_bindings(
+                target, spec_fonts, installed_fonts, svg_files=resolved_svgs
+            )
+
+    # Keep generated OOXML paths below MAX_PATH on Windows.
     if os.name == "nt" and len(str(resolved_output.parent)) > _WIN_SAFE_PARENT_MAX_LEN:
         stage_dir = Path(tempfile.mkdtemp(prefix="s_", dir=str(_pick_short_stage_base())))
-        stage_out = stage_dir / "out.pptx"
         try:
-            create_pptx_with_native_svg(
-                svg_files=resolved_svgs,
-                output_path=stage_out,
-                resource_root=root,
-                notes=notes,
-                enable_notes=bool(notes),
-                use_native_shapes=use_native_shapes,
-                use_compat_mode=use_compat_mode,
-                pptx_structure=pptx_structure,
-                transition=transition,
-                transition_duration=transition_duration,
-                animation=animation,
-                animation_trigger=animation_trigger,
-                animation_config=animation_config,
-                verbose=verbose,
-                **kwargs,
-            )
-            if spec_fonts is not None:
-                fix_cjk_font_bindings(
-                    stage_out, spec_fonts, installed_fonts, svg_files=resolved_svgs
-                )
+            stage_out = stage_dir / "out.pptx"
+            convert(stage_out)
             shutil.copyfile(stage_out, resolved_output)
         finally:
             shutil.rmtree(stage_dir, ignore_errors=True)
-        return resolved_output
-
-    create_pptx_with_native_svg(
-        svg_files=resolved_svgs,
-        output_path=resolved_output,
-        resource_root=root,
-        notes=notes,
-        enable_notes=bool(notes),
-        use_native_shapes=use_native_shapes,
-        use_compat_mode=use_compat_mode,
-        pptx_structure=pptx_structure,
-        transition=transition,
-        transition_duration=transition_duration,
-        animation=animation,
-        animation_trigger=animation_trigger,
-        animation_config=animation_config,
-        verbose=verbose,
-        **kwargs,
-    )
-    if spec_fonts is not None:
-        fix_cjk_font_bindings(
-            resolved_output, spec_fonts, installed_fonts, svg_files=resolved_svgs
-        )
+    else:
+        convert(resolved_output)
     return resolved_output

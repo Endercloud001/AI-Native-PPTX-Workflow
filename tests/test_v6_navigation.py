@@ -110,7 +110,7 @@ def test_documented_routes_reach_real_cli_help():
         "template_onboard.py refresh-brand": {"--json"},
         "build_pptx.py": {"--pilot", "--auto-repair"},
         "review_packet.py": {"--author", "--critic", "--coordinator", "--isolation", "--can-view",
-                             "--observe-file", "--comparison-binding", "--compare-file"},
+                             "--observe-file", "--inspect", "--comparison-binding", "--compare-file"},
         "render_qa.py": {"--record-review", "--render-id", "--review-file", "--status"},
         "recover_delivery.py": {"--json"},
         "history.py": set(),
