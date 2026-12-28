@@ -181,3 +181,24 @@ def test_extra_value_on_anchor_row_is_distinct_from_a_page_or_table_locator(tmp_
         "| K01 | 已完成 50%，实际 93% | 首周 | [S01] p. 3, table 2 | 第二节 |", encoding="utf-8"
     )
     assert any("ANCHOR_MISMATCH" in err and "93%" in err for err in _audit(tmp_path, outline)["errors"])
+
+
+@pytest.mark.parametrize(("column","source","ok"), [
+    ("位置","[S01]",True), ("限制条件","[S01]",False),
+    ("位置","[S02]",False), ("unclear","[S01]",False)])
+def test_anchor_columns_are_scoped_to_each_table(tmp_path, column, source, ok):
+    anchor = (f"| 来源 | ID | 事实 | {column} |\n|---|---|---|---|\n"
+              f"| {source} | K01 | 已完成 50% \\| S01 | 第 12 节 |\n\n"
+              "ID | Source | Fact | Locator\n---|---|---|---\nK02 | S01 | 进度 | 45")
+    outline = _project(tmp_path, anchor=anchor)
+    claims = outline["slides"][0]["required_claims"]
+    claims.append(dict(claims[0], claim_id="K02", statement="进度", locator="进度", numbers=[]))
+    errors = _audit(tmp_path, outline)["errors"]
+    assert (not errors) == ok, errors
+    if column == "unclear":
+        assert "column 4" in str(errors)
+
+
+def test_legacy_source_quotes_an_entire_table_row(tmp_path):
+    anchor = "ID|Fact|Source and locator|Intended section\n---|---|---|---\nK01|已完成 50%|[S01] “|a|b|”|第 2 节"
+    assert not _audit(tmp_path, _project(tmp_path, anchor=anchor))["errors"]

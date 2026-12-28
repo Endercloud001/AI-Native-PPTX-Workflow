@@ -40,17 +40,62 @@ def _occurrences(body, locator):
     return {n: Counter(_numbers(part)) for n, part in enumerate(locator.splitlines(), start)}
 
 
+_HEADERS = {
+    "id": {"id", "claim id", "claim_id", "编号", "事实编号", "事实id"},
+    "fact": {"fact", "finding", "statement", "exact value or finding", "事实", "事实陈述",
+             "结论", "发现", "数值", "unit, scope, period, qualifications", "unit", "scope",
+             "period", "qualifications", "limitations", "version", "单位", "时间", "版本",
+             "范围", "限定", "限制", "限制条件", "限定条件", "单位、范围、时间、限定条件"},
+    "source": {"source", "source id", "source_id", "source and locator", "来源",
+               "来源id", "来源与定位", "来源及定位"},
+    "locator": {"locator", "位置", "定位", "章节", "原文位置", "页码", "intended section",
+                "目标章节", "使用章节", "拟用章节"},
+}
+
+
 def _anchor_rows(anchor, ids, errors):
-    """Read one ID per fact row. Source locators and section names are not facts."""
+    """Keep legacy rows positional. A Markdown separator scopes a header to one table."""
     records = {}
-    for line in anchor.splitlines():
-        cells = [part.strip() for part in line.strip().strip("|").split("|")]
+    def split(line):
+        # Historical sources quote entire table rows inside Chinese quotation marks.
+        raw = line.strip().removeprefix("|").removesuffix("|")
+        raw = re.sub(r"“[^”\n]*”", lambda m: m[0].replace("|", r"\|"), raw)
+        return [part.strip().replace(r"\|", "|") for part in re.split(r"(?<!\\)\|", raw)]
+
+    rows = [split(line) for line in anchor.splitlines()]
+    header = None
+    for i, cells in enumerate(rows):
+        if len(cells) < 2:
+            header = None
+            continue
+        if i+1 < len(rows) and all(re.fullmatch(r":?-+:?", v) for v in rows[i+1]):
+            header = [next((k for k, names in _HEADERS.items()
+                            if v.strip("* ").casefold() in names), None) for v in cells]
+            if "id" not in header and not any(v in ids for row in rows[i+2:i+3] for v in row):
+                header = None  # Other tables, e.g. visual research terminology.
+                continue
+            for j, label in enumerate(header):
+                if not label:
+                    errors.append(f"ANCHOR: row {i+1} column {j+1} unknown header {cells[j]!r}")
+            if (header.count("id") != 1 or header.count("source") != 1 or "fact" not in header
+                    or len(rows[i+1]) != len(header)):
+                errors.append(f"ANCHOR: row {i+1} needs ID, fact and source columns")
+                header = None
+            continue
+        if all(re.fullmatch(r":?-+:?", v) for v in cells):
+            continue
+        if header:
+            if len(cells) != len(header):
+                errors.append(f"ANCHOR: row {i+1} expected {len(header)} columns")
+                continue
+            cells = [cells[header.index("id")], *[v for k,v in zip(header,cells) if k=="fact"],
+                     cells[header.index("source")]]
         cid = cells[0].strip("* ")
         if cid not in ids and not re.fullmatch(r"K\d+[\w-]*", cid):
             continue
         if cid not in ids or cid in records:
-            errors.append(f"ANCHOR: unassigned or duplicate fact {line!r}")
-        records[cid] = cells
+            errors.append(f"ANCHOR: unassigned or duplicate fact row {i+1}: {cells!r}")
+        records[cid] = (cells, bool(header))
     return records
 
 
@@ -79,8 +124,11 @@ def _check_claims(outline, bodies, anchor, errors):
             unsupported = Counter(_numbers(claim["statement"])) - original
             if unsupported:
                 errors.append(f"CLAIM_NUMBER: {name} statement adds {list(unsupported)}")
-            cells = records.get(cid, [])
-            source_col = next((i for i, cell in enumerate(cells) if _has_id(cell, ref)), None)
+            cells, named = records.get(cid, ([], False))
+            if named:
+                source_col = -1 if _has_id(cells[-1], ref) else None
+            else:
+                source_col = next((i for i, cell in enumerate(cells) if _has_id(cell, ref)), None)
             fact = " | ".join(cells[1:source_col])
             actual = Counter(_numbers(fact))
             matches = wanted <= actual if wanted else locator in fact or claim["statement"] in fact

@@ -229,3 +229,53 @@ def test_swapping_evidence_after_display_stops_approval(project, upstream, capsy
         path.write_bytes(path.read_bytes() + b" ")
     assert a.main(["approve-1", str(deck), "--snapshot", shown["snapshot"], "--event", "eventSwap"]) == 1
     assert not a.read(op)["approved_by_user"]
+
+
+def test_risk_ranking_matches_exhaustive_and_preserves_manual_ties():
+    from itertools import combinations
+    import random
+    from scripts.template_duties import select_pilot
+    rng = random.Random(69)
+    for n in range(3, 11):
+        for _ in range(30):
+            pages = list(range(1,n+1))
+            risk = {i:rng.randrange(4) for i in pages}
+            duties = [set(rng.sample(pages, rng.randint(1,n))) for _ in range(rng.randrange(7))]
+            outline = {"slides":[dict(slide_number=i, density="high" if risk[i] else "low",
+                                     page_type="content", required_claims=[{}]*risk[i]) for i in pages],
+                       "visual_strategy":{"pilot_policy":"representative","template_duties":[
+                           dict(duty_id=str(j), target_slides=list(t), required=True) for j,t in enumerate(duties)]}}
+            def score(g):
+                return (sum(bool(t.intersection(g)) for t in duties), sum(risk[i]>0 for i in g),
+                        sum(risk[i] for i in g), -len(g))
+            expected = max((g for k in range(2,min(n,4)) for g in combinations(pages,k)),key=score)
+            assert select_pilot(outline)["pilot_slides"] == list(expected)
+    outline = {"slides":[dict(slide_number=i) for i in range(1,10001)]}
+    assert select_pilot(outline)["pilot_slides"] == [1,2]
+    outline["slides"][-1].update(page_type="content",density="high")
+    assert select_pilot(outline)["pilot_slides"] == [1,10000]
+    assert select_pilot(outline,[1,2])["pilot_slides"] == [1,2]
+
+
+
+def test_show_rejects_failed_probe_or_changed_input_before_display(project, capsys, monkeypatch):
+    from scripts import comparison_evidence as ce
+    deck, op, sp, data = project
+    setup_duties(deck, data, a.read(sp), "strict_template")
+    root = deck / "06_output/review/gate1"
+    initial = {f: (root/f).read_bytes() if (root/f).exists() else None for f in ["current.json", "display.json"]}
+
+    def fail(paths):
+        assert len(paths) == 1
+        raise ValueError("REFERENCE_CONVERSION fixture")
+
+    def modify(paths):
+        assert len(paths) == 1
+        paths[0].write_bytes(paths[0].read_bytes() + b" ")
+
+    for probe, message in [(fail, "REFERENCE_CONVERSION"), (modify, "changed")]:
+        monkeypatch.setattr(ce, "probe_originals", probe)
+        assert a.main(["show-1", str(deck)]) == 1
+        assert message in capsys.readouterr().out
+        for f, previous in initial.items():
+            assert ((root/f).read_bytes() if (root/f).exists() else None) == previous

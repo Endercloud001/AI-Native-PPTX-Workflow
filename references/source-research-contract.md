@@ -157,7 +157,7 @@ Constraints for the slot:
 
 After ingestion, write this UTF-8 sheet by hand for **every deck**, including local-only
 work. Never feed it to `ingest.py`, assign it an SNN or cite it in `source_refs`.
-Select **5–10** distinct, indispensable quantitative findings or literature claims.
+Select every indispensable quantitative finding or literature claim. Five to ten is an example. Cite exact product versions and limitations at the relevant passage. A homepage alone leaves an unresolved difference.
 Retain units, denominator, period, population and uncertainty where applicable.
 For a literature claim, preserve the authors' scope and the exact finding. If evidence
 is thin, verify primary sources within the user's scope and report remaining gaps to
@@ -166,7 +166,7 @@ the Coordinator. Never invent numbers or split one claim into filler rows to rea
 ```markdown
 # Key facts — <deck title>
 
-## Must retain (5–10 rows)
+## Must retain (one row per claim)
 | ID | Exact value or finding | Unit, scope, period, qualifications | Source and locator | Intended section |
 | --- | --- | --- | --- | --- |
 | K01 | <value and metric> | <unit, denominator, population, dates> | [S01] p. <page>, table <n> | <section> |
@@ -247,3 +247,5 @@ Check paraphrases, scope, units, populations and limitations against the origina
 For example, identical percentages in two populations do not establish that the
 populations are comparable. Carry each approved claim into the intended slide's
 `blocks[].content` for the Critic to inspect against the anchor sheet.
+
+Use an independent Locator or 位置 column for section numbers. Keep factual numbers in Fact, Unit, Scope, Period or Limitations. Put the source ID in Source. Escape literal pipes as \|.

@@ -29,40 +29,50 @@ def pilot_sizes(page_count):
     return range(2, min(4, page_count))
 
 
-def _best_sample(pages, targets):
-    options = (group for count in pilot_sizes(len(pages)) for group in combinations(pages, count))
-    # A page covers the same duties in every combination. Score candidates
-    # without materializing full evidence for every pair and triple.
+def _best_sample(pages, targets, risk):
     masks = dict.fromkeys(pages, 0)
     for bit, nums in enumerate(targets.values()):
         for n in nums:
             if n in masks:
                 masks[n] |= 1 << bit
-    best, score = None, -1
-    for group in options:
-        mask = 0
-        for n in group:
-            mask |= masks[n]
-        if mask.bit_count() > score:
-            best, score = group, mask.bit_count()
-        if score == len(targets):
-            break
+    # At most three representatives with the same coverage can ever be useful.
+    buckets = {}
+    for n in pages:
+        bucket = buckets.setdefault(masks[n], [])
+        bucket.append(n)
+        bucket.sort(key=lambda i: (risk[i], -i), reverse=True)
+        del bucket[3:]
+    candidates = sorted(i for bucket in buckets.values() for i in bucket)
+    best, score = None, (-1,)
+    for size in pilot_sizes(len(pages)):
+        for group in combinations(candidates, size):
+            mask = 0
+            for n in group:
+                mask |= masks[n]
+            rank = (mask.bit_count(), sum(risk[n][0] for n in group),
+                    sum(risk[n][1] for n in group))
+            if rank > score:
+                best, score = group, rank
     if best is None:
         raise ValueError("A pilot needs two original pages and a remaining page")
-    return best, score
+    return best, score[0]
 
 
 def select_pilot(outline, selected=None):
-    """Maximize distinct duties, then prefer fewer and earlier pages. Manual ties are valid."""
+    """Maximize distinct duties, then prefer high-density content, claims, fewer and earlier pages. Manual ties are valid."""
     pages = sorted(s["slide_number"] for s in outline["slides"])
     rows = duties(outline)
     targets = _targets(rows)
     policy = outline.get("visual_strategy", {}).get("pilot_policy", "strict")
     if policy not in ("strict", "representative"):
         raise ValueError(f"Unknown pilot policy: {policy!r}")
+    risk = {s["slide_number"]: (1, len(s.get("required_claims", [])))
+            if s.get("density") == "high" and s.get("page_type", "content") in
+            {"content", "comparison", "data_chart", "timeline", "summary"} else (0, 0)
+            for s in outline["slides"]}
     manual = selected is not None
     if not manual:
-        selected, _ = _best_sample(pages, targets)
+        selected, _ = _best_sample(pages, targets, risk)
     elif (len(selected) not in pilot_sizes(len(pages)) or len(set(selected)) != len(selected)
           or any(type(n) is not int or n not in pages for n in selected)):
         raise ValueError("Use a proper subset of 2–3 distinct approved original pages for the pilot")
@@ -72,7 +82,7 @@ def select_pilot(outline, selected=None):
                   missing=missing, next_step="prepare_pilot")
     if policy == "representative":
         if missing and manual:
-            best, score = _best_sample(pages, targets)
+            best, score = _best_sample(pages, targets, risk)
             if len(result["covered"]) < score:
                 raise ValueError(f"Pilot coverage below maximum. Try pages {list(best)}.")
         sampled = {(key, n) for key, numbers in hits.items() for n in numbers}
