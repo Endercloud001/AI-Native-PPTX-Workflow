@@ -11,11 +11,11 @@ description: >-
 
 “制作一份 PPT”即可启动。缺主题和材料时只问要讲什么。有主题就直接开始，自动取项目名、选择合理的受众和篇幅，在大纲展示假设。不要让用户选版本、准备命令、校准文件或签名。正常只等两次反馈。
 
-Run in order from the repository root. In PowerShell set `$py = ".\.venv\Scripts\python.exe"` and `$d = "decks\<slug>"` with the target slug. Run each command separately and stop on any error. Use `--help` after the script and any subcommand. Write JSON and SVG as UTF-8.
+Run in order from the repository root. In PowerShell set `$py = ".\.venv\Scripts\python.exe"` and `$d = "decks\<slug>"` with the target slug. Save raw output, exit code and business status separately before dependent writes. Stop on the first failure. See references/workflow-commands.md. Use `--help` after the script and any subcommand. Write JSON and SVG as UTF-8.
 - **Single-Deck Isolation** — work inside `$d`. Never inspect or copy anything from `decks/<other>/`. Treat designated template sources as read-only.
 - **Gate-Pause Discipline** — at either gate end your turn immediately after presenting. No polling, timers or background work across the pause. Only a later explicit user decision can advance that snapshot.
 - **Coordinator** alone handles user contact, shared files, `--update-spec`, builds, renders and review records. Roles, serial fallback and isolated review follow `references/orca-parallel-guide.md`.
-- **Resume** with `scripts/recover_delivery.py $d --json`. Follow `next_step` and `blockers`. For historical tools use `scripts/history.py 1.2` with the actual version and `references/history-v6.md`. New decks use V6 (1.3) and local records per `references/candidate-v6.md`. Preserve existing versions and evidence policies.
+- **Resume** with `scripts/recover_delivery.py $d --json`. Follow next_step, blockers and recovery_guide. Before revisions, inventory the project with scripts/project_artifacts.py inventory $d --purpose revision --json. Protect manual edits and reuse all unchanged inputs. For historical tools use `scripts/history.py 1.2` with the actual version and `references/history-v6.md`. New decks use V6 (1.3) and local records per `references/candidate-v6.md`. Preserve existing versions and evidence policies.
 
 ## Stage 1 — Research and optional template selection
 
@@ -25,8 +25,8 @@ The Researcher follows `references/source-research-contract.md`. For local files
 & $py scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
 ```
 
-Verify `01_sources/manifest.json`. Supplement a single document unless restricted to that source. Record 5–10 indispensable anchors, locators, units, conditions and terminology in `01_sources/KEY_FACTS_ANCHOR.md`.
-With no template, continue directly. For designated templates, inspect each original and follow `references/template-preselection.md` before drafting. Prepare missing geometry yourself in the deck, calibrate, preselect across sources and bind visible page duties per `references/duties-gate1.md`. Record any unmet requirements.
+Verify `01_sources/manifest.json`. Supplement a single document unless restricted to that source. Record all indispensable anchors (5–10 is an example), locators, units, conditions and terminology in `01_sources/KEY_FACTS_ANCHOR.md`.
+With no template, continue directly. For designated templates, inspect the page overview first, expand only selected elements and follow `references/template-preselection.md` before drafting. Prepare missing geometry yourself in the deck, calibrate, preselect across sources and bind visible page duties per `references/duties-gate1.md`. Record any unmet requirements.
 
 ## Stage 2 — Outline and first decision
 
@@ -67,7 +67,7 @@ Inherit the outline schema_version in `03_spec.json` using `contracts/v1.3/spec.
 & $py scripts\validate.py qa $d --for-review --json
 ```
 
-**Pre-Gate Critic Pass** — Bind a fresh read-only Independent Critic via `scripts/review_packet.py $d --author <author> --critic <critic> --coordinator <coordinator> --isolation fresh_read_only --can-view --viewer-brief --json` with actual session IDs after confirming viewing capability. Send only `viewer` to the Critic. Keep `coordinator.packet_path` for scoring. See `references/critic-dispatch.md` for signed and legacy routes. Archive the unedited reply via `--observe-file <file> --inspect`. Check every returned page and require `ready`. Use `--observations` for prior findings. Collect `--compare-file` when required. Copy `event_id` to `observation_id` and packet fields per `references/workflow-commands.md`. Follow the five red lines and eight checks in `references/failure-modes-checklist.md`. Inspect real PNGs, check original page numbers and anchor coverage. Without an independent viewer keep review pending.
+**Pre-Gate Critic Pass** — Bind a fresh read-only Independent Critic via `scripts/review_packet.py $d --author <author> --critic <critic> --coordinator <coordinator> --isolation fresh_read_only --can-view --viewer-brief --json` with actual session IDs after confirming viewing capability. Send only the viewer and classification instructions. Forward viewer.page_facts unchanged. Keep `coordinator.packet_path` for scoring. See `references/critic-dispatch.md` for signed and legacy routes. Prefer --observe-session with --host and --inspect for local records. Label file fallback --observe-file <file> --provenance transcribed --inspect. Check every returned page and require `ready`. Use `--observations` for prior findings. Collect --compare-session or a labeled --compare-file when required. Copy `event_id` to `observation_id` and packet fields per `references/workflow-commands.md`. Follow the five red lines and eight checks in `references/failure-modes-checklist.md`. Inspect real PNGs, check original page numbers and anchor coverage. Without an independent viewer keep review pending.
 The Coordinator separately checks `05_qa/qa_report.json`, `static_warnings`, `contact_sheet.png` and the required `pages/` PNGs. Record findings with `--record-review` using the current render ID and review file per `references/issue-history.md`. The frozen checklist's legacy writing examples do not apply to registered renders.
 Inspect every pilot and map all remaining anchors to the spec. Complete internal review, fix blockers and repeat validation, build, rendering and independent inspection after changes. Only then run `scripts/approvals.py show-2 $d`.
 
@@ -96,4 +96,4 @@ Only the Coordinator requests `passed` with `--record-review` on a reviewed fina
 & $py scripts\recover_delivery.py $d --json
 ```
 
-Deliver only the verified current package when recovery reports `deliver`. After delivery preview `scripts/clean.py --deck "<slug>"` before any `--apply`.
+Deliver only the verified current package when recovery reports `deliver`. Give the editable PPTX first, project location next, then evidence gaps and requested materials. Keep the project. Never automatically call scripts/clean.py. Skip nested slugs. Explicit --apply invalidates QA.

@@ -62,3 +62,10 @@ $d = "decks\〈项目名〉"
 ```
 
 自动结果仅说明命令能否找到、参数是否存在。真人首次操作耗时、翻查实现次数和返工成本需单独做配对观察。基线翻查次数为零时只检查是否新增翻查。
+
+
+## V6.9 execution
+
+Record raw output before parsing, immediately capture $LASTEXITCODE and inspect the business status. Stop dependent writes on failure. A nonzero --select-pilot can carry reselection instructions. A successful --inspect can still require same-render clarification. After a parse failure query --status and the original packet ID before any reassignment. Do not request a new packet just to recover a lost response. Forward viewer.page_facts without retyping hashes. Preserve nonblocking media and density warnings for visual review. Never fetch a photo just to silence a warning.
+
+Inherit LOCALAPPDATA in subprocesses. Time process launch, measurement and layout selection separately. Check missing body input before diagnosing fonts. Keep the first error. A nested slug is ineligible for clean.py. Never retry without --deck. Explicit --apply invalidates QA.
