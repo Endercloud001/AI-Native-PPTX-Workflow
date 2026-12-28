@@ -203,6 +203,18 @@ def main():
                          help="Dispatch to a fresh local image viewer. Use session IDs as identities.")
     command.add_argument("--observe-file", type=Path, help="Verbatim independent JSON with packet_id and context")
     command.add_argument("--compare-file", type=Path, help="Verbatim comparison JSON also echoing opened_at")
+    command.add_argument("--observe-session")
+    command.add_argument("--compare-session")
+    command.add_argument("--verify-raw", type=Path)
+    command.add_argument("--historical-viewer")
+    command.add_argument("--historical-observe-session")
+    command.add_argument("--amend-session")
+    command.add_argument("--supplement-session")
+    command.add_argument("--manual-adjudication", help="Verbatim local user decision JSON")
+    parser.add_argument("--packet-id")
+    parser.add_argument("--kind", choices=["observation", "comparison"])
+    parser.add_argument("--host", choices=["dsh", "orca"])
+    parser.add_argument("--provenance", choices=["transcribed"])
     command.add_argument("--binding", action="store_true", help="Prepare the trusted reviewer event binding")
     command.add_argument("--event", help="Verified reviewer assignment ID")
     command.add_argument("--status", action="store_true", help="List review dispatch history")
@@ -222,16 +234,38 @@ def main():
     args = parser.parse_args()
     deck = args.deck.resolve()
     try:
-        if args.inspect and not (args.observe or args.observe_file):
+        session = (args.observe_session or args.compare_session or args.amend_session
+                   or args.supplement_session or args.historical_observe_session)
+        if bool(session) != bool(args.host):
+            raise ValueError("Supply --host with a session source only")
+        if args.provenance and not (args.observe_file or args.compare_file):
+            raise ValueError("Transcription applies to file receipts only")
+        if args.inspect and not (args.observe or args.observe_file or args.observe_session):
             raise ValueError("--inspect requires --observe or --observe-file")
         if args.viewer_brief and not (args.can_view or args.event):
             raise ValueError("--viewer-brief requires --can-view or --event")
-        if args.select_pilot:
+        source = (args.host, session) if session else None
+        if args.historical_viewer:
+            from scripts.critic_packets import historical_dispatch
+            result = historical_dispatch(deck, args.packet_id, args.historical_viewer)
+        elif args.historical_observe_session:
+            from scripts.critic_packets import historical_receive
+            result = historical_receive(deck, args.packet_id, source)
+        elif args.amend_session or args.supplement_session or args.manual_adjudication:
+            from scripts.critic_packets import follow_up
+            result = follow_up(deck, args.packet_id, "supplement" if args.supplement_session else "amendment",
+                               source=source, decision=args.manual_adjudication)
+        elif args.verify_raw:
+            from scripts.critic_packets import verify_raw
+            result = verify_raw(deck, args.packet_id, args.kind, args.verify_raw)
+        elif args.select_pilot:
             from scripts.template_duties import select_pilot
             result = select_pilot(read(deck / "02_outline.json"))
         elif args.status:
             from scripts.critic_observations import status
             result = status(deck)
+            if args.packet_id:
+                result = [p for p in result if p["packet_id"] == args.packet_id]
         elif args.observations:
             from scripts.critic_observations import history
             result = history(deck)
@@ -243,12 +277,12 @@ def main():
             elif args.comparison_binding:
                 from scripts.template_comparison import open_comparison
                 result = open_comparison(deck, report)
-            elif args.compare or args.compare_file:
+            elif args.compare or args.compare_file or args.compare_session:
                 from scripts.template_comparison import receive_comparison
-                result = receive_comparison(deck, report, args.compare, reply_file=args.compare_file)
-            elif args.observe or args.observe_file:
+                result = receive_comparison(deck, report, args.compare, reply_file=args.compare_file, source=source)
+            elif args.observe or args.observe_file or args.observe_session:
                 result = critic_packets.receive(deck, report, args.observe, reply_file=args.observe_file,
-                                                inspect=args.inspect)
+                                                inspect=args.inspect, source=source)
             else:
                 result = bind_review(deck, report, args.critic, args.author,
                                      args.coordinator, args.isolation, event_id=args.event,

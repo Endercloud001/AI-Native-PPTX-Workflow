@@ -8,12 +8,25 @@
 
 ```powershell
 & $py scripts/review_packet.py $d --author $authorId --critic $viewerId --coordinator $ownerId --isolation fresh_read_only --can-view --viewer-brief --json
-& $py scripts/review_packet.py $d --observe-file "$d/first.json" --inspect --json
+& $py scripts/review_packet.py $d --observe-session $viewerId --host orca --inspect --json
 ```
 
-第一条准备原页参考图并保存完整派发包。只把 `viewer` 和对应的[只读附件](orca-parallel-guide.md)交给独审。联系表、锚点和 `page_facts[].png_path` 相对项目目录，检查表相对仓库根目录。首轮只给规格摘要，屏蔽原版和评分。独审自行打开联系表及每张原图，按下文 pages 格式回复 JSON，顶层原样带回 packet_id 和 context。
+第一条准备原页参考图并保存完整派发包。只把 `viewer`、`instructions` 分类提示和对应的[只读附件](orca-parallel-guide.md)交给独审。联系表、锚点和 `page_facts[].png_path` 相对项目目录，检查表相对仓库根目录。首轮只给规格摘要，屏蔽原版和评分。独审自行打开联系表及每张原图，按下文 pages 格式回复 JSON，顶层原样带回 packet_id 和 context。
 
-主控保留 `coordinator`，按 `packet_path` 从项目内读取完整包用于评分，核对本轮 packet_id、render_id 及 pending_ids。省略 `--viewer-brief` 仍直接返回完整包。保存完整原话至 first.json 后执行第二条。逐页检查本轮返回的 pages、findings 和 errors，仅在状态 ready 时继续。把 event_id 填入主控 review.json 的 observation_id。若 `coordinator.reference_sha256` 非空，必须再执行[第二轮对照](template-comparison.md)。每次重建重新渲染，再派新的隔离上下文。改派在第一条追加 `--supersedes <原 packet_id> --reason "改派原因"`。本地记录只证明内容绑定，真实隔离由宿主负责。
+主控保留 `coordinator`，按 `packet_path` 从项目内读取完整包用于评分，核对本轮 packet_id、render_id 及 pending_ids。省略 `--viewer-brief` 仍直接返回完整包。先保存第一条的完整返回和退出码。解析失败时运行 `--status --packet-id <id>` 核对是否已经派发，禁止因二次加工失败而申请新包。原样传递 `viewer.page_facts`，独审自行填入实际查看尺寸。逐页检查本轮返回的 pages、findings 和 errors，仅在状态 ready 时继续。把 event_id 填入主控 review.json 的 observation_id。若 `coordinator.reference_sha256` 非空，必须再执行[第二轮对照](template-comparison.md)。每次重建重新渲染，再派新的隔离上下文。改派在第一条追加 `--supersedes <原 packet_id> --reason "改派原因"`。本地记录只证明内容绑定，真实隔离由宿主负责。
+
+### 宿主来源与缺证
+
+项目内的 `local` 原答优先从实际子任务收取。dsh 传 `--host dsh`，使用可选的 Python `zstandard` 解码器，Orca 使用只读 journal。收件时用精确会话 ID、包编号、阶段与时间窗核实，多个候选、截断和不匹配分别报错。首轮只收逐页观察。模板二读先用 `--comparison-binding` 开启，再用 `--compare-session $viewerId --host orca` 收件。配额耗尽后保留同一开启时间，原审可恢复时续收，不能获取原答时显式改派并重新完成两读。已知越界或两份原文冲突时保留记录并改派。宿主未完整记录上下文继承或间接读取时，披露 `unknown`。严禁把未经证实的上下文标作盲审通过。
+
+宿主不能提供可核实原文时，保留转录原件，使用以下命令。交付和展示时附 `evidence_summary`，分别报告两轮总数、已核对数、未核对数及差异。首次接入宿主日志会在本地项目的 `.workflow.json` 写入 `review_protocol=host-v1`，旧工具将拒绝该项目，须在识别该标记的版本继续。
+
+```powershell
+& $py scripts/review_packet.py $d --observe-file "$d/first.json" --provenance transcribed --inspect --json
+& $py scripts/review_packet.py $d --verify-raw "$d/first.json" --packet-id $packetId --kind observation --json
+```
+
+第二条只核对两份文本，可用于原件重放。数组顺序计入差异。仅换行或缩进不同会报告 `byte_difference`，此比较不能证明作者身份。每次保存工具返回、退出码和业务状态，`--inspect` 退出 0 也可能仍需整理。只有本轮就绪、无审计阻断、相关批次均完成整理、所需二读已收齐，才可评分。
 
 1.1 和 1.2 沿用旧命令，省去 --can-view、--viewer-brief 与独审事件收件，仍需独立看图与主控复看。
 
@@ -98,3 +111,13 @@ $people = @('--author','Maker','--critic','Reader','--coordinator','Owner','--is
 2. 单页 `SEMANTIC / P1` 误分类时，请原独审单独回传 `packet_id`、`context`、`issue_id`、`slide_number`、`original_code`、`code`、`severity` 和 `reason`。仅可更正为符合定义的 FM-05、FM-06 或 FM-07。有效分类、原页、原编号与既有 P0 不能借此改变。
 3. 在同次渲染上派一名新独审，先独立复读原图，再核对更正。新独审须在原页逐项复述全部发现，使用更正后的代码。在对应的 `clarifies` 条目内添加 `reclassifications` 数组，逐条附上原独审更正对象。若收件前报告分类冲突，核对原话后由独审重新提交，不能代写。
 4. 确认新包为 `ready`，完成模板对照，把两次审查共同确认的问题登记为 `open`。修订并重新构建、渲染后另派独审。复验的 `previous_event_sha256` 使用确认更正的**新包观察摘要**。原回执永久保留。
+
+
+### 本地两阶段更正与复验
+
+待整理时按 `recovery_guide` 保留同一轮渲染和完整原图。对仅有级别错误的项，同一代码提升到规定级别，仍须换上下文同图确认。旧的无效分类必须先更正，再修图。缺页或损坏则按原件补证。
+
+1. 只在需要改码时，由原审回复 `packet_id`、`context`、`first_sha256`（初读的 `event_sha256`）、`original_pngs`、`reason` 和逐条 `reclassifications`。主控使用 `--amend-session $oldId --host orca --packet-id $oldPacket` 收取。原审确实失联且用户已明确裁定范围时，才可把同样结构的用户原答交给 `--manual-adjudication $verbatim --packet-id $oldPacket`。这条记录只允许更正指定误码，不能批准、替代看图或结案。
+2. 新独审先独立看图、报告全部发现并封存初读。此时才向该独审提供更正或待复验清单。补充答复带新包 `packet_id`、`context`、新初读 `first_sha256`，另附 `clarifies` 或按原页号分组的 `rechecks` 对象。使用 `--supplement-session $newId --host orca --packet-id $newPacket` 收取。保留两个原文，任何不符都不能用重写原话修补。
+3. 旧渲染已覆盖时，先确定旧派发、原答和所有原图可核。用 `--historical-viewer $newId --packet-id $oldPacket` 取得专供澄清的原图清单，随后用 `--historical-observe-session $newId --host orca --packet-id $historicalPacket` 和上一项的补充入口。此路径不会变更当前批准和渲染，缺件时必须恢复原件，重画不能冒充原图。
+4. 每轮派审前主控先对照联系表、原页和警告，集中检查箭头压字、孤字换行、低对比、重复讲解与原模板承托。导航标记按含义判断。独审每轮仍按完整原页检查，包括与上一轮摘要相同的页面。未批准的视觉偏好不作必需职责。

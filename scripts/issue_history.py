@@ -8,10 +8,10 @@ from scripts.issue_ledger import load_ledger, issue_snapshot, parse_dispositions
 from scripts.render_evidence import check_render
 
 
-def unresolved_blockers(deck, report: dict) -> list[str]:
+def unresolved_blockers(deck, report: dict, *, candidate=None) -> list[str]:
     """Check every original page on 1.3, retaining the legacy scope for old reports."""
     try:
-        _, history = load_ledger(deck)
+        history = load_ledger(deck)[1] if candidate is None else candidate
         if report.get("schema_version") == "1.3":
             from scripts.critic_issues import blockers
             return blockers(Path(deck).resolve(), report, history)

@@ -49,9 +49,12 @@ def evidence_mode(deck):
     if not pin.exists() and not pin.is_symlink() and "evidence_mode" not in outline:
         return "signed"
     mode = outline.get("evidence_mode")
+    allowed = [dict(schema_version=DEFAULT, evidence_mode=mode)]
+    if mode == "local":
+        allowed.append(dict(schema_version=DEFAULT, evidence_mode=mode, review_protocol="host-v1"))
     if (mode not in ("signed", "local") or outline.get("schema_version") != DEFAULT
             or pin.resolve() != pin.absolute() or not pin.is_file()
-            or json.loads(pin.read_bytes()) != dict(schema_version=DEFAULT, evidence_mode=mode)):
+            or json.loads(pin.read_bytes()) not in allowed):
         raise ValueError("Missing or conflicting project evidence policy")
     return mode
 

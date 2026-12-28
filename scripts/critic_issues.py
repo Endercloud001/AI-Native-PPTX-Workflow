@@ -38,22 +38,28 @@ def record(deck, report, review):
     require_current(deck)
     with critic_lock(deck):
         validate_review(deck, report, review)
-        decisions = parse_dispositions(report, review)
-        path, data = load_ledger(deck)
-        messages = history(deck)
-        events = data["events"]
-        first_new = len(events)
-        for item in decisions.values():
-            if any(all(e.get(k) == value for k, value in item.items()) for e in events):
-                continue
-            item["recorded_at"] = now()
-            events.append(item)
-        active = _replay(messages, events, first_new=first_new)
-        scored = data.setdefault("scored", [])
-        current = messages[-1]["event_sha256"]
-        if len(events) > first_new or data["unresolved"] != active or current not in scored:
-            if current not in scored:
-                scored.append(current)
-            data["unresolved"] = active
-            save_ledger(path, data)
-        return issue_snapshot(report, active)
+        path, data, pages = prepare(deck, report, review)
+        save_ledger(path, data)
+        return pages
+
+
+def prepare(deck, report, review):
+    """Replay a candidate ledger without publishing any part of the score."""
+    decisions = parse_dispositions(report, review)
+    path, data = load_ledger(deck)
+    messages = history(deck)
+    events = data["events"]
+    first_new = len(events)
+    for item in decisions.values():
+        if any(all(e.get(k) == value for k, value in item.items()) for e in events):
+            continue
+        item["recorded_at"] = now()
+        events.append(item)
+    active = _replay(messages, events, first_new=first_new)
+    scored = data.setdefault("scored", [])
+    current = messages[-1]["event_sha256"]
+    if len(events) > first_new or data["unresolved"] != active or current not in scored:
+        if current not in scored:
+            scored.append(current)
+        data["unresolved"] = active
+    return path, data, issue_snapshot(report, active)

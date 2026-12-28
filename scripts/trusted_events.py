@@ -38,7 +38,7 @@ def authenticate(data, raw, signature):
     principal = f'{data["project"]}.{data["kind"]}.{data["actor"]}'
     result = subprocess.run([KEYGEN, "-Y", "verify", "-f", str(local(INBOX / "allowed_signers")),
                              "-I", principal, "-n", "ppt-workflow-" + CHANNEL, "-s", str(local(signature))],
-                            input=raw, capture_output=True)
+                            input=raw, capture_output=True, timeout=10)
     if result.returncode:
         raise ValueError("Unverified event signature or unauthorized actor")
 

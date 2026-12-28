@@ -340,6 +340,15 @@
         "observation_id"
       ],
       "properties": {
+        "evidence_summary": {
+          "type": "object",
+          "required": ["observation", "comparison"],
+          "additionalProperties": false,
+          "properties": {
+            "observation": {"type": "object"},
+            "comparison": {"type": "object"}
+          }
+        },
         "observation_id": {
           "type": "string",
           "pattern": "^[a-zA-Z0-9_-]{1,128}$"

@@ -1,0 +1,5 @@
+{
+  "observation_differences": [0, 0, 1, 0, 0, 0, 0, 53, null, 16, 51],
+  "pilot_findings": [["SEMANTIC", "P1"], ["FM-04", "P1"], ["FM-02", "P1"], ["FM-04", "P1"], ["FM-05", "P1"], ["SEMANTIC", "P1"], ["FM-07", "P1"]],
+  "interruption": ["dispatch", "first", "open_comparison", "quota_exhausted"]
+}
