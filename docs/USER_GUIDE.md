@@ -17,6 +17,9 @@
 ```powershell
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+# 开发及完整回归
+uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
+.\.venv\Scripts\python.exe -B -m pytest -q -ra tests
 # 未安装 uv 时可用标准 venv 备选：
 # python -m venv .venv
 # .\.venv\Scripts\pip.exe install -r requirements.txt

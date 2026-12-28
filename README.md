@@ -21,6 +21,9 @@
 # 1. 创建 Python 3.10+ 虚拟环境并安装依赖（推荐 uv；未安装 uv 时可用下方标准 venv 备选）
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+# 开发及完整回归
+uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
+.\.venv\Scripts\python.exe -B -m pytest -q -ra tests
 
 # 备选：使用 Python 标准 venv + pip（无需安装 uv）
 # python -m venv .venv

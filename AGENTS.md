@@ -11,7 +11,7 @@ Use `references/critic-dispatch.md` for each new isolated viewer, original obser
 ## Tech Stack & Environment
 
 - **OS / Shell**: Windows PowerShell 5.1+
-- **Python**: Repository shared virtual environment `.\.venv\Scripts\python.exe` (Python 3.10+, dependencies in `requirements.txt`).
+- **Python**: Repository shared virtual environment `.\.venv\Scripts\python.exe` (Python 3.10+, runtime dependencies in `requirements.txt`, tests in `requirements-dev.txt`).
 - **Native PPTX Engine**: Trimmed `third_party/ppt_master/` (MIT) DrawingML SVG-to-PPTX converter wrapped by `scripts/ppt_master_runtime.py`.
 - **Boundary Contracts**: JSON Schema Draft 2020-12 (`contracts/outline.schema.json`, `contracts/spec.schema.json`, `contracts/qa_report.schema.json`).
 - **Visual QA Host**: Real-host rendering via PowerPoint COM -> WPS COM (`Kwpp.Application`) -> LibreOffice + Poppler fallback (`scripts/render_qa.py`).
@@ -56,6 +56,7 @@ Run all commands from the repository root with `.\.venv\Scripts\python.exe`:
 
 - **Full test suite**:
   ```powershell
+  uv pip install --python .venv\Scripts\python.exe -r requirements-dev.txt
   .\.venv\Scripts\python.exe -m pytest -v
   ```
 - **Entry skill contract check**:
