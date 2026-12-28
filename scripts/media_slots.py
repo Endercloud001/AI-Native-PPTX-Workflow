@@ -14,7 +14,7 @@ from lxml import etree
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.contract_versions import MULTI, project_version, require_current
+from scripts.contract_versions import MULTI, project_version, require_current, check_migration, require_writable
 from scripts.media_evidence import (
     ASSETS_DIRNAME, ASSETS_SUBDIR, CACHED, GENERATED, KINDS, XLINK,
     _images, _key, _local, _manifest, check_embedded, check_media, check_resolved_inputs,
@@ -92,7 +92,8 @@ def publish_records(deck, spec, kind, rows, *, update_spec, write_spec, report=N
         return False
     # Acquisition runs outside the lock. Serialize the live file set, including rollback.
     with exclusive(deck / ".tmp/media-publish.lock"):
-        require_current(deck)
+        check_migration(deck)
+        require_writable(project_version(deck))
         return _publish(deck, spec, kind, rows, requested, write_spec)
 
 
