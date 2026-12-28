@@ -10,6 +10,15 @@ from scripts.project_io import atomic, digest, file_digest, local, now, read
 from scripts.slide_inputs import check_approved_sizes, check_page, slide_inputs
 
 
+def audit_inputs(record, fingerprint):
+    """Bind the audit policy to the publication. Preserve unmarked legacy fingerprints."""
+    if "native_audit" not in record:
+        return fingerprint
+    if record["native_audit"] not in ("roles-v1", "diagnostic"):
+        raise ValueError("Unknown native audit policy")
+    return digest([record["native_audit"], fingerprint])
+
+
 def build_inputs(deck, spec, numbers):
     return _build_inputs(deck, spec, numbers, None)
 
@@ -44,6 +53,17 @@ def protect_output(deck, primary, backup):
             raise ValueError("Review archives are reserved")
 
 
+def target_hash(path):
+    return file_digest(path) if local(path).exists() else None
+
+
+def build_lock(deck, purpose):
+    from scripts.project_lock import commit_lock, exclusive
+    if purpose == "preview":
+        return exclusive(deck / "06_output/review/builds/preview.lock", operation="preview")
+    return commit_lock(deck, f"{purpose} build")
+
+
 class BuildAttempt:
     def __init__(self, deck, token, purpose, plans, output):
         self.deck = deck
@@ -57,20 +77,49 @@ class BuildAttempt:
                            pages=[plan.slide_number for plan in plans],
                            pptx_path=output.relative_to(deck).as_posix(), started_at=now(),
                            input_sha256=digest(initial))
-        atomic(self.path, self.record)
-        atomic(self.root / f"latest-{purpose}.json", {"build_id": token})
+        self.output = output
+        self.backup = output.with_name(output.stem + "_svg_backup.pptx")
+        with build_lock(deck, purpose):
+            if purpose != "preview":
+                from scripts.critic_findings import require_organized
+                require_organized(deck)
+            self.before = target_hash(output), target_hash(self.backup)
+            self.latest = self.root / f"latest-{purpose}.json"
+            if purpose == "final":
+                self.require_latest()
+                self.before = tuple(read(self.path)["previous_output"])
+            else:
+                atomic(self.latest, {"build_id": token})
+            atomic(self.path, self.record)
+
+    def require_latest(self):
+        if read(self.latest) != {"build_id": self.record["build_id"]}:
+            raise ValueError(f"STALE_ATTEMPT: superseded {self.record['build_id']}")
+
+    def publication(self):
+        return build_lock(self.deck, self.record["purpose"])
 
     def capture(self, spec):
         if self.record["purpose"] == "final":
             self.record["gate2"] = digest(gate2_record(self.deck))
-        self.record["input_sha256"] = build_inputs(self.deck, spec, self.record["pages"])
+        self.record["input_sha256"] = audit_inputs(self.record, build_inputs(self.deck, spec, self.record["pages"]))
         atomic(self.path, self.record)
 
     def recheck(self):
+        from scripts.contract_versions import require_current
+        self.require_latest()
+        if self.record["purpose"] != "preview":
+            from scripts.critic_findings import require_organized
+            require_organized(self.deck)
+        if read(self.path) != self.record:
+            raise ValueError("Build registration changed")
+        require_current(self.deck)
+        if (target_hash(self.output), target_hash(self.backup)) != self.before:
+            raise ValueError("Publication target changed during assembly")
         if self.record["purpose"] == "final" and self.record["gate2"] != digest(gate2_record(self.deck)):
             raise ValueError("Gate 2 changed during assembly")
         spec = read(self.deck / "03_spec.json")
-        if self.record["input_sha256"] != build_inputs(self.deck, spec, self.record["pages"]):
+        if self.record["input_sha256"] != audit_inputs(self.record, build_inputs(self.deck, spec, self.record["pages"])):
             raise ValueError("Build inputs changed during conversion. Rebuild before rendering.")
 
     def finish(self, output, backup, report):
@@ -98,11 +147,14 @@ def start_final(deck, token):
     if not (root / "latest-final.json").exists():
         from scripts.contract_versions import require_current
         require_current(deck)
+    if local(root / (token + ".json")).exists():
+        raise ValueError("STALE_ATTEMPT: build token already registered")
+    previous = [target_hash(root.parent.parent / name) for name in ("deck.pptx", "deck_svg_backup.pptx")]
     atomic(root / "latest-final.json", {"build_id": token})
     initial = {name: file_digest(deck / name) if local(deck / name).is_file() else None
                for name in ("02_outline.json", "03_spec.json")}
     atomic(root / (token + ".json"), {"build_id": token, "purpose": "final", "status": "started",
-                                     "input_sha256": digest(initial),
+                                     "input_sha256": digest(initial), "previous_output": previous,
                                      "started_at": now(), "pages": [], "pptx_path": "06_output/deck.pptx"})
 
 
@@ -170,7 +222,8 @@ def _published_build(deck, errors, approved):
             spec = read(deck / "03_spec.json")
             numbers = list(range(1, len(spec["slides"])+1))
             if (numbers != record["pages"]
-                    or _build_inputs(deck, spec, numbers, approved) != record["input_sha256"]):
+                    or record.get("native_audit") == "diagnostic"
+                    or audit_inputs(record, _build_inputs(deck, spec, numbers, approved)) != record["input_sha256"]):
                 errors.append("Final inputs or original page order changed. Rebuild before rendering.")
             if not isinstance(record["gate2"], str):
                 raise ValueError("Invalid Gate 2 approval digest")

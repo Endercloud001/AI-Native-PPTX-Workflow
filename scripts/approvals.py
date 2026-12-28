@@ -12,13 +12,14 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import contract_versions
+from scripts.project_lock import commit_lock
 from scripts.outline_approval import (accepted, approved_reply, changed, gate1_content,
                                       gate1_record, interpret, verify_current)
 from scripts.pilot_approval import gate2_content, gate2_record
 from scripts.project_io import atomic, digest, file_digest, local, now, read, timestamp
 
 
-def gate1(deck, args):
+def gate1(deck, args, *, checked=None):
     from scripts.plan_validation import validate_outline
 
     for name in [*contract_versions.FILES, "01_sources/manifest.json", "06_output/review/gate1"]:
@@ -32,6 +33,13 @@ def gate1(deck, args):
     root = deck / "06_output/review/gate1"
     if args.action == "show-1":
         content = gate1_content(deck, outline)
+        if outline.get("schema_version") == "1.3":
+            if checked is None:
+                from scripts.comparison_evidence import probe_duties
+                probe_duties(deck, outline)
+                checked = digest(content)
+            if checked != digest(gate1_content(deck, read(path))) or checked != digest(content):
+                raise ValueError("Gate 1 inputs changed during original page conversion")
         token = uuid4().hex
         shown = dict(snapshot=token, shown_at=now(), digest=digest(content), content=content)
         changes = {}
@@ -48,12 +56,15 @@ def gate1(deck, args):
                     pairs=prior["pairs"][1] if prior["pairs"] else None,
                     duties=prior["duties"][1] if prior["duties"] else None)
             changes = shown["changes"] = diff(previous, content["outline"])
-        atomic(root / token / "shown.json", shown)
-        if outline["schema_version"] == "1.3":
-            atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
-        atomic(root / "current.json", {"snapshot": token})
-        outline["approved_by_user"] = False
-        atomic(path, outline)
+        with commit_lock(deck, "display Gate 1"):
+            if read(path) != outline or gate1_content(deck, outline) != content:
+                raise ValueError("Gate 1 inputs changed before display")
+            atomic(root / token / "shown.json", shown)
+            if outline["schema_version"] == "1.3":
+                atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
+            atomic(root / "current.json", {"snapshot": token})
+            outline["approved_by_user"] = False
+            atomic(path, outline)
         return {"snapshot": token, "outline": outline, **({"changes": changes} if changes else {}), "source_audit": {
             k: v for k, v in content.items() if k != "outline"}, "status": "awaiting_user"}
     if outline["schema_version"] == "1.3":
@@ -75,6 +86,8 @@ def approved_pilot_snapshot(deck, report):
     from scripts.render_evidence import check_render
     from scripts.review_packet import validate_review
 
+    if local(deck / "06_output/review/score-intent.json").exists():
+        raise ValueError("Incomplete score commit. Retry the original review request.")
     build = check_render(deck, report, purposes=("pilot",))
     receipt = read(deck / "06_output/review/reviews" / (report["render_id"] + ".json"))
     if receipt["sha256"] != digest(report):
@@ -115,17 +128,25 @@ def gate2(deck, args):
                 or read(archive / "qa_report.json") != report):
             raise ValueError("Pilot changed during archival")
         comparisons = []
+        disclosure = {}
         if spec["schema_version"] == contract_versions.CANDIDATE:
             from scripts.template_comparison import archive_pilot
+            from scripts.critic_packets import evidence_summary
+            disclosure["evidence_summary"] = evidence_summary(deck, report["review"]["packet_id"])
             comparisons = archive_pilot(deck, archive, report, hashes)
-        shown = dict(snapshot=token, shown_at=now(), content=content, archive=hashes)
-        atomic(archive / "shown.json", shown)
-        if spec["schema_version"] == "1.3":
-            atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
-        atomic(root / "current.json", {"snapshot": token, "sha256": digest(shown)})
-        spec["pilot_approved_by_user"] = False
-        atomic(path, spec)
+        with commit_lock(deck, "archive Gate 2"):
+            if (read(out / "qa_report.json") != report or read(path) != spec
+                    or gate2_content(deck) != content or approved_pilot_snapshot(deck, report) != build):
+                raise ValueError("Pilot evidence changed during archival")
+            shown = dict(snapshot=token, shown_at=now(), content=content, archive=hashes)
+            atomic(archive / "shown.json", shown)
+            if spec["schema_version"] == "1.3":
+                atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
+            atomic(root / "current.json", {"snapshot": token, "sha256": digest(shown)})
+            spec["pilot_approved_by_user"] = False
+            atomic(path, spec)
         return dict(snapshot=token, status="awaiting_user", contact_sheet=str(archive / "contact_sheet.png"),
+                    **disclosure,
                     **({"pilot_coverage": content["pilot_coverage"]} if "pilot_coverage" in content else {}),
                     **({"comparisons": comparisons} if comparisons else {}),
                     pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
@@ -218,26 +239,27 @@ def submit(deck, args, gate):
             raise ValueError("Missing or changed committed receipt")
         if receipt.exists() and read(receipt) != record:
             raise ValueError("Changed receipt")
-        contract_versions.require_current(deck)
-        if read(root / "current.json") != state or read(target) != doc or read(archive / "shown.json") != shown:
-            raise ValueError("Presentation changed during submission")
-        if gate == 1:
-            gate1_record(deck, doc, pending=token, replay=True)
-        else:
-            gate2_record(deck, pending=token, replay=True)
-        if (record["snapshot"] != token or record["parser"] != "1.3" or record["reply"] != event["text"]
-                or record["decision"] != interpret(event["text"], gate)
-                or record["digest"] != (shown["digest"] if gate == 1 else digest(shown))
-                or timestamp(record["approved_at"]) < timestamp(event["at"])
-                or decision(deck, gate, shown, event_id) != event):
-            raise ValueError("Invalid or superseded submission")
-        if not receipt.exists():
-            atomic(receipt, record)
-        approved = record["decision"] == "approve"
-        if doc.get(flag) != approved:
-            atomic(target, {**doc, flag: approved})
-        if "decision" not in state:
-            atomic(root / "current.json", {**state, "decision": digest(record)})
+        with commit_lock(deck, f"approve Gate {gate}"):
+            contract_versions.require_current(deck)
+            if read(root / "current.json") != state or read(target) != doc or read(archive / "shown.json") != shown:
+                raise ValueError("Presentation changed during submission")
+            if gate == 1:
+                gate1_record(deck, doc, pending=token, replay=True)
+            else:
+                gate2_record(deck, pending=token, replay=True)
+            if (record["snapshot"] != token or record["parser"] != "1.3" or record["reply"] != event["text"]
+                    or record["decision"] != interpret(event["text"], gate)
+                    or record["digest"] != (shown["digest"] if gate == 1 else digest(shown))
+                    or timestamp(record["approved_at"]) < timestamp(event["at"])
+                    or decision(deck, gate, shown, event_id) != event):
+                raise ValueError("Invalid or superseded submission")
+            if not receipt.exists():
+                atomic(receipt, record)
+            approved = record["decision"] == "approve"
+            if doc.get(flag) != approved:
+                atomic(target, {**doc, flag: approved})
+            if "decision" not in state:
+                atomic(root / "current.json", {**state, "decision": digest(record)})
         return record
 
 
@@ -246,9 +268,18 @@ def present(deck, args, gate):
     from scripts.trusted_events import presentation
     root = deck / f"06_output/review/gate{gate}"
     contract_versions.require_current(deck)
+    if gate == 1:
+        from scripts.comparison_evidence import probe_duties
+        from scripts.plan_validation import validate_outline
+        path = deck / "02_outline.json"
+        if errors := validate_outline(path):
+            raise ValueError(" | ".join(f"{e.path}: {e.message}" for e in errors))
+        outline = read(path)
+        checked = digest(gate1_content(deck, outline))
+        probe_duties(deck, outline)
     with exclusive(root / "publish.lock"):
         mode = contract_versions.evidence_mode(deck)
-        result = (gate1 if gate == 1 else gate2)(deck, args)
+        result = gate1(deck, args, checked=checked) if gate == 1 else gate2(deck, args)
         result["evidence_mode"] = mode
         result["buttons"] = ["同意", "要求修改", "不通过"]
         result["binding"] = presentation(deck, gate, read(root / result["snapshot"] / "shown.json"))

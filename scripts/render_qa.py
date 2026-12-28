@@ -22,7 +22,7 @@ from scripts import contract_versions as versions, render_evidence
 from scripts.page_export import (ENGINES, PROGIDS, RendererUnavailable, _owned_pid,
                                  export_pages, render_com, render_libreoffice)
 from scripts.project_io import atomic, digest, file_digest, local, read
-from scripts.project_lock import exclusive
+from scripts.project_lock import exclusive, commit_lock
 from scripts.issue_ledger import FAILURE_MODE_SEVERITIES
 
 VALID_SEVERITIES = {"P0", "P1"}
@@ -117,18 +117,27 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
             raise ValueError(" | ".join(i.message for i in issues))
     if out.name == "05_qa" and out.parent != project:
         versions.require_current(out.parent)
-    # One writer owns the current render pointer, pages and report, including
-    # review updates. Standalone exports have no project evidence to lock.
-    lock = exclusive(project / "06_output/review/score.lock") if registered else nullcontext()
-    with lock:
+    # Only another export of this QA directory waits for Office. All shared
+    # commit locks are released during native conversion and host startup.
+    lease = (exclusive(project / "06_output/review/render.lock", operation="render", timeout=timeout)
+             if registered else nullcontext())
+    with lease:
         attempt = render_evidence.RenderAttempt(project, deck, out)
         try:
             if not deck.is_file() or deck.suffix.lower() != ".pptx":
                 raise ValueError(f"Expected a .pptx file at {deck}")
-            attempt.bind()
-            report = _export(source, directory, deck, out, renderer, width, height, timeout, attempt)
-            attempt.finish(report)
-            return report
+            with commit_lock(project, "register render") if registered else nullcontext():
+                attempt.bind()
+                if registered:
+                    if (versions.project_version(project) == versions.CANDIDATE
+                            and attempt.info["purpose"] not in ("pilot", "final")):
+                        raise ValueError("Only registered pilot and final builds can replace V6 QA. Use preview.py.")
+                    from scripts.critic_findings import require_organized
+                    from scripts.project_artifacts import capture_round
+                    require_organized(project)
+                    capture_round(project, "before_render")
+                attempt.register()
+            return _export(source, directory, deck, out, renderer, width, height, timeout, attempt)
         except Exception as exc:
             attempt.fail(exc)
             raise
@@ -187,15 +196,30 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         )
         manifest = root / "qa_report.json"
         manifest.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-        target = out / "pages"
-        target.mkdir(exist_ok=True)
-        for path in paths:
-            path.replace(target / path.name)
-        for old in target.glob("slide_*.png"):
-            if old.stem[6:].isdigit() and root / engine / old.name not in paths:
-                old.unlink()
-        sheet.replace(out / sheet.name)
-        manifest.replace(out / manifest.name)
+        registered = attempt.path and (attempt.deck / "06_output/review/builds").is_dir()
+        with commit_lock(attempt.deck, "publish render") if registered else nullcontext():
+            if registered:
+                from scripts.critic_findings import require_organized
+                versions.require_current(attempt.deck)
+                require_organized(attempt.deck)
+            attempt.recheck()
+            if (file_digest(sheet) != report["contact_sheet_sha256"] or read(manifest) != report
+                    or any(file_digest(p) != row["png_sha256"]
+                           for p, row in zip(paths, records, strict=True))):
+                raise ValueError("Render changed before publication")
+            target = out / "pages"
+            target.mkdir(exist_ok=True)
+            for path in paths:
+                path.replace(target / path.name)
+            for old in target.glob("slide_*.png"):
+                if old.stem[6:].isdigit() and root / engine / old.name not in paths:
+                    old.unlink()
+            sheet.replace(out / sheet.name)
+            manifest.replace(out / manifest.name)
+            attempt.finish(report)
+            if registered:
+                from scripts.project_artifacts import capture_round
+                capture_round(attempt.deck, "render")
         return report
 
 
@@ -298,12 +322,15 @@ def record_visual_review(source, **kwargs):
     if versions.project_version(project, report=path) != versions.CANDIDATE:
         return _record_review(source, **kwargs)
     versions.require_current(project, report=path)
-    with exclusive(project / "06_output/review/score.lock"):
-        report = read(path)
-        receipt = project / "06_output/review/reviews" / f"{report.get('render_id')}.json"
-        if report.get("status") == "passed" or (receipt.exists() and read(receipt).get("sealed")):
-            raise ValueError("Sealed report is immutable. Rebuild and render a revision.")
-        return _record_review(source, **kwargs)
+    if not kwargs.get("render_id") or not kwargs.get("review_file"):
+        raise ValueError("Pass the current --render-id and --review-file together")
+    if kwargs.get("issues") or kwargs.get("clear_slides"):
+        raise ValueError("Submit page issues in the bound review")
+    if path != project / "05_qa/qa_report.json":
+        raise ValueError("Registered reviews require the current QA report")
+    from scripts.score_commit import Score
+    score = Score(project, kwargs["review_file"], kwargs["render_id"], kwargs.get("status"))
+    return score.begin() or _record_review(source, score=score, **kwargs)
 
 
 def _record_review(
@@ -316,6 +343,7 @@ def _record_review(
     out_dir=None,
     render_id=None,
     review_file=None,
+    score=None,
 ):
     """Validate and atomically update visual review findings in qa_report.json."""
     report_path = _resolve_report_path(source, out_dir=out_dir)
@@ -350,8 +378,16 @@ def _record_review(
         if rejection.exists() and not lines:
             raise ValueError("Red lines require a rebuild and a fresh independent review")
         if lines:
-            atomic(rejection, {"render_id": render_id, "open_red_lines": lines})
-        active = record_dispositions(project, report, review)
+            (score.stage if score else atomic)(rejection, {"render_id": render_id, "open_red_lines": lines})
+        if score:
+            from scripts.critic_issues import prepare
+            from scripts.critic_packets import evidence_summary
+            review = dict(review, evidence_summary=evidence_summary(project, review["packet_id"]))
+            ledger, candidate, active = prepare(project, report, review)
+            score.stage(ledger, candidate)
+            score.stage(ledger.with_name("issue_history_head.json"), {"sha256": digest(candidate)})
+        else:
+            active = record_dispositions(project, report, review)
         for page in report["pages"]:
             page["issues"] = active[page["slide_number"]]
         for level in ("P0", "P1"):
@@ -362,13 +398,15 @@ def _record_review(
         from scripts.signoff import decide
         report.pop("page_reviews", None)
         report.pop("approval_basis", None)
+        if score:
+            repair = decide(project, report, status, candidate)
+            if repair:
+                repair_path, state = repair
+                score.stage(repair_path.parent / "repairs" / (state["gate2"] + ".json"), {"sha256": digest(state)})
+                score.stage(repair_path, state)
+            return score.commit(report)
         decide(project, report, status)
         receipt = {"sha256": digest(report), "render_id": render_id}
-        if report["schema_version"] == versions.CANDIDATE:
-            render_evidence.check_render(project, report)
-            validate_review(project, report, review)
-            receipt.update(sealed=report["status"] == "passed", build_id=report["build_id"],
-                           packet_id=review["packet_id"], pptx_sha256=report["pptx_sha256"])
         atomic(report_path, report)
         atomic(project / "06_output/review/reviews" / (render_id + ".json"), receipt)
         return report

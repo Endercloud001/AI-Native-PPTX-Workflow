@@ -16,31 +16,34 @@ def _basis(first, second):
     return {"gate1": digest(first), "gate2": digest(second)}
 
 
-def final_errors(deck, report, *, verify_receipt=True):
+def final_errors(deck, report, *, verify_receipt=True, candidate=None):
     release = ReleaseInspection(deck.resolve(), "final")
     try:
         rendered = FinalRender(release, report)
     except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as exc:
         return [*release.errors, f"Invalid final evidence: {exc}"]
-    return _final_errors(rendered, report, verify_receipt=verify_receipt)
+    return _final_errors(rendered, report, verify_receipt=verify_receipt, candidate=candidate)
 
 
-def _final_errors(rendered, report, *, verify_receipt=True):
+def _final_errors(rendered, report, *, verify_receipt=True, candidate=None):
     release = rendered.release
     deck = release.deck
     errors = []
     try:
+        if verify_receipt and local(deck / "06_output/review/score-intent.json").exists():
+            raise ValueError("Incomplete score commit. Retry the original review request.")
         if rendered.report_sha256 != digest(report):
             raise ValueError("QA report changed during inspection")
         lines, packet, comparisons = _assess_review(deck, report, report["review"], build=release.build)
         errors.extend(lines)
-        errors.extend(unresolved_blockers(deck, report))
+        errors.extend(unresolved_blockers(deck, report, candidate=candidate))
         if report.get("schema_version") == "1.3":
             from scripts.fulfillment import _coverage
             from scripts.native_delivery import inspect_package
             if local(deck / "06_output/review/rejected" / (report["build_id"] + ".json")).exists():
                 errors.append("Unresolved red lines for this build")
-            native = inspect_package(deck, deck / "06_output/deck.pptx", release.build["pages"])
+            native = inspect_package(deck, deck / "06_output/deck.pptx", release.build["pages"],
+                                     legacy="native_audit" not in release.build)
             if native["pptx_sha256"] != report["pptx_sha256"]:
                 raise ValueError("Package changed during native inspection")
             result = _coverage(deck, report, release.gate1, packet=packet, comparisons=comparisons,
@@ -100,8 +103,8 @@ def start_repair(deck):
     return state["round"]
 
 
-def decide(deck, report, requested):
-    blockers = report["open_red_lines"] + unresolved_blockers(deck, report)
+def decide(deck, report, requested, candidate=None):
+    blockers = report["open_red_lines"] + unresolved_blockers(deck, report, candidate=candidate)
     if report["purpose"] != "final":
         if requested == "passed":
             raise ValueError("Pilot review cannot grant final sign-off")
@@ -118,8 +121,11 @@ def decide(deck, report, requested):
             {"slide_number": page["slide_number"],
              "finding": page["red_lines"]["template_and_claims"]["evidence"]}
             for page in sorted(report["review"]["pages"], key=lambda row: row["slide_number"])])
-        if errors := final_errors(deck, report, verify_receipt=False):
+        if errors := final_errors(deck, report, verify_receipt=False, candidate=candidate):
             raise ValueError(" | ".join(errors))
         report["status"] = "passed"
         state.update(round=0, blockers=[])
-    save_repair_state(path, state)
+    if candidate is None:
+        save_repair_state(path, state)
+    else:
+        return path, state

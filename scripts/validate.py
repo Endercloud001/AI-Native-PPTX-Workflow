@@ -202,7 +202,22 @@ def _qa_asset_exists(report_path, raw_path):
 
 
 def validate_qa(path, *, allow_pending=False, for_review=False):
-    return _validate_qa(path, allow_pending=allow_pending, for_review=for_review)
+    from scripts.score_commit import heads
+    target = Path(path).resolve()
+    root = target if target.is_dir() else target.parent
+    if root.name == "05_qa":
+        root = root.parent
+    if allow_pending or for_review or not (root / "06_output/review").is_dir():
+        return _validate_qa(path, allow_pending=allow_pending, for_review=for_review)
+    for _ in range(2):
+        try:
+            snapshot = heads(root)
+            errors = _validate_qa(path)
+            if errors or heads(root) == snapshot:
+                return errors
+        except (ValueError, OSError) as exc:
+            return [Issue(target, "$", "RELEASE_EVIDENCE", str(exc))]
+    return [Issue(target, "$", "CONFLICT", "Release evidence changed during verification")]
 
 
 def _validate_qa(path, *, allow_pending=False, for_review=False, rendered=None):
@@ -227,6 +242,11 @@ def _validate_qa(path, *, allow_pending=False, for_review=False, rendered=None):
     if errors:
         return errors
     project = report_path.parent.parent if report_path.parent.name == "05_qa" else report_path.parent
+    if data["schema_version"] == versions.CANDIDATE:
+        from scripts.project_io import local
+        if local(project / "06_output/review/score-intent.json").exists():
+            errors.append(Issue(report_path, "$", "INCOMPLETE_SCORE",
+                                "Incomplete score commit. Retry the original review request."))
     for other, message in versions.project_conflicts(
             project, exclude=report_path, expected=data["schema_version"],
             structural=allow_pending and data.get("status") == "pending_visual_review"):
