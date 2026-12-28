@@ -4,6 +4,7 @@ import re
 
 from scripts.approvals import digest
 from scripts.critic_packets import _history, _receipt, root
+from scripts.issue_history import _severity
 
 EMPTY = re.compile(r"(?:已?覆盖(?:率)?|全部通过|已通过|通过|无问题|ok|pass(?:ed)?|allclear"
                    r"|(?:coverage|covered|total|已?覆盖(?:率)?)?[:：]?\d+/\d+)[。.!！]*", re.I)
@@ -24,6 +25,17 @@ def _unique_keys(pairs):
 
 def _invalid_constant(token):
     raise ValueError(f"Unexpected number {token}")
+
+
+def classification(issue, pages):
+    """Use the ledger's page and severity rules before calling an observation ready."""
+    n, code = issue["slide_number"], issue["code"]
+    scope = issue.get("page_numbers", [n])
+    if (not isinstance(scope, list) or n not in scope
+            or any(type(p) is not int or p not in pages for p in scope)
+            or len(set(scope)) != len(scope) or (code == "SEMANTIC" and len(scope) < 2)):
+        raise ValueError("invalid page group")
+    return scope, _severity(issue, code, "open", candidate=True)
 
 
 def _inspect(deck, packet, event):
@@ -73,9 +85,15 @@ def _inspect(deck, packet, event):
             issue_ids.add(issue["issue_id"])
             findings.append({**issue, **{k: row.get(k) for k in
                              ("slide_number", "object", "location", "observation", "viewed_px", "png_sha256")}})
+            try:
+                classification(findings[-1], expected)
+            except ValueError as exc:
+                # Preserve the finding and its ID even when the classification is invalid.
+                errors.append(f"{issue['issue_id']}: {exc}")
     if missing := expected.keys() - seen:
         errors.append(f"Missing original pages {sorted(missing)}")
-    return dict(packet_id=packet["packet_id"], render_id=packet["render_id"], approval=packet["approval"],
+    return dict(packet_id=packet["packet_id"], context=packet["context"],
+                render_id=packet["render_id"], approval=packet["approval"],
                 build_id=packet["build_id"], event_id=event["id"], event_sha256=digest(event),
                 original_pngs={str(n): page["png_sha256"] for n, page in expected.items()}, clarifies=clarifies,
                 raw_path=path.relative_to(deck).as_posix(), pages=pages, findings=findings,

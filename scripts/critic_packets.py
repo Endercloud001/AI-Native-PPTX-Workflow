@@ -232,6 +232,9 @@ def receive(deck, report, event_id=None, *, reply_file=None):
         if saved and saved != digest(event):
             raise ValueError("Conflicting independent reply")
         if old is None:
+            from scripts.critic_issues import check_reclassification
+            from scripts.critic_observations import _inspect
+            check_reclassification(deck, _inspect(deck, packet, event))
             atomic(root(deck) / "observations" / (packet["packet_id"] + ".json"), event)
         if not saved:
             rows[-1]["observation_sha256"] = digest(event)
