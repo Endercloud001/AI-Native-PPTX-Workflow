@@ -37,7 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
+from contextlib import ExitStack
 import shutil
 import stat
 import sys
@@ -155,7 +155,7 @@ def _compute_size_bytes(path: Path) -> int:
 
 def _assert_target_allowed(root: Path, target: Path, kind: str) -> str:
     """Defense-in-depth hard-protection check before reporting or deleting any target."""
-    if target.is_symlink():
+    if target.is_symlink() or target.resolve() != target.absolute():
         raise CleanError(f"Safety guard blocked symlink target: {target}")
 
     resolved_root = root.resolve()
@@ -382,32 +382,51 @@ def run_clean(
 
     # Validate every affected project before the first deletion. A dry run
     # inventories filenames only, including on legacy checkouts.
-    if apply:
-        affected = {item.rel_path.split("/")[1] for item in ordered
-                    if item.rel_path.startswith("decks/")}
-        for name in sorted(affected):
-            try:
-                require_current(resolved_root / "decks" / name)
-            except ValueError as exc:
-                raise CleanError(str(exc)) from exc
-
-    items: list[dict[str, Any]] = []
-    freed_bytes = 0
-    for item in ordered:
-        deleted = False
+    with ExitStack() as held:
         if apply:
-            _delete_candidate(resolved_root, item)
-            deleted = True
-            freed_bytes += item.size_bytes
-        items.append(
-            {
-                "path": item.rel_path,
-                "kind": item.kind,
-                "entry_type": item.entry_type,
-                "size_bytes": item.size_bytes,
-                "deleted": deleted,
-            }
-        )
+            affected = {item.rel_path.split("/")[1] for item in ordered
+                        if item.rel_path.startswith("decks/")}
+            for name in sorted(affected):
+                try:
+                    if not __package__:
+                        sys.path.insert(0, str(REPO_ROOT))
+                    from scripts.project_lock import commit_lock, exclusive
+                    from scripts.critic_findings import require_organized
+                    from scripts.project_artifacts import check_cleanup
+                    project = resolved_root / "decks" / name
+                    require_current(project)
+                    held.enter_context(exclusive(project / "06_output/review/render.lock",
+                                                 operation="clean", timeout=0))
+                    held.enter_context(commit_lock(project, "clean"))
+                    require_current(project)
+                    require_organized(project)
+                    check_cleanup(project)
+                    original = [item for item in ordered if item.rel_path.startswith(f"decks/{name}/")]
+                    fresh = _scan_deck(resolved_root, project, include_backups=include_backups)
+                    if sorted(fresh, key=lambda c:c.rel_path) != original:
+                        raise CleanError("Cleanup candidates changed, inspect a fresh dry run")
+                except (OSError, KeyError, ValueError) as exc:
+                    raise CleanError(str(exc)) from exc
+
+        items: list[dict[str, Any]] = []
+        freed_bytes = 0
+        for item in ordered:
+            deleted = False
+            if apply:
+                _delete_candidate(resolved_root, item)
+                deleted = True
+                freed_bytes += item.size_bytes
+            items.append(
+                {
+                    "path": item.rel_path,
+                    "kind": item.kind,
+                    "entry_type": item.entry_type,
+                    "size_bytes": item.size_bytes,
+                    "deleted": deleted,
+                    "reason": "explicit maintenance invalidates QA" if item.kind == "qa_dir"
+                              else "explicit backup removal" if item.kind == "backup_pptx" else item.kind,
+                }
+            )
 
     total_bytes = sum(item["size_bytes"] for item in items)
     return {

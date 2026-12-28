@@ -131,12 +131,24 @@ def _confirms(earlier, message, correction):
     notes = correction.get("reclassifications", [])
     if not isinstance(notes, list) or not all(isinstance(note, dict) for note in notes):
         return False
+    if message.get("audit_blocked"):
+        return False
+    if notes and earlier.get("provenance") in ("host_extracted", "coordinator_transcribed"):
+        if (earlier.get("amendment", {}).get("reclassifications") != notes
+                or not message.get("supplement_sha256")):
+            return False
     changed = 0
     for old in earlier["findings"]:
         new = found.get(old["issue_id"])
         if (not new or new["slide_number"] != old["slide_number"]
-                or old.get("page_numbers") != new.get("page_numbers")
+                or sorted(old.get("page_numbers", [old["slide_number"]])) !=
+                   sorted(new.get("page_numbers", [new["slide_number"]]))
                 or old["severity"] == "P0" and new["severity"] != "P0"):
+            return False
+        if old["severity"] != new["severity"] and (
+                earlier["original_pngs"] != message["original_pngs"]
+                or earlier["render_id"] != message["render_id"]
+                or earlier["context"].strip().casefold() == message["context"].strip().casefold()):
             return False
         if old["code"] == new["code"]:
             continue
@@ -183,7 +195,8 @@ def _unorganized(deck, messages):
 
 def check_reclassification(deck, incoming):
     """Reject a conflicting replacement before it can occupy an issue ID in replay."""
-    if incoming["errors"] or not incoming["findings"]:
+    if (incoming["errors"] or not incoming["findings"]
+            or incoming.get("provenance") == "host_extracted" and not incoming["clarifies"]):
         return
     found = {f["issue_id"] for f in incoming["findings"]}
     for earlier in _unorganized(deck, history(deck)):
@@ -192,6 +205,16 @@ def check_reclassification(deck, incoming):
         if _unorganized(deck, [earlier, incoming]):
             raise ValueError("Conflicting classification. Recheck the original images, "
                              "all findings and the original critic's amendment.")
+
+
+def require_organized(deck):
+    """Before replacing the current images, require clarification of broken receipts."""
+    from scripts.contract_versions import CANDIDATE, project_version
+    if project_version(deck) != CANDIDATE:
+        return
+    for item in _unorganized(deck, history(deck)):
+        raise ValueError(f"Pending observation {item['packet_id']}: keep render {item['render_id']} "
+                         "and clarify original evidence before rebuilding or rerendering")
 
 
 def pending(deck, data):

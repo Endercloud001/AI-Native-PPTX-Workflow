@@ -39,7 +39,6 @@ from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
 from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.opc.package import Part
-from pptx.opc.packuri import PackURI
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import qn
 from pptx.util import Emu
@@ -630,7 +629,10 @@ def build_deck(
         raise BuildError(f"Deck directory not found: {deck_path}")
     try:
         contract_versions.check_migration(deck_path)
-        if contract_versions.project_version(deck_path) == contract_versions.CANDIDATE:
+        version = contract_versions.project_version(deck_path)
+        if version == "1.0":
+            raise BuildError("Legacy projects are read-only.")
+        if version == contract_versions.CANDIDATE:
             contract_versions.require_current(deck_path)
             if allow_unapproved:
                 raise BuildError("1.3 requires actual approval records, including in fixtures")
@@ -640,19 +642,22 @@ def build_deck(
         raise BuildError(str(exc)) from exc
     final = not pilot and slides is None and not allow_unapproved
     repair_round = None
-    if auto_repair:
-        if not final:
-            raise BuildError("--auto-repair requires a production final")
-        from scripts.signoff import start_repair
-        try:
-            repair_round = start_repair(deck_path)
-        except (ValueError, OSError, KeyError) as exc:
-            raise BuildError(str(exc)) from exc
     token = uuid.uuid4().hex
+    if auto_repair and not final:
+        raise BuildError("--auto-repair requires a production final")
     if final:
         try:
-            release_evidence.start_final(deck_path, token)
-        except (ValueError, OSError) as exc:
+            with release_evidence.build_lock(deck_path, "final"):
+                from scripts.critic_findings import require_organized
+                require_organized(deck_path)
+                from scripts.project_artifacts import capture_round
+                if version == contract_versions.CANDIDATE:
+                    capture_round(deck_path, "before_build")
+                if auto_repair:
+                    from scripts.signoff import start_repair
+                    repair_round = start_repair(deck_path)
+                release_evidence.start_final(deck_path, token)
+        except (ValueError, OSError, KeyError) as exc:
             raise BuildError(str(exc)) from exc
     try:
         result = _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, motion,
@@ -789,11 +794,11 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
                 errors = check_layout_svg(spec["slides"][plan.slide_number-1], plan.svg_path)
                 if errors:
                     raise BuildError(errors)
+            if spec["schema_version"] == "1.3" and purpose != "preview":
+                attempt.record["native_audit"] = "roles-v1" if motion else "diagnostic"
             attempt.capture(spec)
         report = _assemble(spec, plans, slides_dir, primary_path, backup_path, token,
                            motion, verbose, scenario, attempt)
-        if attempt:
-            attempt.finish(primary_path, backup_path, report)
         return dict(report, purpose="fixture" if allow_unapproved else purpose, build_id=token)
     except (ValueError, KeyError, OSError, ET.ParseError, BuildError) as exc:
         if attempt:
@@ -897,23 +902,19 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 raise BuildError(f"Animation package validation failed: {exc}") from exc
         transitions_applied, animated_slides = _inspect_pptx_motion(temp_deck)
         if spec["schema_version"] == contract_versions.CANDIDATE:
-            from scripts.template_measure import structure
-            from scripts.template_skeleton import audit_native_toc
             from scripts.template_duties import duties
-            if duties(outline):
-                from scripts.fulfillment import structural
-                numbers = [p.slide_number for p in plans]
+            from scripts.fulfillment import _require_structure, structural
+            numbers = [p.slide_number for p in plans]
+            if attempt and attempt.record["purpose"] != "preview" and motion:
+                from scripts.native_delivery import inspect_package
+                native = inspect_package(slides_dir.parent, temp_deck, numbers, native_text=native_text)
+                _require_structure(duties(outline), native["contribution"])
+            elif duties(outline):
                 structural(slides_dir.parent, temp_deck, numbers)
-                if any(spec["slides"][n-1]["layout_pattern"] in ("navigation", "prediction")
-                       and spec["slides"][n-1].get("duty_refs") for n in numbers):
-                    from scripts.template_story import audit
-                    audit(slides_dir.parent, temp_deck, numbers)
-            for position, plan in enumerate(plans, 1):
-                page = spec["slides"][plan.slide_number-1]
-                approved = outline["slides"][plan.slide_number-1]
-                duty = structure(outline, page)
-                if duty and duty.get("calibration") and approved["page_type"] == "toc":
-                    audit_native_toc(temp_deck, position, approved["action_title"], approved["key_points"])
+            if any(spec["slides"][n-1]["layout_pattern"] in ("navigation", "prediction")
+                   and spec["slides"][n-1].get("duty_refs") for n in numbers):
+                from scripts.template_story import audit
+                audit(slides_dir.parent, temp_deck, numbers)
         if spec["schema_version"] in contract_versions.MULTI:
             from scripts.media_slots import check_media
             check_media(slides_dir.parent, spec, pages=[p.slide_number for p in plans], package=temp_deck)
@@ -943,11 +944,32 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 attempt.backup_sha256 = file_digest(temp_backup)
             _verify_backup(temp_backup, plans)
 
-        if attempt:
-            attempt.recheck()
+        report = {
+            "pptx_path": str(primary_path),
+            "backup_path": str(backup_path) if backup_path is not None else None,
+            "slide_count": len(plans),
+            "slides_built": [plan.slide_number for plan in plans],
+            "native_text": native_text,
+            "contrast": contrast,
+            "claim_evidence": claim_evidence,
+            "density": [{"slide_number": plan.slide_number, **item["density"]}
+                        for plan, item in zip(plans, deck_info["slides"])],
+            "notes_written": notes_written,
+            "is_native_editable": bool(deck_info["is_native_editable"]),
+            "transitions_applied": transitions_applied,
+            "animated_slides": animated_slides,
+            **motion_report,
+        }
+        from contextlib import nullcontext
         from scripts.publish_pair import publish_pair
-        expected = (attempt.package_sha256, getattr(attempt, "backup_sha256", None)) if attempt else None
-        publish_pair(temp_deck, primary_path, temp_backup, backup_path, expected=expected)
+        with attempt.publication() if attempt else nullcontext():
+            if attempt:
+                attempt.recheck()
+            expected = (attempt.package_sha256, getattr(attempt, "backup_sha256", None)) if attempt else None
+            publish_pair(temp_deck, primary_path, temp_backup, backup_path, expected=expected)
+            if attempt:
+                attempt.finish(primary_path, backup_path, report)
+        return report
     except OSError as exc:
         raise BuildError(f"Cannot publish PPTX output: {exc}") from exc
     finally:
@@ -960,22 +982,6 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
             except OSError:
                 pass
 
-    return {
-        "pptx_path": str(primary_path),
-        "backup_path": str(backup_path) if backup_path is not None else None,
-        "slide_count": len(plans),
-        "slides_built": [plan.slide_number for plan in plans],
-        "native_text": native_text,
-        "contrast": contrast,
-        "claim_evidence": claim_evidence,
-        "density": [{"slide_number": plan.slide_number, **item["density"]}
-                    for plan, item in zip(plans, deck_info["slides"])],
-        "notes_written": notes_written,
-        "is_native_editable": bool(deck_info["is_native_editable"]),
-        "transitions_applied": transitions_applied,
-        "animated_slides": animated_slides,
-        **motion_report,
-    }
 
 
 def _build_parser() -> argparse.ArgumentParser:

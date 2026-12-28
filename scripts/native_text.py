@@ -107,7 +107,7 @@ def audit_native_text(
 ) -> dict[str, Any]:
     """Read the finished package and pair its slides with original page numbers."""
     try:
-        presentation = Presentation(str(pptx_path))
+        presentation = pptx_path if hasattr(pptx_path, "slides") else Presentation(str(pptx_path))
         slides = list(presentation.slides)
     except Exception as exc:
         raise ValueError(f"Cannot read native package {pptx_path}: {exc}") from exc

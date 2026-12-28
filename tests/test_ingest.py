@@ -802,3 +802,22 @@ def test_module_api_is_importable_and_deterministic(tmp_path: Path) -> None:
     with pytest.raises(IngestError):
         ingest_sources([tmp_path / "missing.md"], out_dir=out)
     assert [entry["id"] for entry in load_manifest(out)["sources"]] == ["S01", "S02"]
+
+
+def test_concurrent_source_publish_rejects_stale_manifest(tmp_path, monkeypatch):
+    from scripts import ingest
+    raw = tmp_path / "00_raw"
+    raw.mkdir()
+    first, second = raw / "one.md", raw / "two.md"
+    first.write_text("one")
+    second.write_text("two")
+    discover = ingest._discover_local_paths
+    def overlap(*args, **kwargs):
+        monkeypatch.setattr(ingest, "_discover_local_paths", discover)
+        ingest.ingest_sources([second], deck_dir=tmp_path)
+        return discover(*args, **kwargs)
+    monkeypatch.setattr(ingest, "_discover_local_paths", overlap)
+    with pytest.raises(ingest.IngestError, match="changed during ingestion"):
+        ingest.ingest_sources([first], deck_dir=tmp_path)
+    sources = ingest.load_manifest(tmp_path / "01_sources")["sources"]
+    assert len(sources) == 1 and "two.md" in sources[0]["original_ref"]

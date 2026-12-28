@@ -14,10 +14,23 @@ FAILURE_MODE_SEVERITIES = {
 }
 
 
-def issue_severity(item, code, action, *, candidate=False):
+def severity_rules(candidate=False):
     defaults = FAILURE_MODE_SEVERITIES.copy()
     if candidate:
         defaults.update(SEMANTIC="P0", TEMPLATE="P0")
+    return defaults
+
+
+def classification_prompt():
+    rules = severity_rules(True)
+    forced = ", ".join(code for code, value in rules.items() if value == "P0")
+    flexible = ", ".join(code for code, value in rules.items() if value == "P1")
+    return (f"{forced} require P0. SEMANTIC requires at least two distinct original pages. "
+            f"{flexible} permit P1 or P0. Report actual viewed_px for each original PNG.")
+
+
+def issue_severity(item, code, action, *, candidate=False):
+    defaults = severity_rules(candidate)
     if code not in defaults:
         raise ValueError(f"Invalid failure code {code}")
     severity = item.get("severity", "P0" if action == "escalate" else defaults[code])

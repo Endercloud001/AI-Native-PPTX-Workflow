@@ -189,3 +189,8 @@ Avoid uniform fade-on-every-slide decks: `validate.py spec` emits `MONOTONOUS_MO
 - `default_transition` / `slides[].transition`: `none`, `fade`, `push`, `wipe`, `cover`, `reveal`, `uncover`, `split`, `morph`
 - `default_animation` / `slides[].animation` / `group_animations.<id>.effect`: `none`, `auto`, `entrance_appear`, `entrance_fade`, `entrance_fly`, `entrance_wipe`, `entrance_zoom`, `entrance_split`, `entrance_peek`
 
+
+
+## V6.9 execution
+
+Use a single visible text run for coincident key points and evidence. Keep comparison labels when they distinguish branches. Before dispatch inspect the contact sheet and every full-size image for clipped final characters, arrow collisions and redundant captions. Recheck unchanged pages on every round.

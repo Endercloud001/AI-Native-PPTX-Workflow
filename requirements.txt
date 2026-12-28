@@ -8,7 +8,6 @@ Pillow>=10.0.0
 XlsxWriter>=3.0.0
 skia-pathops>=0.9.2
 uharfbuzz>=0.50.0
-PyYAML>=6.0
 
 # Contract Validation (JSON Schema Draft 2020-12)
 jsonschema>=4.23.0
@@ -22,6 +21,3 @@ requests>=2.31.0
 
 # Windows COM Visual QA Automation (PowerPoint / WPS)
 pywin32>=306; sys_platform == "win32"
-
-# Test Suite
-pytest>=8.0.0

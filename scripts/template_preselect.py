@@ -11,7 +11,7 @@ from lxml import etree as ET
 from scripts.ppt_master_runtime import REPO_ROOT
 from scripts.project_io import write_text
 from scripts.template_layout import (
-    _page, _read, _template, _text, _validate, calibrate, layout_canvas, rank_layouts, verify_calibration,
+    directory_kind, standalone_svg, _page, _read, _template, _text, _validate, calibrate, layout_canvas, rank_layouts, verify_calibration,
 )
 
 
@@ -90,7 +90,7 @@ def _originals(directory, selector, calibrations):
         yield source, canvas, matching[0] if matching else None, bool(items)
 
 
-def preselect(templates_root: Path, request: dict, calibration_paths=()) -> dict:
+def preselect(templates_root: Path, request: dict, calibration_paths=(), *, probe_convert=False) -> dict:
     """Read only named templates, without an approved outline, Spec or authoring directory."""
     selectors = request.get("sources", [])
     if not isinstance(selectors, list):
@@ -129,10 +129,25 @@ def preselect(templates_root: Path, request: dict, calibration_paths=()) -> dict
                         or any(layout[k] != source[k] for k in ("layout_id", "template_layout_ref"))):
                     raise ValueError("CALIBRATION: layout or canvas does not match source")
                 row = {"source": source, **_screen(request, estimate, item)}
+                if "code" not in row and layout["reading_task"] in {"toc", "directory"}:
+                    try:
+                        row["skeleton_kind"] = directory_kind(
+                            standalone_svg(directory / source["template_layout_ref"]), item)
+                    except ValueError as exc:
+                        row.update(code="TOC_GEOMETRY", reason=str(exc))
                 (rejected if "code" in row else candidates).append(row)
         if not found:
             rejected.append({"source": selector, "code": "SOURCE_MISMATCH",
                              "reason": "找不到指定修订与版式的原页，请重新核对来源。"})
+    if probe_convert:
+        from scripts.comparison_evidence import probe_originals
+        for row in [*candidates, *manual]:
+            source = row["source"]
+            try:
+                probe_originals([templates_root / source["template_id"] / source["template_layout_ref"]])
+                row["conversion_compatible"] = True
+            except ValueError as exc:
+                row.update(conversion_compatible=False, conversion_error=str(exc))
     candidates.sort(key=lambda c: (bool(c["pending"]), c["source"]["template_id"], c["source"]["layout_id"]))
     return {"status": "ready_for_trial" if candidates else "uncalibrated" if manual else "no_match",
             "preferred": candidates[0] if candidates else None,
@@ -149,6 +164,7 @@ def main(argv):
         parser.add_argument("--template", required=True)
         parser.add_argument("--output", type=Path, required=True, help="Project-local calibration JSON")
     else:
+        parser.add_argument("--probe-convert", action="store_true")
         parser.add_argument("--calibration", type=Path, action="append", default=[])
     args = parser.parse_args(argv[1:])
     try:
@@ -160,7 +176,7 @@ def main(argv):
             write_text(args.output, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
             result = {"status": "calibrated", "source": result["source"]}
         else:
-            result = preselect(args.templates_root, payload, args.calibration)
+            result = preselect(args.templates_root, payload, args.calibration, probe_convert=args.probe_convert)
     except (OSError, ValueError, ET.XMLSyntaxError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))

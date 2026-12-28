@@ -90,3 +90,8 @@ SVG 字节及所引本地图片的相对路径和字节摘要。同名换图也�
 
 测试会自建两套同名第 15 页及一张未选中的损坏原页，覆盖交换库顺序、
 换同名原页、换同名媒体、三章和五章、必留词过长、禁入区冲突和零模板分支。
+
+
+## V6.9 execution
+
+Start with a page contact sheet. Expand only the elements of candidate pages. Check whether missing fonts or WDP images occur on a selected page. Use preselect --probe-convert to check conversion of selected originals. A four-strip directory keeps its measured slots. A damaged cross still requires its separators. Disclose fallback mappings and changes in duty counts at Gate 1.

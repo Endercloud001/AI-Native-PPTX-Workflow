@@ -69,3 +69,8 @@
 | `mapped` | 已找到符合字号要求的原生文字，`objects[]` 给出 `shape_id`、`run_index`、`font_pt` 和原文。仍须在本轮 PNG 上检查遮挡、对比度和语义。 |
 | `manual_review` | SVG 缺少明确标记、映射有歧义或字号不明。按同名数组逐项复核，不能用锚点总数代替。 |
 | `errors` | 按原页和块修正缺字、错页、漏数或字号错误。只写在备注里的限制条件不会取得原生文字落点。 |
+
+
+## V6.9 execution
+
+One visible native sentence can serve a key point, must_show and the required claim. For example, bind “月末超出时取当月最后一天” to the main text block once. Repeating it in a footer adds no evidence. Keep claim_id → block_id → visible text traceable. Put internal research notes in speaker notes while preserving every approved condition on screen.

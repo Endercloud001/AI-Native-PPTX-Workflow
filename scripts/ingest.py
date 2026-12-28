@@ -123,6 +123,12 @@ REQUIRED_ENTRY_FIELDS = (
 )
 
 
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from scripts.project_lock import exclusive
+from scripts.project_io import digest
+
+
 class IngestError(Exception):
     """Actionable ingestion failure; the CLI prints the message to stderr."""
 
@@ -1194,6 +1200,7 @@ def ingest_sources(
         )
 
     existing_manifest = load_manifest(output_dir)
+    expected = digest(existing_manifest)
     # A standalone --out directory need not have a project. Keep its external
     # input contract unless it points at a deck's 01_sources alongside 00_raw.
     project = deck if deck and (deck_dir is not None or (deck / "00_raw").is_dir()) else None
@@ -1363,29 +1370,38 @@ def ingest_sources(
             output_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise IngestError(f"{output_dir}: cannot create output directory ({exc})") from exc
-        for path, content in writes:
-            try:
-                atomic_write_text(path, content)
-            except OSError as exc:
-                raise IngestError(f"{path}: failed to write markdown output ({exc})") from exc
-
-        manifest["schema_version"] = SCHEMA_VERSION
-        manifest["stage"] = STAGE_NAME
-        manifest["generator"] = GENERATOR
-        manifest.update(project_metadata)
-        manifest.setdefault("created_at", now_iso)
-        manifest["updated_at"] = now_iso
-        manifest["sources"] = entries
-        _validate_manifest_structure(manifest, output_dir / MANIFEST_FILENAME)
+        lock = deck / ".tmp/ingest.lock" if deck else output_dir / ".ingest.lock"
         try:
-            atomic_write_text(
-                output_dir / MANIFEST_FILENAME,
-                json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
-            )
-        except OSError as exc:
-            raise IngestError(
-                f"{output_dir / MANIFEST_FILENAME}: failed to write manifest ({exc})"
-            ) from exc
+            with exclusive(lock, operation="ingest"):
+                require_current(deck)
+                if digest(load_manifest(output_dir)) != expected:
+                    raise IngestError("Source manifest changed during ingestion. Reload and retry.")
+                for path, content in writes:
+                    try:
+                        atomic_write_text(path, content)
+                    except OSError as exc:
+                        raise IngestError(f"{path}: failed to write markdown output ({exc})") from exc
+
+                manifest["schema_version"] = SCHEMA_VERSION
+                manifest["stage"] = STAGE_NAME
+                manifest["generator"] = GENERATOR
+                manifest.update(project_metadata)
+                manifest.setdefault("created_at", now_iso)
+                manifest["updated_at"] = now_iso
+                manifest["sources"] = entries
+                _validate_manifest_structure(manifest, output_dir / MANIFEST_FILENAME)
+                try:
+                    atomic_write_text(
+                        output_dir / MANIFEST_FILENAME,
+                        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+                    )
+                except OSError as exc:
+                    raise IngestError(
+                        f"{output_dir / MANIFEST_FILENAME}: failed to write manifest ({exc})"
+                    ) from exc
+
+        except (ValueError, OSError) as exc:
+            raise IngestError(str(exc)) from exc
 
     return IngestResult(
         command=command,

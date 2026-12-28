@@ -178,11 +178,16 @@ def _run(args):
         if candidate and page["layout_decision"]["mode"] == "selected":
             author["measurement"] = template_measure.selected_measurement(deck, page)
             author["source"] = duty["source"]
+            if approved["page_type"] == "toc":
+                from scripts.template_layout import directory_kind, standalone_svg
+                from scripts.template_duties import verify_source
+                calibration = read(deck / duty["calibration"])
+                author["skeleton_kind"] = directory_kind(standalone_svg(verify_source(deck, duty)), calibration)
             if approved["page_type"] == "toc" and (deck / "04_slides" / page["output_svg"]).is_file():
                 from scripts.template_skeleton import check_svg
                 if issues := check_svg(deck, args.slide):
                     raise ValueError(" | ".join(issues))
-                author["skeleton"] = {"svg": "04_slides/" + page["output_svg"],
+                author["skeleton"] = {"skeleton_kind": author["skeleton_kind"], "svg": "04_slides/" + page["output_svg"],
                                       "reserved": read(deck / duty["calibration"])["layout"]["reserved"]}
         elif candidate and duty and duty["reuse"] == "adapted":
             author["adaptation"] = {"source": duty["source"], "reason": duty["reason"],

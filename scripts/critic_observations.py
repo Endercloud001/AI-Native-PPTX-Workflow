@@ -4,7 +4,7 @@ import re
 
 from scripts import trusted_events
 from scripts.project_io import digest, file_digest, local, read, timestamp, write_asset_bytes
-from scripts.issue_ledger import issue_severity
+from scripts.issue_ledger import issue_severity, severity_rules
 
 EMPTY = re.compile(r"(?:已?覆盖(?:率)?|全部通过|已通过|通过|无问题|ok|pass(?:ed)?|allclear"
                    r"|(?:coverage|covered|total|已?覆盖(?:率)?)?[:：]?\d+/\d+)[。.!！]*", re.I)
@@ -46,8 +46,14 @@ def observation_event(deck, packet, event_id):
     return event
 
 
+def receipt_path(deck, packet):
+    if packet.get("historical_for"):
+        return local(root(deck) / "historical" / packet["historical_for"] / "first.json")
+    return local(root(deck) / "observations" / (packet["packet_id"] + ".json"))
+
+
 def _receipt(deck, packet):
-    path = local(root(deck) / "observations" / (packet["packet_id"] + ".json"))
+    path = receipt_path(deck, packet)
     if not path.exists():
         return None
     saved = read(path)
@@ -56,16 +62,31 @@ def _receipt(deck, packet):
     return saved
 
 
+def _check_references(deck, rows):
+    """A binding or an orphan reviewer event alone does not prove a committed dispatch."""
+    archive = root(deck)
+    ids = {row["packet"]["packet_id"] for row in rows}
+    for folder, pattern in (("packets", "*.json"), ("observations", "*.json"),
+                            ("reviews", "*.json"), ("gate2", "*/packet.json")):
+        for path in local(archive / folder).glob(pattern):
+            if folder == "observations":
+                key = path.stem
+            else:
+                key = read(path).get("packet_id")
+            if key and key not in ids:
+                raise ValueError(f"HISTORY_GAP: Missing review dispatch history for {key}")
+
+
 def _history(deck, *, receipts=None):
     """Verify the chain. Optionally retain prior receipts for this traversal only."""
     path = local(root(deck) / "dispatches.json")
     if not path.exists():
-        if any((root(deck) / "packets").glob("*.json")):
-            raise ValueError("Missing review dispatch history")
+        _check_references(deck, [])
         return []
     rows = read(path)
     if not isinstance(rows, list) or not rows:
         raise ValueError("Invalid review dispatch history")
+    _check_references(deck, rows)
     previous = None
     for row in rows:
         request, packet = row["request"], row["packet"]
@@ -131,9 +152,61 @@ def classification(issue, pages):
     return scope, issue_severity(issue, code, "open", candidate=True)
 
 
+def _violation(issue, reason):
+    n, code, level = issue["slide_number"], issue["code"], issue["severity"]
+    rules = severity_rules(True)
+    row = dict(issue_id=issue["issue_id"], slide_number=n, current_code=code,
+               current_severity=level, error_reason=reason, allowed_codes=[], required_severity=None)
+    if code == "SEMANTIC" and level == "P1" and issue.get("page_numbers", [n]) == [n]:
+        row["allowed_codes"] = [k for k, v in rules.items() if v == "P1"]
+    elif reason == f"{code}: requires P0":
+        row.update(allowed_codes=[code], required_severity="P0")
+    return row
+
+
+def _guide(item, violations):
+    changes = [dict(packet_id=item["packet_id"], context=item["context"],
+                    issue_id=v["issue_id"], slide_number=v["slide_number"],
+                    original_code=v["current_code"], code=None, severity=None, reason=None)
+               for v in violations if len(v["allowed_codes"]) > 1]
+    return dict(keep_current_render=True, render_id=item["render_id"], violations=violations,
+                pending_ids=sorted(i["issue_id"] for i in item["findings"]),
+                originals={n: dict(sha256=h, path=f"06_output/review/originals/{h}.png")
+                           for n, h in item["original_pngs"].items()},
+                next_action="obtain_amendment" if changes else
+                            "confirm_classification" if violations else "supplement_evidence",
+                clarifies=[dict(event_sha256=item["event_sha256"], original_pngs=item["original_pngs"],
+                                reason=None, reclassifications=changes)])
+
+
+def followup_binding(packet, event):
+    return dict(**observation_binding(packet), first_sha256=digest(event),
+                original_pngs={str(p["slide_number"]): p["png_sha256"] for p in packet["page_facts"]})
+
+
+def followup(deck, packet, event, stage):
+    path = local(root(deck) / "followups" / packet["packet_id"] / (stage + ".json"))
+    if not path.exists():
+        return None
+    saved = read(path)
+    if saved["kind"] not in (("amendment", "manual_adjudication") if stage == "amendment" else ("supplement",)):
+        raise ValueError("Wrong follow-up stage")
+    binding = followup_binding(packet, event)
+    actual = trusted_events.verify(deck, saved["kind"], saved["id"], binding)
+    if saved != actual or timestamp(actual["at"]) < timestamp(event["at"]):
+        raise ValueError("Changed follow-up or stale confirmation")
+    if actual["kind"] == "manual_adjudication":
+        if actual.get("actor") != "user":
+            raise ValueError("Manual adjudication requires a user decision")
+    elif (actual.get("actor") != packet["critic"] or actual.get("context") != packet["context"]
+          or actual.get("source_session_id") != packet["context"]):
+        raise ValueError("Wrong follow-up reviewer")
+    return json.loads(actual["text"], object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
+
+
 def _inspect(deck, packet, event):
-    path = root(deck) / "observations" / (packet["packet_id"] + ".json")
-    errors, pages, findings, clarifies = [], [], [], []
+    path = receipt_path(deck, packet)
+    errors, pages, findings, clarifies, violations = [], [], [], [], []
     try:
         body = json.loads(event["text"], object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
         if not isinstance(body, dict) or not isinstance(body.get("pages"), list):
@@ -145,6 +218,15 @@ def _inspect(deck, packet, event):
             raise ValueError("Expected clarification references")
     except (ValueError, RecursionError) as exc:
         errors.append(str(exc))
+    amendment = followup(deck, packet, event, "amendment")
+    supplement = followup(deck, packet, event, "supplement")
+    if supplement:
+        if clarifies or any(p.get("rechecks") for p in pages):
+            raise ValueError("Separate follow-up requires a sealed first reading")
+        clarifies = supplement.get("clarifies", [])
+        for p in pages:
+            if checks := supplement.get("rechecks", {}).get(str(p["slide_number"])):
+                p["rechecks"] = checks
     expected = {p["slide_number"]: p for p in packet["page_facts"]}
     seen, issue_ids = set(), set()
     for row in pages:
@@ -181,16 +263,33 @@ def _inspect(deck, packet, event):
             try:
                 classification(findings[-1], expected)
             except ValueError as exc:
+                violations.append(_violation(findings[-1], str(exc)))
                 # Preserve the finding and its ID even when the classification is invalid.
                 errors.append(f"{issue['issue_id']}: {exc}")
     if missing := expected.keys() - seen:
         errors.append(f"Missing original pages {sorted(missing)}")
-    return dict(packet_id=packet["packet_id"], context=packet["context"],
+    result = dict(packet_id=packet["packet_id"], context=packet["context"],
                 render_id=packet["render_id"], approval=packet["approval"],
                 build_id=packet["build_id"], event_id=event["id"], event_sha256=digest(event),
                 original_pngs={str(n): page["png_sha256"] for n, page in expected.items()}, clarifies=clarifies,
                 raw_path=path.relative_to(deck).as_posix(), pages=pages, findings=findings,
                 errors=errors, status="pending_organization" if errors else "ready")
+    result["provenance"] = event.get("provenance", "legacy_unverified"
+                                     if event.get("channel") == "local" else "signed")
+    result["read_audit"] = event.get("read_audit", {"status": "unknown"})
+    if amendment:
+        result["amendment"] = amendment
+    if supplement:
+        result["supplement_sha256"] = digest(supplement)
+    if (event.get("provenance") == "host_extracted" and not supplement
+            and (clarifies or any(isinstance(p, dict) and p.get("rechecks") for p in pages))):
+        result.update(audit_blocked=True, status="reassign")
+    quarantine = local(root(deck) / "audit" / (packet["packet_id"] + ".json"))
+    if quarantine.exists() or result["read_audit"]["status"] == "contaminated":
+        result.update(audit_blocked=True, status="reassign")
+    if errors:
+        result["recovery_guide"] = _guide(result, violations)
+    return result
 
 
 def keep_unparsed_images(deck, packet, event):
@@ -206,6 +305,28 @@ def keep_unparsed_images(deck, packet, event):
             raise ValueError("Changed original PNG during observation archive")
 
 
+def historical_packet(deck, packet):
+    """Verify a separate assignment on archived PNGs. Never changes the active dispatch."""
+    old = packet["packet_id"]
+    path = local(root(deck) / "historical" / old / "assignment.json")
+    if not path.exists():
+        return None
+    assignment = read(path)
+    original = _receipt(deck, packet)
+    request = assignment["request"]
+    result = _verified(deck, request, assignment["event_id"])
+    if (not original or request["historical_for"] != old or request["first_sha256"] != digest(original)
+            or result["context"].casefold() == packet["context"].casefold()
+            or any(packet[k] != result[k] for k in ("build_id", "render_id", "page_facts", "required_pages",
+                                                     "authors", "coordinator", "approval"))):
+        raise ValueError("Changed historical review assignment")
+    for p in packet["page_facts"]:
+        sha = p["png_sha256"]
+        if file_digest(root(deck) / "originals" / (sha + ".png")) != sha:
+            raise ValueError(f"Changed historical original {sha}")
+    return result
+
+
 def history(deck):
     """All received messages, including unscored, replaced and unparseable replies."""
     result, receipts = [], {}
@@ -216,11 +337,16 @@ def history(deck):
             raise ValueError(f"Missing or changed observation receipt {packet['packet_id']}")
         if event:
             result.append(_inspect(deck, packet, event))
+            if archived := historical_packet(deck, packet):
+                if confirmation := _receipt(deck, archived):
+                    result.append(_inspect(deck, archived, confirmation))
     return result
 
 
 def validate_submission(deck, packet, event, review):
     item = _inspect(deck, packet, event)
+    if item.get("audit_blocked"):
+        raise ValueError("Independent reading disqualified by source audit. Reassign to a fresh viewer.")
     if item["errors"]:
         raise ValueError("Pending observation: " + " | ".join(item["errors"]))
     rows = {p["slide_number"]: p for p in review.get("pages", [])}

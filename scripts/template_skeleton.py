@@ -21,28 +21,12 @@ from scripts.outline_approval import gate1_record
 from scripts.pilot_approval import gate2_record
 from scripts.project_io import write_text, local, read
 from scripts.template_duties import verify_source
+from scripts.template_layout import CROSS, require_cross as _cross, directory_kind
 from scripts.template_measure import selected_measurement, structure
 from scripts.template_onboard import (SVG, original_svg as _original, _svg_parser,
                                       extract_svg_inner_group, name_picture)
 
 ROMAN = "ⅠⅡⅢⅣ"
-CROSS = {"toc-horizontal": (0, 360, 1280, 360), "toc-vertical": (640, 0, 640, 720)}
-
-
-def _cross(original, reserved):
-    """Only clip separators that actually cross the approved original page."""
-    lines = [tuple(float(node.get(key, "0")) for key in ("x1", "y1", "x2", "y2"))
-             for node in original.iter(SVG + "line") if not node.get("transform")]
-    for name, expected in CROSS.items():
-        axis = 0 if name == "toc-horizontal" else 1
-        center = expected[1 - axis]
-        if not any(line[1 - axis] == line[3 - axis] == center
-                   and min(line[axis::2]) <= 0 and max(line[axis::2]) >= expected[axis + 2]
-                   for line in lines):
-            raise ValueError(f"{name}: no matching original separator; use a reviewed adaptation")
-        if not any(r[1 - axis] <= center <= r[1 - axis] + r[3 - axis]
-                   and r[axis] == 0 and r[axis + 2] == expected[axis + 2] for r in reserved):
-            raise ValueError(f"{name}: missing calibrated exclusion band")
 
 
 def _label(parent, name, slot, style, color, **attributes):
@@ -74,20 +58,17 @@ def _assemble(deck, number):
     if errors := list(check_declarations(deck, outline, {"slides": [page]})):
         raise ValueError(str(errors))
     measurement = selected_measurement(deck, page)
-    geo = read(deck / duty["calibration"])["layout"]
-    slots = measurement["slots"]
-    if (len(slots) != 4 or spec["canvas"]["width_px"] != 1280
-            or [(s["rect"][0] > 640, s["rect"][1] > 360) for s in slots] !=
-            [(False, False), (True, False), (False, True), (True, True)]):
-        raise ValueError("Expected four reading zones in row order on a 1280×720 canvas")
+    calibration = read(deck / duty["calibration"])
+    geo, slots = calibration["layout"], measurement["slots"]
     source = duty["source"]
     original_path = verify_source(deck, duty)
     reference = _original(original_path)
-    _cross(reference, geo["reserved"])
+    kind = directory_kind(reference, calibration)
+    width, height = (spec["canvas"][k] for k in ("width_px", "height_px"))
     palette = spec["theme"]["palette"]
-    root = ET.Element(SVG + "svg", nsmap={None: SVG[1:-1]}, viewBox="0 0 1280 720",
-                      width="1280", height="720")
-    ET.SubElement(root, SVG + "rect", width="1280", height="720", fill=palette["bg_primary"])
+    root = ET.Element(SVG + "svg", nsmap={None: SVG[1:-1]}, viewBox=f"0 0 {width} {height}",
+                      width=str(width), height=str(height))
+    ET.SubElement(root, SVG + "rect", width=str(width), height=str(height), fill=palette["bg_primary"])
     # The converter maps a <g> to one selected object in PowerPoint.
     # Putting provenance on the canvas keeps all nine text boxes directly selectable.
     carrier = root
@@ -95,20 +76,21 @@ def _assemble(deck, number):
         "data-duty-id": duty["duty_id"], "data-template-layout":
         source["template_id"] + "/" + source["template_layout_ref"],
         "data-template-revision": source["revision_sha256"], "data-reserved": json.dumps(geo["reserved"])})
-    for name, coords in CROSS.items():
+    for name, coords in (CROSS.items() if kind == "cross_quadrant" else ()):
         ET.SubElement(carrier, SVG + "line", id=name, stroke=palette["accent_primary"],
                       **{"stroke-width": "2", **dict(zip(("x1", "y1", "x2", "y2"), map(str, coords)))})
     style = measurement["typography"]
     _label(carrier, "toc-title", measurement["title_slot"], style["title"], palette["text_primary"],
            **{"data-text-role": "title"})
-    for i, (slot, roman) in enumerate(zip(slots, ROMAN), 1):
-        x = slot["rect"][0] + slot["padding"][3]
-        y = slot["baseline"] - 68
-        numeral = ET.SubElement(carrier, SVG + "text", id=f"number-{i}", x=str(x), y=str(y),
-                                 fill=palette["accent_primary"],
-                                 **{"font-family": style["body"]["family"], "font-size": "30",
-                                    "font-weight": str(style["body"]["weight"])})
-        numeral.text = roman
+    for i, slot in enumerate(slots, 1):
+        if kind == "cross_quadrant":
+            x = slot["rect"][0] + slot["padding"][3]
+            y = slot["baseline"] - 68
+            numeral = ET.SubElement(carrier, SVG + "text", id=f"number-{i}", x=str(x), y=str(y),
+                                     fill=palette["accent_primary"],
+                                     **{"font-family": style["body"]["family"], "font-size": "30",
+                                        "font-weight": str(style["body"]["weight"])})
+            numeral.text = ROMAN[i-1]
         _label(carrier, f"chapter-{i}", slot, style["body"], palette["text_primary"],
                **{"data-text-role": "body", "data-block-id": slot["block_id"]})
     for i, element in enumerate(page.get("template_elements", []), 1):
@@ -122,7 +104,8 @@ def _assemble(deck, number):
         for index, image in enumerate(group.iter(SVG + "image"), 1):
             name_picture(image, f"toc-image-{i}-{index}")
         carrier.append(group)
-    receipt = dict(svg="04_slides/" + page["output_svg"], source=source, intersection=[640, 360],
+    receipt = dict(svg="04_slides/" + page["output_svg"], source=source, skeleton_kind=kind,
+                   intersection=[640, 360] if kind == "cross_quadrant" else None,
                    reference=f"06_output/review/template-originals/{source['revision_sha256']}.svg",
                    reserved=geo["reserved"], slots=slots, title_slot=measurement["title_slot"])
     return root, reference, receipt
@@ -211,6 +194,36 @@ def audit_native_toc(package, position, title, chapters):
     return {"text": text, "lines": lines, "geometry": geometry}
 
 
+def audit_directory(doc, position, approved, measurement):
+    """Check the objects in the package against the chosen original and measured slots."""
+    kind = measurement["skeleton_kind"]
+    if kind == "cross_quadrant":
+        return audit_native_toc(doc, position, approved["action_title"], approved["key_points"])
+    slots = {"toc-title": measurement["title_slot"],
+             **{f"chapter-{i}": slot for i, slot in enumerate(measurement["slots"], 1)}}
+    expected = [approved["action_title"], *approved["key_points"]]
+    if [slot["text"] for slot in slots.values()] != expected:
+        raise ValueError("TOC: changed approved chapter order")
+    found = {}
+    for shape in doc.slides[position-1].shapes:
+        if not shape.has_text_frame or not shape.text:
+            if shape.width >= doc.slide_width and shape.height >= doc.slide_height and found:
+                raise ValueError("TOC: full-page overlay")
+            continue
+        name = shape.name
+        if (name not in slots or name in found or shape.text != slots[name]["text"] or shape.shape_type != 17
+                or shape.element.find(".//" + qn("p:cNvPr")).get("hidden") in {"1", "true"}):
+            raise ValueError(f"TOC: unexpected native object {name}")
+        x, y, w, h = slots[name]["rect"]
+        left, top, width, height = [v / 9525 for v in (shape.left, shape.top, shape.width, shape.height)]
+        if not (x-1 <= left < x+w and y <= top+height/2 <= y+h and left+width <= x+w+2 and height > 0):
+            raise ValueError(f"TOC: {name} outside measured slot {slots[name]['slot_id']}")
+        found[name] = shape.text
+    if list(found) != list(slots):
+        raise ValueError("TOC: missing or reordered native chapter")
+    return {"text": found, "kind": kind}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("deck", type=Path)
@@ -232,8 +245,8 @@ def main(argv=None):
                 if not local(args.package).resolve().is_relative_to(args.deck.resolve()):
                     raise ValueError("Package outside the current project")
                 approved = read(args.deck / "02_outline.json")["slides"][args.slide - 1]
-                result["native"] = audit_native_toc(args.package, args.position, approved["action_title"],
-                                                    approved["key_points"])
+                _, _, receipt = _assemble(args.deck, args.slide)
+                result["native"] = audit_directory(Presentation(args.package), args.position, approved, receipt)
         else:
             result = generate(args.deck, args.slide)
     except (OSError, SyntaxError, ValueError, KeyError, TypeError, BadZipFile, PythonPptxError) as exc:

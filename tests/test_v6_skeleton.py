@@ -210,3 +210,43 @@ def test_real_build_rejects_a_displaced_separator(selected_toc):
     tree.write(str(svg), encoding="utf-8")
     with pytest.raises(build_pptx.BuildError, match="toc-vertical"):
         build_pptx.build_deck(deck, pilot=True)
+
+
+def test_strip_directory_across_handoff_build_and_readback(tmp_path, outline, spec, upstream, capsys):
+    from scripts.template_skeleton import generate, check_svg
+    from scripts.native_delivery import inspect_package
+
+    def strip(deck, outline, spec):
+        root = deck / "01_sources/templates"
+        path = root / "试点/layouts/layout_15.svg"
+        geometry = a.read(deck / "01_sources/toc.json")["layout"]
+        spec["slides"][1].pop("template_elements")
+        geometry.update(reserved=[], skeleton_kind="list_strip")
+        labels = []
+        for i, slot in enumerate(geometry["slots"]):
+            y = 110 + 128 * i
+            slot.update(rect=[70, y, 930, 72], baseline=y + 54)
+            labels.append(f'<text x="80" y="{y+54}" font-size="44">目录{i}</text>')
+        path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">' +
+                        "".join(labels) + "</svg>", encoding="utf8")
+        calibration = calibrate(root, "试点", geometry)
+        write(deck / "01_sources/toc.json", calibration)
+        outline["visual_strategy"]["template_duties"][0].update(
+            source=calibration["source"], required_features=["纵向条目"])
+    deck = make_skeleton_toc(tmp_path, outline, spec, upstream, capsys, prepare=strip)
+    result = generate(deck, 2)
+    assert result["skeleton_kind"] == "list_strip"
+    assert handoff(deck, capsys)["skeleton"]["skeleton_kind"] == "list_strip"
+    assert not check_svg(deck, 2)
+    plain_page(deck, 1)
+    package = Path(build_pptx.build_deck(deck, pilot=True)["pptx_path"])
+    assert inspect_package(deck, package, [1, 2])["pages"][1]["toc"]["kind"] == "list_strip"
+    doc = Presentation(package)
+    next(s for s in doc.slides[1].shapes if s.name == "chapter-2").top += 128 * 9525
+    doc.save(package)
+    with pytest.raises(ValueError, match="slot"):
+        inspect_package(deck, package, [1, 2])
+    tree = ET.parse(str(deck / result["svg"]))
+    tree.xpath("//*[@id='chapter-2']")[0].set("y", "540")
+    tree.write(str(deck / result["svg"]), encoding="utf8")
+    assert check_svg(deck, 2)

@@ -311,3 +311,20 @@ def test_invalid_classification_is_pending_not_a_dispatch_dead_end(series, item)
     assert original["status"] == "pending_organization" and original["findings"][0]["issue_id"] == "Q26"
     assert "Q26" in observe(run)["pending_ids"]
     assert "Q26" in str(issue_history.unresolved_blockers(run[0], run[1]))
+
+
+def test_invalid_classification_returns_same_render_instructions(series):
+    run = series()
+    deck, report, _ = run
+    observe(run, finding=issue("SEMANTIC", "P1"),
+            other=dict(issue("FM-04", "P1"), issue_id="Q25"))
+    original, = history(deck)
+    guide = original["recovery_guide"]
+    assert guide["keep_current_render"] is True
+    assert guide["render_id"] == report["render_id"]
+    errors = {v["issue_id"]: v for v in guide["violations"]}
+    assert set(errors) == {"Q25", "Q26"}
+    assert set(errors["Q26"]["allowed_codes"]) == {"FM-05", "FM-06", "FM-07"}
+    assert errors["Q25"]["required_severity"] == "P0"
+    assert critic_issues.pending(deck, {"events": []}) == {"Q25", "Q26"}
+    assert (deck / original["raw_path"]).is_file()

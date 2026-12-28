@@ -29,40 +29,50 @@ def pilot_sizes(page_count):
     return range(2, min(4, page_count))
 
 
-def _best_sample(pages, targets):
-    options = (group for count in pilot_sizes(len(pages)) for group in combinations(pages, count))
-    # A page covers the same duties in every combination. Score candidates
-    # without materializing full evidence for every pair and triple.
+def _best_sample(pages, targets, risk):
     masks = dict.fromkeys(pages, 0)
     for bit, nums in enumerate(targets.values()):
         for n in nums:
             if n in masks:
                 masks[n] |= 1 << bit
-    best, score = None, -1
-    for group in options:
-        mask = 0
-        for n in group:
-            mask |= masks[n]
-        if mask.bit_count() > score:
-            best, score = group, mask.bit_count()
-        if score == len(targets):
-            break
+    # At most three representatives with the same coverage can ever be useful.
+    buckets = {}
+    for n in pages:
+        bucket = buckets.setdefault(masks[n], [])
+        bucket.append(n)
+        bucket.sort(key=lambda i: (risk[i], -i), reverse=True)
+        del bucket[3:]
+    candidates = sorted(i for bucket in buckets.values() for i in bucket)
+    best, score = None, (-1,)
+    for size in pilot_sizes(len(pages)):
+        for group in combinations(candidates, size):
+            mask = 0
+            for n in group:
+                mask |= masks[n]
+            rank = (mask.bit_count(), sum(risk[n][0] for n in group),
+                    sum(risk[n][1] for n in group))
+            if rank > score:
+                best, score = group, rank
     if best is None:
         raise ValueError("A pilot needs two original pages and a remaining page")
-    return best, score
+    return best, score[0]
 
 
 def select_pilot(outline, selected=None):
-    """Maximize distinct duties, then prefer fewer and earlier pages. Manual ties are valid."""
+    """Maximize distinct duties, then prefer high-density content, claims, fewer and earlier pages. Manual ties are valid."""
     pages = sorted(s["slide_number"] for s in outline["slides"])
     rows = duties(outline)
     targets = _targets(rows)
     policy = outline.get("visual_strategy", {}).get("pilot_policy", "strict")
     if policy not in ("strict", "representative"):
         raise ValueError(f"Unknown pilot policy: {policy!r}")
+    risk = {s["slide_number"]: (1, len(s.get("required_claims", [])))
+            if s.get("density") == "high" and s.get("page_type", "content") in
+            {"content", "comparison", "data_chart", "timeline", "summary"} else (0, 0)
+            for s in outline["slides"]}
     manual = selected is not None
     if not manual:
-        selected, _ = _best_sample(pages, targets)
+        selected, _ = _best_sample(pages, targets, risk)
     elif (len(selected) not in pilot_sizes(len(pages)) or len(set(selected)) != len(selected)
           or any(type(n) is not int or n not in pages for n in selected)):
         raise ValueError("Use a proper subset of 2–3 distinct approved original pages for the pilot")
@@ -72,7 +82,7 @@ def select_pilot(outline, selected=None):
                   missing=missing, next_step="prepare_pilot")
     if policy == "representative":
         if missing and manual:
-            best, score = _best_sample(pages, targets)
+            best, score = _best_sample(pages, targets, risk)
             if len(result["covered"]) < score:
                 raise ValueError(f"Pilot coverage below maximum. Try pages {list(best)}.")
         sampled = {(key, n) for key, numbers in hits.items() for n in numbers}
@@ -156,7 +166,44 @@ def verify_source(deck, duty):
         current, _ = _page(directory, source["layout_id"], source["template_layout_ref"])
         if current != source:
             raise ValueError("Original page or media changed; repeat preselection")
+    if "reference_export" in duty:
+        reference_package(deck, duty)
     return directory / source["template_layout_ref"]
+
+
+def reference_package(deck, duty):
+    """A separate reviewed mapping binds the original package, page and exact SVG revision."""
+    from pathlib import PurePosixPath
+    from zipfile import BadZipFile
+    from pptx import Presentation
+    from pptx.exc import PythonPptxError
+    from scripts.project_io import local, file_digest, read
+
+    ref = duty["reference_export"]
+    paths = {}
+    for field, allowed in [("pptx", {"00_raw", "01_sources"}), ("mapping", {"01_sources"})]:
+        value = ref[field]
+        name = PurePosixPath(value)
+        if (not name.parts or name.parts[0] not in allowed or name.as_posix() != value or ".." in name.parts
+                or "\\" in value or ":" in value or name.suffix != (".pptx" if field == "pptx" else ".json")):
+            raise ValueError(f"Invalid project reference {field}")
+        path = paths[field] = local(deck / value)
+        if file_digest(path) != ref[field + "_sha256"]:
+            raise ValueError(f"Changed reference {field}")
+    mapping = read(paths["mapping"])
+    n = ref["original_page"]
+    if (not isinstance(mapping, dict) or mapping.get("source") != duty["source"]
+            or mapping.get("pptx_sha256") != ref["pptx_sha256"] or type(n) is not int
+            or type(mapping.get("original_page")) is not int or mapping["original_page"] != n
+            or not isinstance(mapping.get("basis"), str) or not mapping["basis"].strip()):
+        raise ValueError("Missing verified mapping from this template revision to its original PPTX page")
+    try:
+        doc = Presentation(paths["pptx"])
+        if not 1 <= n <= len(doc.slides) or doc.slide_width * 9 != doc.slide_height * 16:
+            raise ValueError("Original page outside the mapped 16:9 presentation")
+    except (BadZipFile, PythonPptxError) as exc:
+        raise ValueError("Unreadable original presentation") from exc
+    return paths["pptx"]
 
 
 def approval_basis(deck, outline):
@@ -169,6 +216,8 @@ def approval_basis(deck, outline):
         row = {"revision_sha256": duty["source"]["revision_sha256"]}
         if "calibration" in duty:
             row["calibration_sha256"] = hashlib.sha256((deck / duty["calibration"]).read_bytes()).hexdigest()
+        if "reference_export" in duty:
+            row["reference_export"] = duty["reference_export"]
         basis[duty["duty_id"]] = row
     return basis
 

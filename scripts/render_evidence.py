@@ -3,7 +3,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from scripts.project_io import atomic, digest, file_digest, local, now, read
-from scripts.release_evidence import ReleaseInspection, build_inputs
+from scripts.release_evidence import ReleaseInspection, build_inputs, audit_inputs
 
 CHECKLIST = Path(__file__).resolve().parents[1] / "references/failure-modes-checklist.md"
 
@@ -54,7 +54,9 @@ def _current_build(deck, package, attempt, release):
         if file_digest(package) != record["pptx_sha256"]:
             raise ValueError(f"Changed package: {package.name}")
         spec = read(deck / "03_spec.json")
-        if build_inputs(deck, spec, record["pages"]) != record["input_sha256"]:
+        if record.get("native_audit") == "diagnostic":
+            raise ValueError("A diagnostic build cannot be signed off")
+        if audit_inputs(record, build_inputs(deck, spec, record["pages"])) != record["input_sha256"]:
             raise ValueError("Build inputs changed. Rebuild the package.")
         return record
     return None
@@ -141,7 +143,6 @@ class RenderAttempt:
         if deck and out == deck / "05_qa":
             root = local(deck / "06_output/review/renders")
             self.path = root / f"{self.id}.json"
-            atomic(root / "current.json", {"render_id": self.id})
             atomic(self.path, self.entry)
 
     def bind(self):
@@ -154,17 +155,27 @@ class RenderAttempt:
         if self.path:
             atomic(self.path, self.entry)
 
+    def register(self):
+        if self.path:
+            atomic(self.path.parent / "current.json", {"render_id": self.id})
+
     def engine(self, name):
         if self.path:
             self.entry.setdefault("attempted_renderers", []).append(name)
             atomic(self.path, self.entry)
 
-    def finish(self, report):
+    def recheck(self):
         if self.path:
+            if read(self.path.parent / "current.json") != {"render_id": self.id}:
+                raise ValueError("STALE_ATTEMPT: superseded render")
             if self.info != metadata(self.deck, self.package, self.build):
                 raise ValueError("Render inputs changed during export")
             if self.build and self.build != current_build(self.deck, self.package):
                 raise ValueError("Build changed during export")
+
+    def finish(self, report):
+        if self.path:
+            self.recheck()
             self.entry.update(status="success", evidence=_immutable(report), finished_at=now())
             atomic(self.path, self.entry)
 
