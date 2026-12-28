@@ -292,6 +292,9 @@ def assert_native_editable(pptx_path: Path) -> dict:
 
 
 def test_parse_slide_selection_supports_numbers_ranges_and_order() -> None:
+    from scripts.slide_selection import parse_slide_selection
+
+    assert build_pptx.parse_slide_selection is parse_slide_selection
     assert build_pptx.parse_slide_selection("1,2") == [1, 2]
     assert build_pptx.parse_slide_selection("1-3") == [1, 2, 3]
     assert build_pptx.parse_slide_selection(" 3, 1-2 ") == [1, 2, 3]
@@ -706,13 +709,13 @@ def test_validate_selected_svgs_reuses_validate_svg_without_lxml_duplication(
 
     deck, _ = make_deck(tmp_path, slide_count=3, pilot_approved_by_user=True)
     calls: list[tuple[Path, object]] = []
-    real_validate_svg = build_pptx.validate.validate_svg
+    real_validate_svg = build_pptx.svg_validation.validate_svg
 
     def spy_validate_svg(path, *, spec=None, canvas=None):
         calls.append((Path(path), canvas))
         return real_validate_svg(path, spec=spec, canvas=canvas)
 
-    monkeypatch.setattr(build_pptx.validate, "validate_svg", spy_validate_svg)
+    monkeypatch.setattr(build_pptx.svg_validation, "validate_svg", spy_validate_svg)
     report = build_pptx.build_deck(deck, backup=False, allow_unapproved=True)
     assert report["slide_count"] == 3
     assert calls == [

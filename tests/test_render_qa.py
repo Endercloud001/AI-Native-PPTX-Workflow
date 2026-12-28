@@ -86,7 +86,7 @@ def fake_export(source, pages, width, height, timeout):
 
 
 def test_reviewed_deck_survives_move(monkeypatch, deck, tmp_path):
-    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     original = tmp_path / "original"
     original.mkdir()
     shutil.move(deck.parent, original / "06_output")
@@ -107,7 +107,7 @@ def test_reviewed_deck_survives_move(monkeypatch, deck, tmp_path):
 
 
 def test_custom_out_keeps_external_pptx_in_scope(monkeypatch, deck, tmp_path):
-    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     out = tmp_path / "custom"
     out.mkdir()
     existing = out / deck.name
@@ -148,8 +148,8 @@ def test_renderer_selection(monkeypatch, deck, tmp_path, mode, available, expect
             return fake_export(*args)
         raise qa.RendererUnavailable(engine)
 
-    monkeypatch.setattr(qa, "render_com", office)
-    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_com", office)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     out = tmp_path / "custom"
     (out / "pages").mkdir(parents=True)
     (out / "pages/slide_03.png").touch()
@@ -167,8 +167,8 @@ def test_explicit_powerpoint_no_fallback(monkeypatch, deck, capsys):
             raise qa.RendererUnavailable("PowerPoint unavailable")
         fake_export(*args)
 
-    monkeypatch.setattr(qa, "render_com", office)
-    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_com", office)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     assert qa.main([str(deck), "--renderer", "powerpoint", "--json"]) == 1
     captured = capsys.readouterr()
     assert "PowerPoint unavailable" in captured.err
@@ -188,7 +188,7 @@ def test_reject_bad_exports(monkeypatch, deck, error):
         else:
             Image.new("RGB", (320, 180) if error == "blank" else (12, 12)).save(path)
 
-    monkeypatch.setattr(qa, "render_libreoffice", export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export)
     with pytest.raises(RuntimeError, match="blank|exactly|size"):
         qa.render_qa(deck, renderer="libreoffice", width=320, height=180)
     assert not (deck.parent / "05_qa/qa_report.json").exists()
@@ -232,8 +232,8 @@ def test_libreoffice_pdf_to_numbered_png(monkeypatch, deck):
                 image.putpixel((0, 0), (n, 0, 0))
                 image.save(f"{command[-1]}-{n:03d}.png")
 
-    monkeypatch.setattr(qa.shutil, "which", lambda name: name)
-    monkeypatch.setattr(qa.subprocess, "run", run)
+    monkeypatch.setattr("scripts.page_export.shutil.which", lambda name: name)
+    monkeypatch.setattr("scripts.page_export.subprocess.run", run)
     report = qa.render_qa(deck, renderer="libreoffice", width=320, height=180)
     for n, record in enumerate(report["pages"], 1):
         path = deck.parent / "05_qa/pages" / f"slide_{n:02d}.png"
@@ -258,10 +258,31 @@ def _stalled_worker(pipe, engine, source, pages, width, height):
 def test_timeout_reaps_owned_server(monkeypatch, tmp_path):
     import win32process
 
-    monkeypatch.setattr(qa, "_office_worker", _stalled_worker)
+    monkeypatch.setattr("scripts.page_export._office_worker", _stalled_worker)
     with pytest.raises(TimeoutError):
         qa.render_com("wps", tmp_path / "input.pptx", tmp_path, 320, 180, 2)
     assert int((tmp_path / "server.pid").read_text()) not in win32process.EnumProcesses()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows COM supervisor")
+@pytest.mark.parametrize("start_error", [True, False])
+def test_worker_failure_closes_both_pipes_and_process(monkeypatch, tmp_path, start_error):
+    from unittest.mock import Mock
+    ctx, parent, child, process = Mock(), Mock(), Mock(), Mock()
+    ctx.Pipe.return_value = parent, child
+    ctx.Process.return_value = process
+    monkeypatch.setattr("scripts.page_export.multiprocessing.get_context", lambda _: ctx)
+    if start_error:
+        process.start.side_effect = OSError("spawn failure")
+    parent.poll.return_value = True
+    parent.recv.side_effect = EOFError
+    process.exitcode = 0
+    process.is_alive.return_value = False
+    with pytest.raises(OSError if start_error else RuntimeError, match="spawn failure|without completion"):
+        qa.render_com("wps", tmp_path / "input.pptx", tmp_path, 320, 180, 2)
+    parent.close.assert_called_once()
+    child.close.assert_called_once()
+    process.close.assert_called_once()
 
 
 def _make_qa_report(base_dir: Path, slide_count: int = 2, *, nested: bool = True) -> Path:
@@ -473,14 +494,15 @@ def test_record_visual_review_rejects_passed_when_existing_p0_remains(tmp_path):
 
 
 def test_record_visual_review_atomic_write_leaves_original_on_replace_error(monkeypatch, tmp_path):
+    import os
     deck_dir = tmp_path / "atomic_deck"
     report_path = _make_qa_report(deck_dir, slide_count=2)
     original_bytes = report_path.read_bytes()
 
-    def boom(self, target):
+    def boom(source, target):
         raise OSError("simulated disk failure")
 
-    monkeypatch.setattr(Path, "replace", boom)
+    monkeypatch.setattr(os, "replace", boom)
     with pytest.raises(OSError, match="simulated disk failure"):
         qa.record_visual_review(deck_dir, summary="Should not corrupt")
 
@@ -684,7 +706,7 @@ def test_render_qa_populates_and_preserves_static_warnings(monkeypatch, tmp_path
     pptx_path = deck_dir / "06_output" / "deck.pptx"
     convert_svgs_to_native_pptx([slide_01, slide_02], pptx_path)
 
-    monkeypatch.setattr(qa, "render_com", lambda engine, *a: fake_export(*a))
+    monkeypatch.setattr("scripts.page_export.render_com", lambda engine, *a: fake_export(*a))
     report = qa.render_qa(deck_dir, renderer="powerpoint", width=320, height=180)
     assert len(report["static_warnings"]) == 1
     assert report["static_warnings"][0]["code"] == "FM-02"
@@ -724,7 +746,7 @@ def test_render_qa_static_warnings_include_unused_template_ref(tmp_path):
 
 
 def test_v5_01_legacy_writer_protection(tmp_path, deck, monkeypatch):
-    monkeypatch.setattr(qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     path = _make_qa_report(tmp_path, slide_count=2)
     old = json.loads(path.read_text("utf8"))
     old["schema_version"] = "1.0"

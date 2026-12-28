@@ -13,12 +13,11 @@ from PIL import Image
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.approvals import atomic, digest, local, now, read
+from scripts.project_io import atomic, digest, file_digest, local, now, read
 from scripts.contract_versions import require_current
 from scripts.migration_transaction import _inventory, _verified_batch
 from scripts.recover_delivery import inspect_delivery
 from scripts.render_evidence import check_render
-from scripts.release_evidence import file_digest
 from scripts.release_registry import _git, registered_11, ROOT
 
 
@@ -336,9 +335,10 @@ def capture(deck, record, before=None):
 
 
 def _materials(deck, record):
-    from scripts.approvals import gate1_record, gate2_record
-    from scripts.issue_history import _ledger
-    from scripts.validate import validate_spec
+    from scripts.outline_approval import gate1_record
+    from scripts.pilot_approval import gate2_record
+    from scripts.issue_ledger import load_ledger
+    from scripts.plan_validation import validate_spec
     from scripts.media_slots import slots_for, check_resolved_inputs
     from scripts.critic_packets import status
 
@@ -404,7 +404,7 @@ def _materials(deck, record):
     cards = advice(pages, record.get("complexity", {})) if record.get("design_cards") is True else []
     return dict(cards=cards, owners=owners, elapsed=elapsed, overlap=total-elapsed, media=files,
                 anchor=file_digest(anchor), spec=digest(spec), gate1=digest(first), gate2=digest(second),
-                pending=_ledger(deck)[1]["unresolved"], dispatches=status(deck), review="pending",
+                pending=load_ledger(deck)[1]["unresolved"], dispatches=status(deck), review="pending",
                 can_sign_off=False, revision=_git("rev-parse", "HEAD").decode().strip())
 
 

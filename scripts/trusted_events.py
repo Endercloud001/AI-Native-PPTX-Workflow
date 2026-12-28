@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from scripts.approvals import atomic, digest, local, now, read, timestamp
+from scripts.project_io import atomic, digest, local, now, read, timestamp
 from scripts.contract_versions import evidence_mode, require_writable, DEFAULT
 
 INBOX = Path("C:/Program Files/PPTWorkflow/events") if os.name == "nt" else Path("/etc/ppt-workflow/events")

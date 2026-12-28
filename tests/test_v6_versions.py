@@ -30,7 +30,7 @@ def test_slots_and_freeze(tmp_path, monkeypatch):
     for _ in range(2):
         prs.slides.add_slide(prs.slide_layouts[6])
     prs.save(package)
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     render_qa.render_qa(package, out_dir=deck / "05_qa", renderer="libreoffice")
     report = deck / "05_qa/qa_report.json"
     assert read(report)["schema_version"] == "1.3"

@@ -27,7 +27,7 @@ def _render(deck):
 @pytest.fixture
 def rendered(tmp_path, pilot, monkeypatch):
     deck = shutil.copytree(pilot, tmp_path / "project")
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     return deck, _render(deck)
 
 

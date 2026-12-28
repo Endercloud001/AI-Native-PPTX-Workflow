@@ -62,9 +62,12 @@ At both human gates, finish worker tasks before pausing. No polling or timers.
 Start a fresh, read-only context for **each pass**. Disable history inheritance.
 Share no draft discussion, author rationale, prior scores or chat transcript.
 For a recheck give the original issue ID, location, observation digest and affected pages.
-Give the Critic this brief with only the following inputs.
+For V6 send only the `viewer` section and the files it identifies, following
+[the dispatch contract](critic-dispatch.md). The first pass uses the specification
+digest and per-page anchors. The Coordinator checks the full spec separately.
+For 1.1 and 1.2 include `03_spec.json` with the following inputs.
 
-> Read `01_sources/KEY_FACTS_ANCHOR.md`, `03_spec.json`,
+> Read `01_sources/KEY_FACTS_ANCHOR.md`, the supplied specification evidence,
 > `references/failure-modes-checklist.md` and the current rendered PNGs
 > (`05_qa/contact_sheet.png` and `05_qa/pages/slide_NN.png`). Apply all five red lines.
 > Return the reviewed pages, each check's result, anchor-to-page coverage and any
@@ -72,8 +75,8 @@ Give the Critic this brief with only the following inputs.
 > Reply only to the Coordinator. Do not open other files or write anything.
 
 - **Pilot** — PNG positions follow the sorted unique `pilot_slides`. For `[1, 7, 9]`,
-  `slide_02.png` represents slide 7. Check the pilot claims on screen and all remaining
-  anchors in the spec. The Coordinator completes one internal correction round before
+  `slide_02.png` represents slide 7. Check the pilot claims on screen. The Coordinator
+  verifies all remaining anchors in the spec and completes one internal correction round before
   Gate 2. If issues exist, return them to the owner, revalidate, rebuild and re-render,
   then obtain a fresh review. A clean first pass requires no cosmetic changes.
   Resolve red lines before showing the latest pilot PNGs to the user. End the turn,
@@ -88,9 +91,9 @@ Give the Critic this brief with only the following inputs.
 
 #### Bind the independent review to the current export
 
-Run `scripts/review_packet.py <deck> --author <id> --critic <id> --coordinator <id> --isolation fresh_read_only --can-view --json` with actual session IDs for local V6 after verifying image access. Follow [dispatch](critic-dispatch.md) for raw replies, comparisons, signed projects and legacy versions.
-Repeat `--author` for each creator. The Coordinator keeps this response outside the
-Critic context. Give the Critic only the four attachment categories listed above and the packet_id, context and page_facts needed to identify the reply. For V6 withhold original template paths during the first pass.
+Use [dispatch](critic-dispatch.md) for the exact local, signed or legacy command.
+Repeat `--author` for each creator. Keep the full packet, original template paths
+and prior scores outside the first-pass Critic context.
 A new packet invalidates the earlier assignment. Use `--isolation same_context`
 for a non-independent check. It cannot close review. These records document the
 Coordinator's assignment and file integrity. The host must actually isolate the

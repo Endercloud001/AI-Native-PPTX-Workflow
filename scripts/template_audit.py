@@ -2,13 +2,9 @@
 from __future__ import annotations
 
 import argparse
-import base64
 from collections import Counter
-import hashlib
-from io import BytesIO
 import json
-from pathlib import Path, PureWindowsPath
-import re
+from pathlib import Path
 import sys
 from urllib.parse import unquote
 
@@ -17,18 +13,10 @@ from lxml import etree
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.approvals import read
+from scripts.project_io import read
+from scripts.svg_media import ALLOWED_IMAGE_SUFFIXES, DATA_IMG_RE, decode_inline_image, image_digest, read_svg, resource
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-
-
-def _svg(path):
-    source = str(path) if isinstance(path, Path) else path
-    tree = etree.parse(source, etree.XMLParser(resolve_entities=False, no_network=True))
-    root = tree.getroot()
-    if tree.docinfo.doctype or etree.QName(root).localname != "svg":
-        raise ValueError(f"{path}: expected SVG without a document type")
-    return root
 
 
 def _declarations(index, page, brand, root):
@@ -77,7 +65,7 @@ def template_grounding_warnings(files, spec, svg_dir, templates_root):
         if not isinstance(filename, str) or filename not in by_name:
             continue
         try:
-            rows = list(_declarations(i, page, brand, _svg(by_name[filename])))
+            rows = list(_declarations(i, page, brand, read_svg(by_name[filename])))
         except (OSError, ValueError, etree.XMLSyntaxError):
             continue  # validate.py reports unreadable SVGs separately.
         for row in rows:
@@ -90,32 +78,8 @@ def template_grounding_warnings(files, spec, svg_dir, templates_root):
     return warnings
 
 
-def _resource(base, ref, boundary):
-    """Allow ../assets from template elements, never external files or URLs."""
-    if not ref or ":" in ref or PureWindowsPath(ref).anchor:
-        raise ValueError(f"Invalid local reference: {ref!r}")
-    path = (base / ref).resolve()
-    if not path.is_relative_to(boundary) or not path.is_file():
-        raise ValueError(f"Missing or outside {boundary}: {ref!r}")
-    return path
-
-
-def _image_digest(raw, label, *, is_svg=False):
-    from scripts.validate import _valid_raster_image
-
-    if is_svg:
-        try:
-            _svg(BytesIO(raw))
-        except (ValueError, etree.XMLSyntaxError) as exc:
-            raise ValueError(f"Invalid SVG image: {label}") from exc
-    elif not _valid_raster_image(BytesIO(raw)):
-        raise ValueError(f"Invalid raster image: {label}")
-    return hashlib.sha256(raw).hexdigest()
-
-
 def _image_hashes(root, svg, boundary):
     from scripts.layout_geometry import _painted, _properties
-    from scripts.template_onboard import _DATA_IMG_RE
 
     hashes = set()
     for image in root.iter("{*}image"):
@@ -123,37 +87,35 @@ def _image_hashes(root, svg, boundary):
         if not _painted(chain, [_properties(node) for node in chain]):
             continue
         href = (image.get("href") or image.get("{http://www.w3.org/1999/xlink}href", "")).strip()
-        if match := _DATA_IMG_RE.fullmatch(href):
+        if match := DATA_IMG_RE.fullmatch(href):
             try:
-                raw = base64.b64decode(re.sub(r"\s+", "", match.group(2)), validate=True)
+                raw = decode_inline_image(match.group(2))
             except ValueError as exc:
                 raise ValueError(f"{svg.name}: invalid base64 image") from exc
-            hashes.add(_image_digest(raw, svg.name, is_svg=match.group(1).lower() == "image/svg+xml"))
+            hashes.add(image_digest(raw, svg.name, is_svg=match.group(1).lower() == "image/svg+xml"))
         else:
             name = unquote(href.split("#")[0].split("?")[0]).strip()
             try:
-                path = _resource(svg.parent, name, boundary)
-                hashes.add(_image_digest(path.read_bytes(), name, is_svg=path.suffix.lower() == ".svg"))
+                path = resource(svg.parent, name, boundary)
+                hashes.add(image_digest(path.read_bytes(), name, is_svg=path.suffix.lower() == ".svg"))
             except (OSError, ValueError) as exc:
                 raise ValueError(f"{svg.name} image href={href!r}: {exc}") from exc
     return hashes
 
 
 def _element_hashes(template, ref):
-    from scripts.validate import ALLOWED_IMAGE_SUFFIXES
-
-    path = _resource(template, ref, template)
+    path = resource(template, ref, template)
     if path.suffix.lower() == ".svg":
-        return _image_hashes(_svg(path), path, template)
+        return _image_hashes(read_svg(path), path, template)
     if path.suffix.lower() not in ALLOWED_IMAGE_SUFFIXES:
         raise ValueError(f"Expected a template element or image: {ref!r}")
-    return {_image_digest(path.read_bytes(), ref)}
+    return {image_digest(path.read_bytes(), ref)}
 
 
 def _layout(page, svg, catalog):
     """Compare selected slots with the actual geometry, without consulting images or markers."""
     from scripts.layout_geometry import _difference, _normalized, _read_svg, _selection
-    from scripts.template_onboard import layout_canvas
+    from scripts.template_layout import layout_canvas
 
     ref = page.get("template_layout_ref")
     decision = page.get("layout_decision", {})
@@ -215,7 +177,7 @@ def audit_templates(deck: Path, *, templates_root: Path = REPO_ROOT / "templates
     element_hashes = {}
     catalog = None
     if (template / "layout_capacity.json").is_file():
-        from scripts.template_onboard import load_layout_catalog
+        from scripts.template_layout import load_layout_catalog
         catalog = {"brand": brand, **load_layout_catalog(root, brand)}
     for i, page in enumerate(slides):
         number = page.get("slide_number") if isinstance(page, dict) else None
@@ -231,7 +193,7 @@ def audit_templates(deck: Path, *, templates_root: Path = REPO_ROOT / "templates
         if not isinstance(page.get("element_refs", []), list):
             raise ValueError(f"slide {number}: expected element_refs array")
         try:
-            actual = _svg(svg)
+            actual = read_svg(svg)
             rows = list(_declarations(i, page, brand, actual))
             images = _image_hashes(actual, svg, directory)
             for row in rows:

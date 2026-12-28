@@ -40,7 +40,7 @@ def series(batch, monkeypatch):
                 ImageDraw.Draw(image).rectangle((10, 10, 40 + revision, 40 + n), fill="black")
                 image.save(folder / f"slide_{i:02d}.png")
 
-        monkeypatch.setattr(render_qa, "render_libreoffice", export)
+        monkeypatch.setattr("scripts.page_export.render_libreoffice", export)
         report = render_qa.render_qa(package, renderer="libreoffice", width=320, height=180)
         return deck, report, events
     return render
@@ -145,7 +145,7 @@ def test_p1_retention_needs_concrete_evidence_and_cannot_hide_p0(series):
 @pytest.mark.parametrize("withdraw", [False, True])
 def test_remap_or_withdraw_needs_new_approval_and_explicit_signed_mapping(series, monkeypatch, withdraw):
     basis = {"snapshot": "old", "titles": {"1": "intro", "6": "chapter", "26": "diagram"}}
-    monkeypatch.setattr(critic_issues, "approved_outline", lambda deck: basis)
+    monkeypatch.setattr(critic_packets, "approved_outline", lambda deck: basis)
     first = series()
     deck, report, _ = first
     prior = decision(observe(first, finding=issue()), issue())

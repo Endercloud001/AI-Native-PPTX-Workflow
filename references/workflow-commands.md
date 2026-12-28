@@ -27,10 +27,10 @@ $d = "decks\〈项目名〉"
 
 ```powershell
 & $py scripts\validate.py qa $d --for-review --json
-& $py scripts\review_packet.py $d --author "〈作者〉" --critic "〈独审者〉" --coordinator "〈主控〉" --isolation fresh_read_only --can-view --json
+& $py scripts\review_packet.py $d --author "〈作者〉" --critic "〈独审者〉" --coordinator "〈主控〉" --isolation fresh_read_only --can-view --viewer-brief --json
 ```
 
-先用 `--observe-file` 收取原文，模板页另做第二轮对照。旧清单的 `--summary` 和 `--issue` 示例仅用于理解历史资料。登记稿使用本轮 `render_id` 和审查文件，以下三行按情况只选一行。样稿通过内部复看仍待门 2。终稿有未决问题时先修订。
+首轮只转交 `viewer` 及其附件。主控从 `coordinator.packet_path` 读取完整包。用 `--observe-file <file> --inspect` 收取原文并逐页核对，确认 `ready` 后将 `event_id` 填入 `observation_id`。模板页另做第二轮对照。旧清单的 `--summary` 和 `--issue` 示例仅用于理解历史资料。登记稿使用本轮 `render_id` 和审查文件，以下三行按情况只选一行。样稿通过内部复看仍待门 2。终稿有未决问题时先修订。
 
 ```powershell
 & $py scripts\render_qa.py $d --record-review --render-id "〈样稿编号〉" --review-file "$d\review.json" --status pending_visual_review --json

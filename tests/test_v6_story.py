@@ -233,14 +233,15 @@ def test_wrong_progress_and_extra_bitmap_are_rejected(story):
         write(path, raw)
 
 
-def synthetic_reference(deck, original, target):
+def synthetic_reference(deck, sources, targets):
     """A synthetic image only for automated test events, never host evidence."""
-    image = Image.new("RGB", (320, 180), "white")
-    draw = ImageDraw.Draw(image)
-    draw.rectangle((15, 15, 304, 164), outline="#19617D", width=2)
-    draw.text((25, 65), f"fixture {original.stem}", fill="#132D46")
-    image.save(target)
-    return "fixture"
+    for original, target in zip(sources, targets, strict=True):
+        image = Image.new("RGB", (320, 180), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((15, 15, 304, 164), outline="#19617D", width=2)
+        draw.text((25, 65), f"fixture {original.stem}", fill="#132D46")
+        image.save(target)
+    return ["fixture"] * len(sources)
 
 
 def synthetic_comparison(deck, report, packet, event, send):
@@ -283,11 +284,11 @@ def synthetic_rows(deck, report, binding):
 
 
 def test_six_page_formal_build_after_bound_comparison(story, upstream, monkeypatch):
-    from scripts import template_story, template_comparison, render_qa
+    from scripts import template_story, render_qa
     from test_v6_release import review, export_three, approve
 
-    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
-    monkeypatch.setattr(template_comparison, "render_original", synthetic_reference)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export_three)
+    monkeypatch.setattr("scripts.comparison_evidence.render_originals", synthetic_reference)
     pilot = build_pptx.build_deck(story, pilot=True)
     report = render_qa.render_qa(pilot["pptx_path"], renderer="libreoffice", width=320, height=180)
     review(story, report, upstream, compare=synthetic_comparison)

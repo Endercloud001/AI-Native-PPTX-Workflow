@@ -34,7 +34,7 @@ def reviewed(tmp_path, monkeypatch):
     svg.write_text(svg.read_text("utf8").replace("</svg>",
         '<image x="50" y="400" width="80" height="80" href="photo.png"/></svg>'), encoding="utf8")
     package = build(deck, "--pilot")
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     report = render_qa.render_qa(package["pptx_path"], renderer="libreoffice")
     pilot_review(deck, report)
     return deck

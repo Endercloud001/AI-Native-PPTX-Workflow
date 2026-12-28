@@ -1,70 +1,79 @@
 """1.3 per-page template provenance, measured structure and native media evidence."""
 from __future__ import annotations
 
-import base64
 from collections import Counter, defaultdict
 import hashlib
 from io import BytesIO
 from pathlib import Path
 import re
-from urllib.parse import unquote
 from zipfile import BadZipFile
 
 from lxml import etree
 from PIL import Image
 from pptx.exc import PythonPptxError
 
-from scripts.approvals import local, read
+from scripts.project_io import local, read
 from scripts.layout_geometry import _difference, _normalized, _read_svg
-from scripts.template_audit import _image_digest, _resource, _svg
+from scripts.svg_media import image_data as _media, original_image_digests, read_svg as _svg
 from scripts.template_contribution_visible import paint_order, visibility
 from scripts.template_duties import duties, verify_source
-from scripts.template_onboard import _DATA_IMG_RE, layout_canvas
+from scripts.template_layout import layout_canvas
 
 
 def _sha(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _media(node, path, root):
-    href = node.get("href") or node.get("{http://www.w3.org/1999/xlink}href", "")
-    if match := _DATA_IMG_RE.fullmatch(href):
-        raw = base64.b64decode(re.sub(r"\s+", "", match.group(2)), validate=True)
-        is_svg = match.group(1).lower() == "image/svg+xml"
-    else:
-        name = unquote(href.split("#")[0].split("?")[0])
-        asset = _resource(path.parent, name, root)
-        raw = asset.read_bytes()
-        is_svg = asset.suffix.lower() == ".svg"
-    return _image_digest(raw, path.name, is_svg=is_svg), raw
+class _Originals:
+    """One outline index per check. Keep only verified paths and image digests."""
+    def __init__(self, deck):
+        self.deck = deck
+        self.paths = {}
+        self.media = {}
+        self.elements = {}
+
+    def element_images(self, path, resize):
+        # Preserve order and multiplicity. Only a resize needs the decoded bytes.
+        if resize:
+            return [_media(node, path, path.parent.parent) for node in _svg(path).iter("{*}image")]
+        if path not in self.elements:
+            self.elements[path] = tuple((h, None) for h in original_image_digests(path))
+        return self.elements[path]
+
+    def lookup(self, duty):
+        key = duty["duty_id"]
+        if key not in self.paths:
+            self.paths[key] = verify_source(self.deck, duty)
+        path = self.paths[key]
+        if path not in self.media:
+            self.media[path] = frozenset(original_image_digests(path))
+        return path, self.media[path]
 
 
-def _images(root, path, boundary):
-    return [_media(node, path, boundary) for node in root.iter("{*}image")]
-
-
-def _element(deck, duty, entry):
-    original = verify_source(deck, duty)
+def _element(originals, duty, entry):
+    original, original_media = originals.lookup(duty)
     library = original.parent.parent
     ref = entry["element_ref"]
     if not re.fullmatch(r"elements/[^/\\:]+\.svg", ref):
         raise ValueError(f"Expected a library-relative SVG element, got {ref!r}")
     path = local(library / ref)
-    node = _svg(path)
-    images = _images(node, path, library)
+    images = originals.element_images(path, entry.get("resize_px"))
     if entry.get("adapted_object") and (
             duty["reuse"] != "adapted" or not duty.get("reason", "").strip() or "resize_px" in entry):
         raise ValueError("adapted_object requires approved adaptation with reason and no bitmap resize")
-    original_media = {h for h, _ in _images(_svg(original), original, library)}
     if any(h not in original_media for h, _ in images):
         raise ValueError(f"{ref} contains media absent from {original.name}")
     if entry.get("resize_px") and len(images) != 1:
         raise ValueError("resize_px requires a single original bitmap")
-    return path, node, images
+    return path, images
 
 
 def check_declarations(deck, outline, spec):
     """Check source identity and file confinement before a slide is authored."""
+    yield from _declarations(_Originals(deck), outline, spec)
+
+
+def _declarations(originals, outline, spec):
     index = {d["duty_id"]: d for d in duties(outline or {})}
     for i, page in enumerate(spec["slides"]):
         n = page["slide_number"]
@@ -83,7 +92,7 @@ def check_declarations(deck, outline, spec):
                 yield n, field, "TEMPLATE_DUTY", f"Unexpected element owner {key!r}"
                 continue
             try:
-                _element(deck, d, row)
+                _element(originals, d, row)
             except (ValueError, OSError, etree.XMLSyntaxError) as exc:
                 yield n, field, "ELEMENT_REF", f"{key} {row['element_ref']}: {exc}"
         for key in refs:
@@ -105,7 +114,8 @@ def _native_media(package, numbers):
                 yield shape.name, _sha(shape.image.blob)
 
     native = {}
-    for n, slide in zip(numbers, Presentation(str(package)).slides, strict=True):
+    doc = Presentation(str(package)) if isinstance(package, (str, Path)) else package
+    for n, slide in zip(numbers, doc.slides, strict=True):
         try:
             native[n] = Counter(walk(slide.shapes))
         except (KeyError, ValueError, OSError, AttributeError) as exc:
@@ -113,9 +123,7 @@ def _native_media(package, numbers):
     return native
 
 
-def _converted(original, size):
-    if not size:
-        return _sha(original)
+def _resized_digest(original, size):
     width, height = size
     if min(size) < 1 or width * height > 16_777_216:
         raise ValueError("Invalid resize_px")
@@ -136,7 +144,8 @@ def _match_media(entry, original, marker, slide, native, used):
         used.add(image)
         try:
             svg_hash, svg_raw = _media(image, slide, slide.parent)
-            if _converted(raw, entry.get("resize_px")) != svg_hash:
+            expected = _resized_digest(raw, entry["resize_px"]) if entry.get("resize_px") else source
+            if expected != svg_hash:
                 raise ValueError("original → SVG digest mismatch")
         except (OSError, ValueError) as exc:
             raise ValueError(f"MEDIA: {exc}") from exc
@@ -199,8 +208,8 @@ def _status(reason):
     return "verified" if reason == "VISIBLE" else "review"
 
 
-def _evidence(deck, slide, duty, entry, marker, order, native, used):
-    path, _, images = _element(deck, duty, entry)
+def _evidence(originals, slide, duty, entry, marker, order, native, used):
+    path, images = _element(originals, duty, entry)
     if entry.get("adapted_object"):
         if any(True for _ in marker.iter("{*}image")):
             raise ValueError("MEDIA: a vector rebuild may not contain undeclared images")
@@ -232,7 +241,8 @@ def _evidence(deck, slide, duty, entry, marker, order, native, used):
                 status=_status(reason), reason=reason, media=media)
 
 
-def _page(deck, page, index, native, known, brand):
+def _page(originals, page, index, native, known, brand):
+    deck = originals.deck
     number = page["slide_number"]
     name = page["output_svg"]
     if name not in (f"slide_{number:02}.svg", f"slide_{number:03}.svg"):
@@ -294,7 +304,7 @@ def _page(deck, page, index, native, known, brand):
                 errors.append(f"MARKER {key}: missing {expected}")
                 continue
             try:
-                elements.append(_evidence(deck, slide, duty, entry, stack.pop(0), order, native, used))
+                elements.append(_evidence(originals, slide, duty, entry, stack.pop(0), order, native, used))
             except (OSError, ValueError, etree.XMLSyntaxError) as exc:
                 errors.append(f"{key} {expected}: {exc}")
         if duty["role"] == "element":
@@ -346,15 +356,16 @@ def audit_contributions(deck, *, package=None, numbers=None):
     index = {d["duty_id"]: d for d in duties(outline)}
     known, errors, output = set(), [], []
     scoped = {"slides": [pages[n] for n in numbers]}
-    for n, field, code, message in check_declarations(deck, outline, scoped):
+    originals = _Originals(deck)
+    for n, field, code, message in _declarations(originals, outline, scoped):
         errors.append(f"slide {n} {code} {field}: {message}")
     for key, duty in index.items():
         for n in set(numbers).intersection(duty["target_slides"]):
             if duty["required"] and key not in pages[n].get("duty_refs", ()):
                 errors.append(f"slide {n} DUTY: missing {key}")
             try:
-                path = verify_source(deck, duty)
-                known.update(h for h, _ in _images(_svg(path), path, path.parent.parent))
+                _, hashes = originals.lookup(duty)
+                known.update(hashes)
             except (OSError, ValueError, etree.XMLSyntaxError) as exc:
                 errors.append(f"slide {n} SOURCE {key}: {exc}")
     try:
@@ -365,7 +376,7 @@ def audit_contributions(deck, *, package=None, numbers=None):
     brand = spec["theme"].get("template_dir", "")
     for n in numbers:
         try:
-            page, issues = _page(deck, pages[n], index, native.get(n), known, brand)
+            page, issues = _page(originals, pages[n], index, native.get(n), known, brand)
             output.append(page)
             errors.extend(f"slide {n} {message}" for message in issues)
         except (OSError, ValueError, etree.XMLSyntaxError) as exc:

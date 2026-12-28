@@ -38,7 +38,8 @@ def git(root, *args):
 def candidate(tmp_path_factory):
     root = tmp_path_factory.mktemp("candidate-11")
     files = set(git(ROOT, "ls-files", "scripts", "contracts", "requirements.txt", ".gitignore").splitlines())
-    files.add("scripts/release_registry.py")
+    # Include new working-tree modules before their first commit, as in the 1.2 fixture.
+    files.update(path.relative_to(ROOT).as_posix() for path in (ROOT / "scripts").glob("*.py"))
     files.update(f"contracts/v1.1/{kind}.schema.json" for kind in ("outline", "spec", "qa_report"))
     for file in files - {RECORD}:
         (root / file).parent.mkdir(parents=True, exist_ok=True)

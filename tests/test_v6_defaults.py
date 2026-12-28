@@ -62,6 +62,7 @@ def test_project_pins_evidence_mode(tmp_path, signed, monkeypatch):
     op = deck/"02_outline.json"
     doc = a.read(op)
     assert doc["schema_version"] == "1.3" and doc["approved_by_user"] is False
+    assert doc["visual_strategy"]["pilot_policy"] == "representative"
     a.atomic(op, {**doc, "evidence_mode": "local" if signed else "signed"})
     cli("approvals", "show-1", deck, ok=False)
     a.atomic(op, doc)
@@ -212,6 +213,8 @@ def simulated_review(deck, report, pilot):
     a.atomic(path, dict(packet_id=packet["packet_id"], context=packet["context"], pages=rows))
     event = cli("review_packet", deck, "--observe-file", path)
     assert event["channel"] == "local" and event["text"].encode("utf8") == path.read_bytes()
+    item = cli("review_packet", deck, "--observe-file", path, "--inspect")
+    assert item["event_id"] == event["id"] and item["status"] == "ready" and item["pages"] == rows
     review = dict(review_data(packet), observation_id=event["id"])
     review["pages"][1]["anchors"] = [dict(claim_id="K01", block_id="main-card", visible=True,
                                           location="标题下方", evidence=COPY[1][1])]
@@ -290,8 +293,8 @@ def test_local_template_replay(tmp_path, outline, spec, capsys, monkeypatch):
     spec.update(schema_version=shown["outline"]["schema_version"])
     a.atomic(deck/"03_spec.json", spec)
     measure_story(deck, capsys)
-    monkeypatch.setattr(render_qa, "render_libreoffice", export)
-    monkeypatch.setattr(tc, "render_original", reference)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export)
+    monkeypatch.setattr("scripts.comparison_evidence.render_originals", reference)
     for pilot in (True, False):
         if not pilot:
             finish_story(deck)
@@ -316,6 +319,7 @@ def test_local_template_replay(tmp_path, outline, spec, capsys, monkeypatch):
         if pilot:
             shown = cli("approvals", "show-2", deck)
             assert len(shown["comparisons"]) == 3
+            assert shown["pilot_coverage"]["deferred"] == [["nav", n] for n in (3, 4, 5)]
             assert respond(deck, shown, "通过样页")["decision"] == "approve"
     assert coverage(deck, reviewed)["pairs"] == [6, 6]
     assert cli("recover_delivery", deck, "--json")["next_step"] == "deliver"

@@ -37,7 +37,7 @@ def review_project(tmp_path, monkeypatch):
     (deck / "01_sources").mkdir()
     (deck / "01_sources/KEY_FACTS_ANCHOR.md").write_text("No external sources.", encoding="utf8")
     path = Path(build(deck, "--pilot")["pptx_path"])
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     report = render_qa.render_qa(path, renderer="libreoffice")
     packet = packet_for(deck)
     return deck, report, review_data(packet)

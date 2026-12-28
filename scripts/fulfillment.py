@@ -7,32 +7,27 @@ if not __package__:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.approvals import gate1_record, read
-from scripts.template_duties import duties
+from scripts.outline_approval import gate1_record
+from scripts.project_io import read
+from scripts.template_duties import duties, measure_duties as measure
 from scripts.template_contribution import audit_contributions
-
-
-def measure(rows, passed):
-    wanted = {(d["duty_id"], n) for d in rows if d["required"] for n in d["target_slides"]}
-    missing = wanted - set(passed)
-    keys = {key for key, _ in wanted}
-    incomplete = {key for key, _ in missing}
-    return dict(pairs=[len(wanted)-len(missing),len(wanted)] if wanted else None,
-                duties=[len(keys)-len(incomplete),len(keys)] if keys else None,
-                missing=[list(pair) for pair in sorted(missing)], ready=not missing)
 
 
 def structural(deck, package, numbers):
     report = audit_contributions(deck, package=package, numbers=numbers)
-    required = {row["duty_id"] for row in duties(read(deck / "02_outline.json")) if row["required"]}
-    errors = list(report["errors"])
-    for page in report["pages"]:
+    return _require_structure(duties(read(deck / "02_outline.json")), report["pages"], report["errors"])
+
+
+def _require_structure(rows, pages, issues=()):
+    required = {row["duty_id"] for row in rows if row["required"]}
+    errors = list(issues)
+    for page in pages:
         for row in page["duties"]:
             if row["duty_id"] in required and row["status"] == "none":
                 errors.append(f"slide {page['slide_number']} {row['duty_id']}: {row['reason']}")
     if errors:
         raise ValueError(" | ".join(errors))
-    return report["pages"]
+    return pages
 
 
 def require_timing(deck, package, number, proof):
@@ -44,22 +39,34 @@ def require_timing(deck, package, number, proof):
 
 
 def coverage(deck, report):
+    gate = gate1_record(deck, read(deck / "02_outline.json"))
+    return _coverage(deck, report, gate)
+
+
+def _coverage(deck, report, gate, *, packet=None, comparisons=None, contributions=None):
     from scripts import template_comparison
     from scripts.critic_packets import current_packet
-    gate = gate1_record(deck, read(deck / "02_outline.json"))
     root = deck / "06_output/review/gate1"
     shown = read(root / gate["snapshot"] / "shown.json")
     rows = duties(shown["content"]["outline"])
     passed = set()
     if rows:
-        packet = current_packet(deck, report)
+        if packet is None:
+            packet = current_packet(deck, report)
         if packet["purpose"] != "final" or packet["packet_id"] != report["review"]["packet_id"]:
             raise ValueError("Coverage requires the current full-deck review")
-        pages = structural(deck, deck / "06_output/deck.pptx", packet["required_pages"])
+        if contributions is None:
+            pages = structural(deck, deck / "06_output/deck.pptx", packet["required_pages"])
+        else:
+            if [p["slide_number"] for p in contributions] != packet["required_pages"]:
+                raise ValueError("Native contribution order differs from the approved review")
+            pages = _require_structure(rows, contributions)
         eligible = {(r["duty_id"],p["slide_number"]) for p in pages
                     for r in p["duties"] if r["status"] in ("review","verified")}
         proof = {p["slide_number"]: p for p in shown["content"]["outline"]["slides"]}
-        for row in template_comparison.comparison_results(deck, packet):
+        if comparisons is None:
+            comparisons = template_comparison.comparison_results(deck, packet)
+        for row in comparisons:
             if proof[row["slide_number"]].get("prediction_answers") and row["passed"]:
                 require_timing(deck, deck/"06_output/deck.pptx", row["slide_number"], row.get("playback"))
             key = (row["duty_id"], row["slide_number"])

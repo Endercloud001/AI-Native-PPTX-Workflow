@@ -11,6 +11,10 @@ from contextlib import nullcontext
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = Lock()
+DESKTOP_TESTS = {f"tests/test_{name}.py" for name in (
+    "build_pptx", "render_qa", "e2e_workflow", "v6_defaults", "v5_01_render",
+    "v5_02_numeric", "v5_02_contrast", "v5_04_generated_main", "v5_04_migrate_slots",
+)}
 LOG = ROOT / ".cache/v6-temp/verification"
 GROUPS = [
     "build_pptx render_qa v5_02_numeric e2e_workflow smoke_svg_to_pptx v6_defaults",
@@ -52,7 +56,7 @@ def run(index, batch):
            "--basetemp", f".cache/z{index}", "-o", f"cache_dir=.cache/v6-temp/t{index}/pytest",
            "--junitxml", f".cache/v6-temp/verification/{index}.xml"]
     # Only one WPS/PowerPoint integration group may own the desktop at a time.
-    with DESKTOP if index in (0, 2, 6, 7) else nullcontext():
+    with DESKTOP if DESKTOP_TESTS.intersection(batch) else nullcontext():
         started = time.monotonic()
         with (LOG/f"{index}.log").open("w", encoding="utf8") as output:
             result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)

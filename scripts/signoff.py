@@ -1,32 +1,53 @@
 """Final release verification, separate from the ability to review a pilot."""
-from scripts.approvals import atomic, digest, gate1_record, gate2_record, local, read
+from scripts.outline_approval import gate1_record
+from scripts.pilot_approval import gate2_record
+from scripts.project_io import atomic, digest, local, read
 from scripts.issue_history import unresolved_blockers
-from scripts.release_evidence import check_release
-from scripts.render_evidence import check_render
-from scripts.review_packet import validate_review
+from scripts.release_evidence import ReleaseInspection
+from scripts.render_evidence import FinalRender
+from scripts.review_packet import _assess_review
 
 
 def basis(deck):
-    return {"gate1": digest(gate1_record(deck, read(deck / "02_outline.json"))),
-            "gate2": digest(gate2_record(deck))}
+    return _basis(gate1_record(deck, read(deck / "02_outline.json")), gate2_record(deck))
+
+
+def _basis(first, second):
+    return {"gate1": digest(first), "gate2": digest(second)}
 
 
 def final_errors(deck, report, *, verify_receipt=True):
-    errors = check_release(deck, "final")
+    release = ReleaseInspection(deck.resolve(), "final")
     try:
-        check_render(deck, report, purposes=("final",))
-        errors.extend(validate_review(deck, report, report["review"]))
+        rendered = FinalRender(release, report)
+    except (KeyError, TypeError, ValueError, OSError, AttributeError, IndexError) as exc:
+        return [*release.errors, f"Invalid final evidence: {exc}"]
+    return _final_errors(rendered, report, verify_receipt=verify_receipt)
+
+
+def _final_errors(rendered, report, *, verify_receipt=True):
+    release = rendered.release
+    deck = release.deck
+    errors = []
+    try:
+        if rendered.report_sha256 != digest(report):
+            raise ValueError("QA report changed during inspection")
+        lines, packet, comparisons = _assess_review(deck, report, report["review"], build=release.build)
+        errors.extend(lines)
         errors.extend(unresolved_blockers(deck, report))
         if report.get("schema_version") == "1.3":
-            from scripts.fulfillment import coverage
+            from scripts.fulfillment import _coverage
             from scripts.native_delivery import inspect_package
             if local(deck / "06_output/review/rejected" / (report["build_id"] + ".json")).exists():
                 errors.append("Unresolved red lines for this build")
-            result = coverage(deck, report)
+            native = inspect_package(deck, deck / "06_output/deck.pptx", release.build["pages"])
+            if native["pptx_sha256"] != report["pptx_sha256"]:
+                raise ValueError("Package changed during native inspection")
+            result = _coverage(deck, report, release.gate1, packet=packet, comparisons=comparisons,
+                               contributions=native["contribution"])
             if not result["ready"]:
                 errors.append(f"Required template duties not fulfilled: {result['missing']}")
-            inspect_package(deck, deck / "06_output/deck.pptx", [p["slide_number"] for p in report["pages"]])
-        if report["approval_basis"] != basis(deck):
+        if report["approval_basis"] != _basis(release.gate1, release.gate2):
             errors.append("Changed approval basis")
         if report.get("open_red_lines") or report["p0_count"]:
             errors.append("Open red lines or blocking issues")

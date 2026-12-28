@@ -43,12 +43,12 @@ Map anchors to slides and real `source_refs`. Keep titles, claims, required visi
 & $py scripts\approvals.py show-1 $d
 ```
 
-**GATE 1 — MANDATORY PAUSE** — Present the archived outline page by page, all claim and source differences, template duties, density, omissions and reasons. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
+**GATE 1 — MANDATORY PAUSE** — Present the archived outline page by page, all claim and source differences, template duties, pilot policy, density, omissions and reasons. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
 On the next turn use `scripts/approvals.py approve-1 $d --snapshot <id> --reply <verbatim>` with the actual user response. Only signed projects use `--event` instead per `references/trusted-events.md`. Check the decision even on exit 0. Never turn a question or change request into consent. Require the receipt and derived `approved_by_user`. Revisions or changed content require a fresh presentation. Never author an approval or use test overrides.
 
 ## Stage 3 — Spec, pilots and second decision
 
-Inherit the outline schema_version in `03_spec.json` using `contracts/v1.3/spec.schema.json` for V6. Use `scripts/review_packet.py $d --select-pilot --json` to check template coverage per `references/template-comparison.md`. The Art Director selects 2–3 representative `pilot_slides`, semantic colors and installed fonts. The Coordinator locks `03_spec.json` with canvas, theme, approved text, sources, roles, media, layout decisions and speaker notes. For motion set `default_transition`, `default_animation`, `animation_stagger` and per-slide `group_animations`.
+Inherit the outline schema_version in `03_spec.json` using `contracts/v1.3/spec.schema.json` for V6. Use `scripts/review_packet.py $d --select-pilot --json` and follow `next_step` per `references/template-comparison.md`. The Art Director selects 2–3 representative `pilot_slides`, semantic colors and installed fonts. The Coordinator locks `03_spec.json` with canvas, theme, approved text, sources, roles, media, layout decisions and speaker notes. For motion set `default_transition`, `default_animation`, `animation_stagger` and per-slide `group_animations`.
 
 ```powershell
 & $py scripts\validate.py spec "$d\03_spec.json" --outline "$d\02_outline.json" --check-templates
@@ -58,6 +58,7 @@ Inherit the outline schema_version in `03_spec.json` using `contracts/v1.3/spec.
 - For 1.3 plan named `image_slots` and visible crops. Use `--role coordinator` on spec updates. Serialize `fetch_media.py` for `local_asset` and `web_photo` per `references/fetch-slots.md`. Follow `references/generate-slots.md` for `generate_assets.py` and `ai_generate`. Check credits, watermarks and fallback. Revalidate after updates.
 - Measure approved copy, media and installed fonts per `references/template-measurement.md` for calibrated originals. Use `scripts/layout_decision.py $d --slide 2 --handoff --json` for the chosen original page per `references/layout-decision.md`. Resolve overflow first.
 - Follow `references/author-ready.md` for assigned pages, enabling design cards for complex types. Author only the pilots using `references/svg-authoring-guide.md`. Validate the SVGs with the spec before each build. Use `--no-motion` only for debugging.
+- During V6 revisions, run `scripts/preview.py $d` for changed pilots or add `--slides 4,7-9` for specific authorized pages. For repeated WPS edits add `--renderer wps --session`, send `next` after edits and `quit` before review. Use `--refresh` after host, font or converter updates. Inspect the returned original-numbered PNGs. Always rebuild and render the complete pilot or final set below for review.
 
 ```powershell
 & $py scripts\validate.py svg "$d\04_slides" --spec "$d\03_spec.json"
@@ -66,11 +67,11 @@ Inherit the outline schema_version in `03_spec.json` using `contracts/v1.3/spec.
 & $py scripts\validate.py qa $d --for-review --json
 ```
 
-**Pre-Gate Critic Pass** — Bind a fresh read-only Independent Critic via `scripts/review_packet.py $d --author <author> --critic <critic> --coordinator <coordinator> --isolation fresh_read_only --can-view --json` with actual session IDs after confirming viewing capability. Follow `references/critic-dispatch.md` for local, signed and legacy routes. Archive the critic’s unedited JSON via `--observe-file`, inspect `--observations`, then open template comparisons and collect `--compare-file` if required. Copy packet fields and observation_id per `references/workflow-commands.md`. Follow the five red lines and eight checks in `references/failure-modes-checklist.md`. Inspect real PNGs, check original page numbers and anchor coverage. Without an independent viewer keep review pending.
+**Pre-Gate Critic Pass** — Bind a fresh read-only Independent Critic via `scripts/review_packet.py $d --author <author> --critic <critic> --coordinator <coordinator> --isolation fresh_read_only --can-view --viewer-brief --json` with actual session IDs after confirming viewing capability. Send only `viewer` to the Critic. Keep `coordinator.packet_path` for scoring. See `references/critic-dispatch.md` for signed and legacy routes. Archive the unedited reply via `--observe-file <file> --inspect`. Check every returned page and require `ready`. Use `--observations` for prior findings. Collect `--compare-file` when required. Copy `event_id` to `observation_id` and packet fields per `references/workflow-commands.md`. Follow the five red lines and eight checks in `references/failure-modes-checklist.md`. Inspect real PNGs, check original page numbers and anchor coverage. Without an independent viewer keep review pending.
 The Coordinator separately checks `05_qa/qa_report.json`, `static_warnings`, `contact_sheet.png` and the required `pages/` PNGs. Record findings with `--record-review` using the current render ID and review file per `references/issue-history.md`. The frozen checklist's legacy writing examples do not apply to registered renders.
 Inspect every pilot and map all remaining anchors to the spec. Complete internal review, fix blockers and repeat validation, build, rendering and independent inspection after changes. Only then run `scripts/approvals.py show-2 $d`.
 
-**GATE 2 — MANDATORY PAUSE** — Present the returned archived contact sheet and every pilot PNG with original slide numbers and any required comparisons. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
+**GATE 2 — MANDATORY PAUSE** — Present the returned archived contact sheet and every pilot PNG with original slide numbers, required comparisons and every deferred duty/page pair in `pilot_coverage` when present. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
 On the next turn use `scripts/approvals.py approve-2 $d --snapshot <id> --reply <verbatim>` with the same version rules as Gate 1. Require the matching decision and derived `pilot_approved_by_user`. Changes to pilot inputs or shared styling require fresh pilots and another decision.
 
 ## Stage 4 — Author and assemble

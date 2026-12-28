@@ -65,7 +65,7 @@ def test_v5_01_live_pilot_is_current_only_once(tmp_path, monkeypatch):
     rp.write_bytes(current)
     def failure(*args):
         raise RuntimeError("host failed")
-    monkeypatch.setattr(render_qa, "render_com", failure)
+    monkeypatch.setattr("scripts.page_export.render_com", failure)
     with pytest.raises(RuntimeError, match="host failed"):
         render_qa.render_qa(path, out_dir=out, renderer="powerpoint")
     ready(deck, False)
@@ -79,7 +79,7 @@ def test_v5_01_preview_and_loose_package_remain_diagnostic(tmp_path, monkeypatch
     deck, _ = project(tmp_path)
     preview = build(deck, "--slides", "1,3")
     package = Path(preview["pptx_path"])
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     for path, purpose in [(package, "preview"), (deck / "06_output/other.pptx", "diagnostic")]:
         if path != package:
             path.write_bytes(package.read_bytes())
@@ -98,7 +98,7 @@ def test_v5_01_direct_nested_pilot_maps_issue_to_original(tmp_path, monkeypatch)
     (deck / "01_sources/KEY_FACTS_ANCHOR.md").write_text("Synthetic", encoding="utf8")
     package = deck / "06_output/samples/nested.pptx"
     build(deck, "--pilot", "--output", package)
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     report = render_qa.render_qa(package, renderer="libreoffice")
     assert report["purpose"] == "pilot" and report["pages"][1]["slide_number"] == 7
     ready(deck, True)
@@ -123,7 +123,7 @@ def test_v5_01_reject_other_qa_directory(tmp_path, monkeypatch):
     from test_render_qa import fake_export
     deck, _ = project(tmp_path)
     package = Path(build(deck, "--pilot")["pptx_path"])
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     other = tmp_path / "other/05_qa"
     with pytest.raises(ValueError, match="outside"):
         render_qa.render_qa(package, out_dir=other, renderer="libreoffice")
@@ -135,7 +135,7 @@ def test_v5_01_same_path_uses_most_recent_build_purpose(tmp_path, monkeypatch):
     deck, _ = project(tmp_path)
     package = Path(build(deck, "--pilot")["pptx_path"])
     build(deck, "--slides", "1,3", "--output", package)
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     report = render_qa.render_qa(package, renderer="libreoffice")
     assert report["purpose"] == "preview"
     ready(deck, False)

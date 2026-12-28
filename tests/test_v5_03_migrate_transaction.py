@@ -296,7 +296,7 @@ def test_migration_requires_a_new_pilot_and_two_new_replies(project, released, m
               <text x="80" y="180">首周</text><text x="80" y="220">仅含一组</text>
             </g></svg>""")
     pilot = build(project, "--pilot")
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     report = render_qa.render_qa(pilot["pptx_path"], renderer="libreoffice")
     assert report["status"] == "pending_visual_review"
     assert report["build_id"] == pilot["build_id"] and report["render_id"]
@@ -331,6 +331,75 @@ def test_programmatic_entry_also_requires_an_explicit_write_action(project, rele
     with pytest.raises(ValueError, match="explicit"):
         execute(project, inputs="inputs.json")
     assert _snapshot(project) == original
+
+
+def test_rollback_retry_quarantines_partial_restore_before_recopying(project, released):
+    applied = released(project, "--apply", "--inputs", "inputs.json")
+    batch = project / ".migration" / applied["batch_id"]
+    partial = batch / "restore/05_qa/.interrupted.tmp"
+    partial.parent.mkdir(parents=True)
+    partial.write_bytes(b"interrupted")
+    result = released(project, "--rollback", batch.name, "--tool-version", LEGACY)
+    assert result["status"] == "rolled_back"
+    assert not (project / "05_qa" / partial.name).exists()
+    saved, = batch.glob("abandoned-restore-*/05_qa/.interrupted.tmp")
+    assert saved.read_bytes() == b"interrupted"
+
+
+def test_concurrent_plans_cannot_both_publish_a_migration(project, released, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from scripts.migration_transaction import execute
+
+    planned = Barrier(2, timeout=20)
+    read_text = Path.read_text
+
+    def synchronize(path, *args, **kwargs):
+        result = read_text(path, *args, **kwargs)
+        if path == project / "inputs.json":
+            planned.wait()
+        return result
+
+    def apply():
+        try:
+            return execute(project, apply=True, inputs="inputs.json")["status"]
+        except ValueError as exc:
+            return str(exc)
+
+    monkeypatch.setattr(Path, "read_text", synchronize)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        tasks = [pool.submit(apply) for _ in range(2)]
+        outcomes = [task.result() for task in tasks]
+    assert sorted(outcomes) == ["Migration batch changed during preparation", "applied"]
+    root = project / ".migration"
+    only, = [path for path in root.iterdir() if path.is_dir()]
+    state = json.loads((root / "current.json").read_bytes())
+    assert state["phase"] == "active" and state["batch_id"] == only.name
+    assert released(project, "--recover")["status"] == "current"
+
+
+def test_intervening_marker_edit_cannot_activate_a_different_batch(project, released, monkeypatch):
+    marker = project / "06_output/.migration-active.json"
+    replace = Path.replace
+
+    def replace_then_edit(path, target):
+        result = replace(path, target)
+        if target == marker:
+            marker.write_bytes(b"{}")
+        return result
+
+    monkeypatch.setattr(Path, "replace", replace_then_edit)
+    assert released(project, "--apply", "--inputs", "inputs.json", status=1)["errors"]
+    state = json.loads((project / ".migration/current.json").read_bytes())
+    assert state["phase"] == "applying"
+    assert released(project, "--recover", status=1)["errors"]
+
+
+def test_null_journal_cannot_be_replaced_by_a_new_plan(project, released):
+    _write(project / ".migration/current.json", None)
+    before = _snapshot(project)
+    assert released(project, "--apply", "--inputs", "inputs.json", status=1)["errors"]
+    assert _snapshot(project) == before
 
 
 @pytest.mark.parametrize("fault", ["count", "sequence", "sibling_png", "sibling_package",
@@ -378,11 +447,11 @@ def test_a_copied_migration_folder_does_not_own_another_project_with_the_same_sl
 @pytest.mark.parametrize("winerror,failures,attempts,ok", [(32, 2, 3, True), (32, 4, 3, False), (5, 1, 1, False)])
 def test_v5_03_atomic_json_sharing_violation(tmp_path, monkeypatch, winerror, failures, attempts, ok):
     from scripts.approvals import atomic
-    from pathlib import Path
+    import os
 
     dest = tmp_path / "current.json"
     dest.write_bytes(b"{}")
-    replace = Path.replace
+    replace = os.replace
     calls = []
 
     def busy(source, target):
@@ -394,7 +463,7 @@ def test_v5_03_atomic_json_sharing_violation(tmp_path, monkeypatch, winerror, fa
             raise error
         return replace(source, target)
 
-    monkeypatch.setattr(Path, "replace", busy)
+    monkeypatch.setattr(os, "replace", busy)
     if ok:
         atomic(dest, {"记录": "本轮"})
         assert json.loads(dest.read_bytes()) == {"记录": "本轮"}

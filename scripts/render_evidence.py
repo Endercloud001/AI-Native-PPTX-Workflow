@@ -2,8 +2,8 @@
 from pathlib import Path
 from uuid import uuid4
 
-from scripts.approvals import atomic, digest, local, now, read
-from scripts.release_evidence import build_inputs, file_digest
+from scripts.project_io import atomic, digest, file_digest, local, now, read
+from scripts.release_evidence import ReleaseInspection, build_inputs
 
 CHECKLIST = Path(__file__).resolve().parents[1] / "references/failure-modes-checklist.md"
 
@@ -16,10 +16,19 @@ def _entry(root, key):
 
 def current_build(deck, package, attempt=None):
     root = deck / "06_output/review/builds"
+    release = None
     if package == deck / "06_output/deck.pptx" and (root / "latest-final.json").exists():
-        from scripts.release_evidence import check_release
-        if errors := check_release(deck, "render"):
-            raise ValueError(" | ".join(errors))
+        release = ReleaseInspection(deck, "render")
+    return _current_build(deck, package, attempt, release)
+
+
+def _current_build(deck, package, attempt, release):
+    if release is not None:
+        if release.errors:
+            raise ValueError(" | ".join(release.errors))
+        if release.deck != deck or package != deck / "06_output/deck.pptx":
+            raise ValueError("Expected the current final package")
+    root = deck / "06_output/review/builds"
     matches = []
     for purpose in ("final", "pilot", "preview"):
         marker = local(root / f"latest-{purpose}.json")
@@ -37,6 +46,11 @@ def current_build(deck, package, attempt=None):
             atomic(attempt.path, attempt.entry)
         if record["build_id"] != key or record["purpose"] != purpose or record["status"] != "success":
             raise ValueError(f"Invalid or incomplete {purpose} build {key}")
+        if release is not None:
+            # Publication has already authenticated the bytes and every build input.
+            if release.build != record:
+                raise ValueError("Final publication changed during verification")
+            return record
         if file_digest(package) != record["pptx_sha256"]:
             raise ValueError(f"Changed package: {package.name}")
         spec = read(deck / "03_spec.json")
@@ -69,6 +83,19 @@ def _immutable(report):
 
 
 def check_render(deck, report, *, purposes=("pilot", "final")):
+    return _check_render(deck, report, purposes)
+
+
+class FinalRender:
+    """Bind the authenticated release to the entire report, including review fields."""
+
+    def __init__(self, release, report):
+        _check_render(release.deck, report, ("final",), release=release)
+        self.release = release
+        self.report_sha256 = digest(report)
+
+
+def _check_render(deck, report, purposes, *, release=None):
     deck = deck.resolve()
     root = deck / "06_output/review/renders"
     if report.get("purpose") not in purposes:
@@ -85,7 +112,8 @@ def check_render(deck, report, *, purposes=("pilot", "final")):
     package = (out / report["pptx_path"]).resolve()
     if not package.is_relative_to(deck / "06_output"):
         raise ValueError("Package outside project")
-    build = current_build(deck, package)
+    build = (current_build(deck, package) if release is None else
+             _current_build(deck, package, None, release))
     if not build or build["build_id"] != report["build_id"]:
         raise ValueError("Stale build_id")
     if build["pages"] != [p["slide_number"] for p in report["pages"]]:
@@ -144,3 +172,15 @@ class RenderAttempt:
         if self.path:
             self.entry.update(status="failed", error=str(error), finished_at=now())
             atomic(self.path, self.entry)
+
+
+def attachments(report):
+    if not report.get("anchor_sha256"):
+        raise ValueError("Missing KEY_FACTS_ANCHOR.md")
+    # V6 binds the spec digest without exposing its original-page paths.
+    spec = [None if report.get("schema_version") == "1.3" else "03_spec.json", report["spec_sha256"]]
+    return {"anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
+            "spec": spec,
+            "checklist": [report["checklist_ref"], report["checklist_sha256"]],
+            "images": [["05_qa/" + report["contact_sheet_path"], report["contact_sheet_sha256"]]]
+            + [["05_qa/" + p["png_path"], p["png_sha256"]] for p in report["pages"]]}

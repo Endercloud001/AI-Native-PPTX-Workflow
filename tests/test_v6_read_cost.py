@@ -11,7 +11,7 @@ from test_v6_release import candidate, upstream, review, fake_export
 @pytest.fixture
 def batch(candidate, monkeypatch, upstream):
     deck = candidate
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     pilot = build_deck(deck, pilot=True)
     rendered = render_qa.render_qa(pilot["pptx_path"], renderer="libreoffice", width=320, height=180)
     review(deck, rendered, upstream)

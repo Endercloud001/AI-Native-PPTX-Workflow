@@ -2,208 +2,31 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import filecmp
-import gc
-import hashlib
 import json
 import math
-import multiprocessing
 import os
 import re
 import shutil
-import subprocess
 import sys
 import tempfile
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
-from pptx import Presentation
 
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from scripts import contract_versions as versions, render_evidence, validate
+from scripts import contract_versions as versions, render_evidence
+from scripts.page_export import (ENGINES, PROGIDS, RendererUnavailable, _owned_pid,
+                                 export_pages, render_com, render_libreoffice)
+from scripts.project_io import atomic, digest, file_digest, local, read
+from scripts.project_lock import exclusive
+from scripts.issue_ledger import FAILURE_MODE_SEVERITIES
 
-PROGIDS = {"powerpoint": "PowerPoint.Application", "wps": "Kwpp.Application"}
-ENGINES = {"powerpoint": "powerpoint_com", "wps": "wps_com",
-           "libreoffice": "libreoffice_fallback"}
-FAILURE_MODE_SEVERITIES = {
-    "FM-01": "P0",
-    "FM-02": "P0",
-    "FM-03": "P0",
-    "FM-04": "P0",
-    "FM-05": "P1",
-    "FM-06": "P1",
-    "FM-07": "P1",
-    "FM-08": "P0",
-}
 VALID_SEVERITIES = {"P0", "P1"}
 VALID_STATUSES = ("pending_visual_review", "needs_fix", "passed")
-
-
-class RendererUnavailable(RuntimeError):
-    """Only absent engines may be skipped in auto mode."""
-
-
-def _owned_pid(app, engine, before):
-    import pythoncom
-    import win32com.client
-    import win32process
-
-    if engine == "powerpoint":
-        try:
-            hwnd = app.HWND
-            if hwnd:
-                pid = win32process.GetWindowThreadProcessId(hwnd)[1]
-                return pid if pid not in before else None
-        except (AttributeError, TypeError, pythoncom.com_error):
-            pass
-
-    # WPS 12.1 exposes an unusable HWND member in windowless mode.
-    exe = "wpp.exe" if engine == "wps" else "POWERPNT.EXE"
-    query = f"SELECT ProcessId,CommandLine FROM Win32_Process WHERE Name='{exe}'"
-    candidates = []
-    for p in win32com.client.GetObject("winmgmts:").ExecQuery(query):
-        flags = set((p.CommandLine or "").lower().split())
-        if int(p.ProcessId) in before or not flags.intersection({"-embedding", "/embedding"}):
-            continue
-        if engine == "wps" and "/automation" not in flags:
-            continue
-        candidates.append(int(p.ProcessId))
-    return candidates[0] if len(candidates) == 1 else None
-
-
-def _office_worker(pipe, engine, source, pages, width, height):
-    """Keep all COM proxies inside a disposable STA process."""
-    try:
-        import pythoncom
-        import win32com.client
-        import win32process
-    except ImportError as exc:
-        pipe.send(("unavailable", str(exc)))
-        return
-
-    pythoncom.CoInitialize()
-    app = deck = None
-    owned = False
-    try:
-        before = set(win32process.EnumProcesses())
-        try:
-            app = win32com.client.DispatchEx(PROGIDS[engine])
-        except pythoncom.com_error as exc:
-            pipe.send(("unavailable", str(exc)))
-            return
-        try:
-            pid = _owned_pid(app, engine, before)
-            owned = bool(pid and app.Presentations.Count == 0)
-            if owned:
-                pipe.send(("owner", pid))
-                pipe.recv()  # supervisor holds a stable process handle before Open
-            # ReadOnly, Untitled, WithWindow (positional for late-bound WPS).
-            deck = app.Presentations.Open(str(source), True, False, False)
-            for n in range(1, deck.Slides.Count + 1):
-                deck.Slides.Item(n).Export(str(pages / f"slide_{n:02d}.png"),
-                                           "PNG", width, height)
-        finally:
-            try:
-                if deck is not None:
-                    deck.Close()
-            finally:
-                deck = None
-                if owned:
-                    if app.Presentations.Count == 0:
-                        app.Quit()
-                    else:
-                        pipe.send(("shared", None))
-    except Exception as exc:
-        pipe.send(("error", str(exc)))
-    finally:
-        app = None
-        gc.collect()
-        pythoncom.CoUninitialize()
-    pipe.send(("done", None))
-
-
-def render_com(engine, source, pages, width, height, timeout):
-    if sys.platform != "win32":
-        raise RendererUnavailable(f"{engine} requires Windows")
-    try:
-        import win32api
-        import win32con
-        import win32event
-    except ImportError as exc:
-        raise RendererUnavailable(f"{engine} requires pywin32: {exc}") from exc
-
-    ctx = multiprocessing.get_context("spawn")
-    parent, child = ctx.Pipe()
-    process = ctx.Process(target=_office_worker,
-                          args=(child, engine, source, pages, width, height))
-    deadline = time.monotonic() + timeout
-    handle = None
-    failure = None
-    process.start()
-    child.close()
-    try:
-        while parent.poll(max(0, deadline - time.monotonic())):
-            try:
-                kind, value = parent.recv()
-            except EOFError:
-                break
-            if kind == "owner":
-                handle = win32api.OpenProcess(win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE,
-                                              False, value)
-                parent.send(True)
-            elif kind == "shared":
-                handle.Close()
-                handle = None
-            elif kind == "error":
-                failure = RuntimeError(f"{engine} export failed: {value}")
-            elif kind == "unavailable":
-                failure = RendererUnavailable(f"{PROGIDS[engine]} unavailable: {value}")
-                break
-            elif kind == "done":
-                break
-        process.join(max(0, deadline - time.monotonic()))
-        if process.is_alive():
-            raise TimeoutError(f"{engine} timed out after {timeout:g}s")
-        if failure:
-            raise failure
-        if process.exitcode:
-            raise RuntimeError(f"{engine} worker exited with {process.exitcode}")
-    finally:
-        parent.close()
-        if process.is_alive():
-            process.kill()
-            process.join(2)
-        if handle is not None:
-            try:
-                if win32event.WaitForSingleObject(handle, 2000) == win32event.WAIT_TIMEOUT:
-                    win32api.TerminateProcess(handle, 1)
-                    win32event.WaitForSingleObject(handle, 2000)
-            finally:
-                handle.Close()
-
-
-def render_libreoffice(source, pages, width, height, timeout):
-    office = shutil.which("soffice")
-    poppler = shutil.which("pdftoppm")
-    if not office or not poppler:
-        raise RendererUnavailable("LibreOffice requires soffice and Poppler pdftoppm on PATH")
-    root = pages.parent
-    deadline = time.monotonic() + timeout
-    commands = [
-        [office, f"-env:UserInstallation={(root / 'profile').as_uri()}", "--headless",
-         "--convert-to", "pdf:impress_pdf_Export", "--outdir", str(root), str(source)],
-        [poppler, "-png", "-scale-to-x", str(width), "-scale-to-y", str(height),
-         str(source.with_suffix(".pdf")), str(pages / "page")],
-    ]
-    for command in commands:
-        subprocess.run(command, check=True, capture_output=True,
-                       timeout=max(0, deadline - time.monotonic()))
-    for path in pages.glob("page-*.png"):
-        number = int(path.stem.split("-")[-1])
-        path.rename(pages / f"slide_{number:02d}.png")
 
 
 def _font(size):
@@ -243,11 +66,12 @@ def make_contact_sheet(paths, output, name, renderer, numbers=None):
 
 def _collect_static_warnings(source, directory):
     """Non-blocking SVG static heuristics for a deck dir; [] for bare .pptx inputs."""
+    from scripts.validate import collect_svg_static_warnings
     slides = source / "04_slides"
     if not directory or not slides.is_dir() or not any(slides.glob("*.svg")):
         return []
     spec_path = source / "03_spec.json"
-    return validate.collect_svg_static_warnings(
+    return collect_svg_static_warnings(
         slides, spec=spec_path if spec_path.is_file() else None)
 
 
@@ -257,11 +81,7 @@ def _report_pptx_path(deck, out, rendered_copy):
     if deck.resolve().is_relative_to(allowed_root):
         return Path(os.path.relpath(deck, out)).as_posix()
 
-    digest = hashlib.sha256()
-    with rendered_copy.open("rb") as source:
-        for chunk in iter(lambda: source.read(1024 * 1024), b""):
-            digest.update(chunk)
-    snapshot = out / f"qa_input_{digest.hexdigest()[:16]}.pptx"
+    snapshot = out / f"qa_input_{file_digest(rendered_copy)[:16]}.pptx"
     try:
         with snapshot.open("xb") as target, rendered_copy.open("rb") as source:
             shutil.copyfileobj(source, target)
@@ -287,30 +107,37 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
     if project and out.name == "05_qa" and out.parent not in (project, source.parent):
         raise ValueError("Refusing QA output outside this project")
     for target in (out / "pages", out / "qa_report.json", out / "contact_sheet.png"):
-        render_evidence.local(target)
+        local(target)
     versions.require_current(project, report=out / "qa_report.json")
     # Standalone diagnostic exports have no authoring contract or spec.
     if project and versions.project_version(project, default=None) in versions.MULTI:
-        from scripts.validate import validate_spec
+        from scripts.plan_validation import validate_spec
         issues = validate_spec(project / "03_spec.json", allow_unapproved=True)
         if issues:
             raise ValueError(" | ".join(i.message for i in issues))
     if out.name == "05_qa" and out.parent != project:
         versions.require_current(out.parent)
-    attempt = render_evidence.RenderAttempt(project, deck, out)
-    try:
-        if not deck.is_file() or deck.suffix.lower() != ".pptx":
-            raise ValueError(f"Expected a .pptx file at {deck}")
-        attempt.bind()
-        report = _export(source, directory, deck, out, renderer, width, height, timeout, attempt)
-        attempt.finish(report)
-        return report
-    except Exception as exc:
-        attempt.fail(exc)
-        raise
+    # One writer owns the current render pointer, pages and report, including
+    # review updates. Standalone exports have no project evidence to lock.
+    lock = exclusive(project / "06_output/review/score.lock") if registered else nullcontext()
+    with lock:
+        attempt = render_evidence.RenderAttempt(project, deck, out)
+        try:
+            if not deck.is_file() or deck.suffix.lower() != ".pptx":
+                raise ValueError(f"Expected a .pptx file at {deck}")
+            attempt.bind()
+            report = _export(source, directory, deck, out, renderer, width, height, timeout, attempt)
+            attempt.finish(report)
+            return report
+        except Exception as exc:
+            attempt.fail(exc)
+            raise
 
 
 def _export(source, directory, deck, out, renderer, width, height, timeout, attempt):
+    from pptx import Presentation
+    from scripts import validate
+
     if width <= 0 or height <= 0 or width * 9 != height * 16:
         raise ValueError("Expected positive 16:9 dimensions")
     if timeout <= 0 or not math.isfinite(timeout):
@@ -321,7 +148,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         # A stalled or shared Office server must never lock the user's original.
         copy = root / "input.pptx"
         shutil.copyfile(deck, copy)
-        if render_evidence.file_digest(copy) != attempt.info["pptx_sha256"]:
+        if file_digest(copy) != attempt.info["pptx_sha256"]:
             raise ValueError("Changed package during copy")
         count = len(Presentation(copy).slides)
         numbers = attempt.build["pages"] if attempt.build else list(range(1, count + 1))
@@ -329,7 +156,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             raise ValueError("Build and package page counts differ")
         if attempt.build:
             warnings = []
-            spec = render_evidence.read(attempt.deck / "03_spec.json")
+            spec = read(attempt.deck / "03_spec.json")
             for n in numbers:
                 svg = attempt.deck / "04_slides" / spec["slides"][n-1]["output_svg"]
                 issues = validate.validate_svg(svg, spec=spec)
@@ -338,39 +165,8 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
                 warnings.extend(validate.collect_svg_static_warnings(svg, spec=spec))
         else:
             warnings = _collect_static_warnings(source, directory)
-        if not count:
-            raise ValueError("Presentation has no slides")
-        errors = []
-        if renderer != "auto" and renderer not in ENGINES:
-            raise ValueError(f"Unknown renderer: {renderer}")
-        for engine in ENGINES if renderer == "auto" else [renderer]:
-            attempt.engine(ENGINES[engine])
-            pages = root / engine
-            pages.mkdir()
-            try:
-                if engine == "libreoffice":
-                    render_libreoffice(copy, pages, width, height, timeout)
-                else:
-                    render_com(engine, copy, pages, width, height, timeout)
-                break
-            except RendererUnavailable as exc:
-                errors.append(str(exc))
-        else:
-            raise RendererUnavailable(" | ".join(errors))
-
-        paths = [pages / f"slide_{i:02d}.png" for i in range(1, count + 1)]
-        if set(pages.glob("*.png")) != set(paths):
-            raise RuntimeError(f"{engine} did not export exactly {count} pages")
-        records = []
-        for n, path in enumerate(paths, 1):
-            with Image.open(path) as image:
-                if image.format != "PNG" or image.size != (width, height):
-                    raise RuntimeError(f"{path.name}: unexpected format or size {image.size}")
-                if not any(lo != hi for lo, hi in image.convert("RGB").getextrema()):
-                    raise RuntimeError(f"{path.name}: blank slide")
-            records.append(dict(slide_number=numbers[n-1], png_path=f"pages/{path.name}",
-                                png_sha256=render_evidence.file_digest(path),
-                                width=width, height=height, non_blank=True, issues=[]))
+        engine, paths, records = export_pages(copy, root, numbers, renderer, width, height, timeout,
+                                              on_engine=attempt.engine)
         if attempt.build:
             from scripts.contrast import render_targets
             for page in records:
@@ -387,7 +183,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             contact_sheet_path=sheet.name, p0_count=0, p1_count=0,
             status="pending_visual_review", checklist_ref="references/failure-modes-checklist.md",
             static_warnings=warnings, **attempt.info, render_id=attempt.id,
-            contact_sheet_sha256=render_evidence.file_digest(sheet),
+            contact_sheet_sha256=file_digest(sheet),
         )
         manifest = root / "qa_report.json"
         manifest.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -396,7 +192,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         for path in paths:
             path.replace(target / path.name)
         for old in target.glob("slide_*.png"):
-            if old.stem[6:].isdigit() and pages / old.name not in paths:
+            if old.stem[6:].isdigit() and root / engine / old.name not in paths:
                 old.unlink()
         sheet.replace(out / sheet.name)
         manifest.replace(out / manifest.name)
@@ -496,39 +292,16 @@ def _load_issues_json(raw):
     return data
 
 
-def _atomic_write_json(path, payload):
-    content = json.dumps(payload, indent=2, ensure_ascii=False)
-    tmp_path = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=f".{path.stem}.",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = Path(handle.name)
-            handle.write(content)
-            handle.flush()
-        tmp_path.replace(path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-
-
 def record_visual_review(source, **kwargs):
-    from scripts.project_lock import exclusive
     path = _resolve_report_path(source, out_dir=kwargs.get("out_dir"))
     project = path.parent.parent if path.parent.name == "05_qa" else path.parent
     if versions.project_version(project, report=path) != versions.CANDIDATE:
         return _record_review(source, **kwargs)
     versions.require_current(project, report=path)
     with exclusive(project / "06_output/review/score.lock"):
-        report = render_evidence.read(path)
+        report = read(path)
         receipt = project / "06_output/review/reviews" / f"{report.get('render_id')}.json"
-        if report.get("status") == "passed" or (receipt.exists() and render_evidence.read(receipt).get("sealed")):
+        if report.get("status") == "passed" or (receipt.exists() and read(receipt).get("sealed")):
             raise ValueError("Sealed report is immutable. Rebuild and render a revision.")
         return _record_review(source, **kwargs)
 
@@ -566,14 +339,13 @@ def _record_review(
         path = Path(review_file).absolute()
         if not path.resolve().is_relative_to(project.resolve()):
             raise ValueError("Review file outside project")
-        review = render_evidence.read(path)
+        review = read(path)
         lines = validate_review(project, report, review)
         if status == "passed" and report.get("purpose") != "final":
             raise ValueError("Pilot review cannot grant final sign-off")
         from scripts.issue_history import record_dispositions
         if status is not None and status not in VALID_STATUSES:
             raise ValueError("Unknown review status")
-        from scripts.approvals import atomic, digest, local
         rejection = local(project / "06_output/review/rejected" / (report["build_id"] + ".json"))
         if rejection.exists() and not lines:
             raise ValueError("Red lines require a rebuild and a fresh independent review")
@@ -597,7 +369,7 @@ def _record_review(
             validate_review(project, report, review)
             receipt.update(sealed=report["status"] == "passed", build_id=report["build_id"],
                            packet_id=review["packet_id"], pptx_sha256=report["pptx_sha256"])
-        _atomic_write_json(report_path, report)
+        atomic(report_path, report)
         atomic(project / "06_output/review/reviews" / (render_id + ".json"), receipt)
         return report
     if report.get("purpose") in {"pilot", "final"}:
@@ -689,7 +461,7 @@ def _record_review(
     if summary is not None:
         report["visual_review_summary"] = summary
 
-    _atomic_write_json(report_path, report)
+    atomic(report_path, report)
     return report
 
 

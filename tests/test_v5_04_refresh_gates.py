@@ -57,11 +57,11 @@ def approved_project(deck, number, url):
 
 def sign_registered_final(deck, monkeypatch):
     pilot = build(deck, "--pilot")
-    monkeypatch.setattr(render_qa, "render_libreoffice", fake_export)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", fake_export)
     pilot_review(deck, render_qa.render_qa(pilot["pptx_path"], renderer="libreoffice"))
     approve_pilot(deck)
     final = build(deck)
-    monkeypatch.setattr(render_qa, "render_libreoffice", export_three)
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export_three)
     report = sign(deck)
     assert final["purpose"] == "final" and report["build_id"] == final["build_id"]
     assert report["schema_version"] == "1.2" and report["status"] == "passed"

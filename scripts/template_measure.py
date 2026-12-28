@@ -2,20 +2,20 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 from pathlib import Path
 
 from PIL import ImageFont
 import uharfbuzz as hb
 
-from scripts import contract_versions, media_slots, typeset
-from scripts.approvals import atomic, digest, gate1_record, local, read
-from scripts.layout_fit import rank_layouts
+from scripts import contract_versions, media_evidence, typeset
+from scripts.contract_checks import style_digest
+from scripts.outline_approval import gate1_record
+from scripts.project_io import atomic, digest, file_digest, local, read
 from scripts.ppt_master_runtime import _split_font_stack, font_is_installed, get_installed_windows_fonts
-from scripts.release_evidence import _check_page
+from scripts.slide_inputs import check_page
 from scripts.template_duties import duties
-from scripts.template_onboard import layout_canvas
+from scripts.template_layout import layout_canvas, rank_layouts
 
 
 def _fold(name):
@@ -38,7 +38,7 @@ def _faces():
             continue
 
 
-def _font(style, theme_family, faces, substitution_reason):
+def _font(style, theme_family, faces, substitution_reason, checksums):
     family = style["family"]
     names = [f for f in faces if _fold(family) in {_fold(a) for a in f[2]}]
     if not names:
@@ -54,11 +54,12 @@ def _font(style, theme_family, faces, substitution_reason):
         return None, {"code": "FONT_SUBSTITUTION", "reason": f"请记录从 {theme_family} 换到 {family} 的依据。"}
     try:
         font = ImageFont.truetype(str(path), style["size_px"], index=index)
-        checksum = hashlib.sha256(path.read_bytes()).hexdigest()
+        if path not in checksums:
+            checksums[path] = file_digest(path.resolve())
     except (OSError, RuntimeError, ValueError):
         return None, {"code": "FONT_UNRESOLVED", "reason": f"无法测量 {family}。"}
     return font, {"family": font.getname()[0], "style": font.getname()[1], "index": index,
-                  "weight": weight, "sha256": checksum, "aliases": sorted(aliases)}
+                  "weight": weight, "sha256": checksums[path], "aliases": sorted(aliases)}
 
 
 def structure(outline, page):
@@ -83,16 +84,64 @@ def _request(spec, request):
     return result
 
 
+class MeasurementBatch:
+    """Live deck inputs shared only by pages of one validation pass."""
+
+    def __init__(self, deck, *, _checked=None):
+        self.deck = deck.resolve()
+        if _checked is None:
+            self.outline = read(self.deck / "02_outline.json")
+            self.spec = read(self.deck / "03_spec.json")
+        else:
+            # Only plan_validation supplies these exact inputs after checking Gate 1 and media.
+            self.outline, self.spec, self.gate = _checked
+        if self.spec["schema_version"] != "1.3" or self.outline["schema_version"] != "1.3":
+            raise ValueError("Expected an explicit 1.3 outline and spec")
+        if _checked is None:
+            self.gate = gate1_record(self.deck, self.outline)
+            media_evidence.check_media(self.deck, self.spec)
+        self.faces = list(_faces())
+        self.fonts = {}
+        self.checksums = {}
+
+    def font(self, style, theme_family, reason):
+        key = (style["family"], style["weight"], style["size_px"], theme_family, reason)
+        if key not in self.fonts:
+            self.fonts[key] = _font(style, theme_family, self.faces, reason, self.checksums)
+        return self.fonts[key]
+
+    def verify(self, number, report):
+        if (not isinstance(report, dict) or report.get("schema_version") != "1.3" or not report.get("request")
+                or report.get("status") != "candidates" or not report.get("fonts")):
+            raise ValueError("STALE_LAYOUT: a measured 1.3 report is required")
+        current = _measure(self, number, report["request"])
+        if digest(current) != digest(report):
+            raise ValueError(f"STALE_LAYOUT slide {number}: inputs changed; remeasure before selecting")
+        return current["candidates"][0]
+
+    def selected(self, page):
+        number = page["slide_number"]
+        decision = page["layout_decision"]
+        checksum = decision["report_sha256"]
+        report = read(archive_path(self.deck, checksum))
+        if digest(report) != checksum:
+            raise ValueError(f"STALE_LAYOUT slide {number}: damaged measurement")
+        row = self.verify(number, report)
+        if (row["layout_id"] != decision["layout_id"] or row["assignments"] != decision["assignments"]
+                or row["template_layout_ref"] != page["template_layout_ref"]):
+            raise ValueError(f"STALE_LAYOUT slide {number}: changed measured assignments")
+        return row
+
+
 def measure(deck: Path, number: int, request: dict | None = None) -> dict:
     """Return reproducible evidence or a rejection, never a layout decision."""
-    deck = deck.resolve()
-    outline = read(deck / "02_outline.json")
-    spec = read(deck / "03_spec.json")
-    if spec["schema_version"] != "1.3" or outline["schema_version"] != "1.3":
-        raise ValueError("Expected an explicit 1.3 outline and spec")
+    return _measure(MeasurementBatch(deck), number, request)
+
+
+def _measure(batch, number, request):
+    deck, outline, spec = batch.deck, batch.outline, batch.spec
     if not 1 <= number <= min(len(spec["slides"]), len(outline["slides"])):
         raise ValueError("Unknown original slide")
-    gate = gate1_record(deck, outline)
     page, approved = spec["slides"][number - 1], outline["slides"][number - 1]
     duty = structure(outline, page)
     if not duty or "calibration" not in duty or duty["duty_id"] not in page.get("duty_refs", []):
@@ -106,13 +155,12 @@ def measure(deck: Path, number: int, request: dict | None = None) -> dict:
             or any(not isinstance(b["content"].get("text"), str) or not b["content"]["text"].strip()
                    for b in blocks)):
         raise ValueError("Each measured block needs a unique ID and nonempty text")
-    media_slots.check_media(deck, spec)
     style = _request(spec, {} if request is None else request)
     report = dict(schema_version="1.3", slide_number=number, source=duty["source"], request=style,
-                  gate1_sha256=digest(gate), calibration_sha256=digest(calibration), fonts={},
+                  gate1_sha256=digest(batch.gate), calibration_sha256=digest(calibration), fonts={},
                   page_sha256=digest({k: page.get(k) for k in ("blocks", "action_title", "layout_pattern",
                                                                "image_slots", "duty_refs", "template_elements")}),
-                  style_sha256=digest({"theme": spec["theme"], "canvas": spec["canvas"]}),
+                  style_sha256=style_digest(spec),
                   candidates=[], rejected=[])
     slide = {"blocks": blocks, "reading_task": layout["reading_task"], "relation": layout["relation"]}
     row, = rank_layouts(slide, {"canvas": spec["canvas"], "layouts": [layout]}, spec["canvas"])
@@ -130,15 +178,14 @@ def measure(deck: Path, number: int, request: dict | None = None) -> dict:
         for block, original in zip(blocks, approved["key_points"]):
             if block["content"]["text"] != original:
                 raise ValueError(f"Gate 1: {block['block_id']} differs from the approved chapter text")
-    _check_page(page, approved, None)
+    check_page(page, approved, None)
     if any(b["content"]["text"] == page["action_title"] for b in blocks):
         return reject({"code": "TITLE_IN_BODY", "reason": "整页标题不能占用正文槽。"})
     title = {"block_id": "title", "content": {"text": approved["action_title"]}}
-    inventory = list(_faces())
     measurements = {}
     for role, theme_key, group in (("title", "heading", [title]), ("body", "body", blocks)):
         theme_family = _split_font_stack(spec["theme"]["fonts"][theme_key])[0]
-        font, meta = _font(style[role], theme_family, inventory, style["substitution_reason"])
+        font, meta = batch.font(style[role], theme_family, style["substitution_reason"])
         if font is None:
             return reject({**meta, "role": role, "conflict_blocks": [b["block_id"] for b in group]})
         report["fonts"][role] = meta
@@ -159,13 +206,7 @@ def measure(deck: Path, number: int, request: dict | None = None) -> dict:
 
 
 def verify_report(deck, number, report):
-    if (not isinstance(report, dict) or report.get("schema_version") != "1.3" or not report.get("request")
-            or report.get("status") != "candidates" or not report.get("fonts")):
-        raise ValueError("STALE_LAYOUT: a measured 1.3 report is required")
-    current = measure(deck, number, report["request"])
-    if digest(current) != digest(report):
-        raise ValueError(f"STALE_LAYOUT slide {number}: inputs changed; remeasure before selecting")
-    return current["candidates"][0]
+    return MeasurementBatch(deck).verify(number, report)
 
 
 def archive_path(deck, checksum):
@@ -173,17 +214,7 @@ def archive_path(deck, checksum):
 
 
 def selected_measurement(deck, page):
-    number = page["slide_number"]
-    decision = page["layout_decision"]
-    checksum = decision["report_sha256"]
-    report = read(archive_path(deck, checksum))
-    if digest(report) != checksum:
-        raise ValueError(f"STALE_LAYOUT slide {number}: damaged measurement")
-    row = verify_report(deck, number, report)
-    if (row["layout_id"] != decision["layout_id"] or row["assignments"] != decision["assignments"]
-            or row["template_layout_ref"] != page["template_layout_ref"]):
-        raise ValueError(f"STALE_LAYOUT slide {number}: changed measured assignments")
-    return row
+    return MeasurementBatch(deck).selected(page)
 
 
 def main(argv):

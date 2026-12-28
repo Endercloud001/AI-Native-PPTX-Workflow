@@ -21,12 +21,13 @@ def export(source, pages, width, height, timeout):
         image.save(pages / f"slide_{n:02d}.png")
 
 
-def reference(deck, source, target):
-    assert source.is_file()
-    image = Image.new("RGB", (320, 180), "white")
-    ImageDraw.Draw(image).line((0,90,320,90), "navy", 2)
-    image.save(target)
-    return "fixture"
+def reference(deck, sources, targets):
+    for source, target in zip(sources, targets, strict=True):
+        assert source.is_file()
+        image = Image.new("RGB", (320, 180), "white")
+        ImageDraw.Draw(image).line((0,90,320,90), "navy", 2)
+        image.save(target)
+    return ["fixture"] * len(sources)
 
 
 def compare(deck, report, packet, event, send):
@@ -42,8 +43,8 @@ def compare(deck, report, packet, event, send):
 
 def cycle(deck, upstream, monkeypatch, finish, *, compare_func=compare, live=False):
     if not live:
-        monkeypatch.setattr(render_qa, "render_libreoffice", export)
-        monkeypatch.setattr(tc, "render_original", reference)
+        monkeypatch.setattr("scripts.page_export.render_libreoffice", export)
+        monkeypatch.setattr("scripts.comparison_evidence.render_originals", reference)
     from scripts.native_delivery import inspect_package
     renderer = "auto" if live else "libreoffice"
     for pilot in (True, False):

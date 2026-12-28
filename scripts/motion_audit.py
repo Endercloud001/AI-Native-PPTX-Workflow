@@ -17,9 +17,10 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import contract_versions
-from scripts.approvals import local, read
+from scripts.project_io import local, read
 from scripts.render_evidence import current_build
-from scripts.validate import STRUCTURAL
+from scripts.slide_selection import parse_slide_selection
+from scripts.contract_versions import STRUCTURAL
 
 
 P = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -224,8 +225,6 @@ def audit(deck, package, slides, playback):
     build = current_build(deck, package)
     numbers = build["pages"] if build else sorted(outline)
     if slides is not None:
-        from scripts.build_pptx import parse_slide_selection
-
         requested = parse_slide_selection(slides)
         if build and numbers != requested:
             raise ValueError(f"--slides differs from original pages in build: {numbers}")

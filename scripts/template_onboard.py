@@ -7,13 +7,10 @@ from collections import Counter, deque
 from copy import deepcopy
 import hashlib
 import json
-from math import isfinite
-import os
 from pathlib import Path
 import re
 import shutil
 import sys
-import tempfile
 from tempfile import TemporaryDirectory
 from typing import Sequence
 from urllib.parse import unquote
@@ -24,23 +21,20 @@ from lxml import etree as ET
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.ppt_master_runtime import REPO_ROOT, ensure_ppt_master_on_path
-from scripts.validate import ALLOWED_IMAGE_SUFFIXES, check_template_refs, collect_small_font_warnings, validate_svg
+from scripts import ppt_master_runtime as runtime
+from scripts.ppt_master_runtime import REPO_ROOT
+from scripts.project_io import write_text
+from scripts.svg_media import DATA_IMG_RE as _DATA_IMG_RE, decode_inline_image
+from scripts.template_layout import (
+    SVG, _iter_template_dirs, _resolve_local_image_source, _svg_parser,
+    layout_canvas, layout_templates, load_layout_catalog,
+)
 
-ensure_ppt_master_on_path()
-from pptx_to_svg.color_resolver import ColorPalette
-from pptx_to_svg.ooxml_loader import OoxmlPackage, SlideRef
-from pptx_to_svg.slide_to_svg import assemble_slide
-from template_import.manifest import parse_theme
-
-SVG = "{http://www.w3.org/2000/svg}"
 CANVAS = dict(width_px=1280, height_px=720, aspect_ratio="16:9")
 HEX = re.compile(r"#[0-9a-fA-F]{6}")
 GEOMETRY = {"rect", "path", "circle", "ellipse", "line", "polyline", "polygon", "image", "use"}
 
 _URL_REF_RE = re.compile(r"""url\(\s*(['"]?)#([^)'"\s]+)\1\s*\)""")
-_DATA_IMG_RE = re.compile(r"^data:(image/[^;,\s]+)(?:;[^,]*)?;base64,(.*)$", re.I | re.S)
-_SKIP_TEMPLATE_DIRS = {"_inbox", "_index", "icons"}
 
 _MIME_TO_EXT = {
     "image/png": ".png",
@@ -63,10 +57,6 @@ _EXT_TO_MIME = {
     ".bmp": "image/bmp",
     ".tiff": "image/tiff",
 }
-
-
-def _svg_parser(*, huge_tree: bool = False) -> ET.XMLParser:
-    return ET.XMLParser(huge_tree=huge_tree, resolve_entities=False, no_network=True)
 
 
 def _tag(node) -> str:
@@ -134,11 +124,20 @@ def _suffix_from_mime(mime: str) -> str:
     return ".png"
 
 
+def name_picture(image, name):
+    """A nested crop is one native picture. Its inner image cannot carry an id."""
+    parent = image.getparent()
+    if parent.tag == SVG + "svg" and parent.getparent() is not None:
+        parent.set("data-pptx-shape-name", name)
+    else:
+        image.set("id", name)
+
+
 def _store_inline_image(
     match: re.Match[str], out: Path, hash_to_relpath: dict[str, str], *, prefix: str = "assets/",
 ) -> str:
     mime, payload = match.groups()
-    raw = base64.b64decode(re.sub(r"\s+", "", payload), validate=True)
+    raw = decode_inline_image(payload)
     if not raw:
         raise ValueError("Empty inline image")
     digest = hashlib.sha256(raw).hexdigest()
@@ -312,25 +311,6 @@ def _prune_and_normalize_element_svg(source, shape) -> tuple[bytes, list[str]]:
     return ET.tostring(root, encoding="utf-8", pretty_print=True), []
 
 
-def _resolve_local_image_source(svg_path: Path, raw_href: str) -> Path:
-    filename = unquote(raw_href.split("#")[0].split("?")[0]).strip()
-    if not filename or re.match(r"^[\w+.-]+:|^[/\\]", filename) or Path(filename).is_absolute():
-        raise ValueError(f"Unsupported non-local image href: {raw_href!r}")
-    src_img = (svg_path.parent / filename).resolve()
-    boundary = (
-        svg_path.parent.parent.resolve()
-        if svg_path.parent.name in {"elements", "layouts"}
-        else svg_path.parent.resolve()
-    )
-    if not src_img.is_relative_to(boundary):
-        raise ValueError(f"Image href escapes allowed directory boundary: {raw_href!r}")
-    if not src_img.is_file():
-        raise FileNotFoundError(f"Referenced local image not found: {raw_href!r} ({src_img})")
-    if src_img.suffix.lower() not in ALLOWED_IMAGE_SUFFIXES:
-        raise ValueError(f"Unsupported image extension: {src_img.suffix!r}")
-    return src_img
-
-
 def _normalize_href_prefix(prefix: str) -> str:
     cleaned = prefix.replace("\\", "/").strip()
     cleaned = re.sub(r"/+", "/", cleaned).strip("/")
@@ -339,6 +319,23 @@ def _normalize_href_prefix(prefix: str) -> str:
     if ".." in cleaned.split("/"):
         raise ValueError(f"Unsafe asset_href_prefix: {prefix!r}")
     return cleaned
+
+
+def _embedded_href(path, href):
+    image = _resolve_local_image_source(path, href)
+    mime = _EXT_TO_MIME[image.suffix.lower()]
+    return f"data:{mime};base64," + base64.b64encode(image.read_bytes()).decode("ascii")
+
+
+def original_svg(path):
+    """Load a standalone original for skeletons and comparisons without rewriting IDs."""
+    root = ET.parse(str(path), _svg_parser()).getroot()
+    for node in root.iter(SVG + "image"):
+        key = "href" if node.get("href") else "{http://www.w3.org/1999/xlink}href"
+        href = node.get(key, "")
+        if not href.startswith("data:"):
+            node.set(key, _embedded_href(path, href))
+    return root
 
 
 def _copy_image_asset(
@@ -427,11 +424,7 @@ def _extract_svg_inner_group_with_assets(
                                 }
                             )
                     elif embed_images and stripped[:5].lower() != "data:":
-                        src_img = _resolve_local_image_source(path, stripped)
-                        raw = src_img.read_bytes()
-                        mime = _EXT_TO_MIME.get(src_img.suffix.lower(), "application/octet-stream")
-                        b64 = base64.b64encode(raw).decode("ascii")
-                        node.set(key, f"data:{mime};base64,{b64}")
+                        node.set(key, _embedded_href(path, stripped))
             elif "url(" in value and "#" in value:
                 node.set(
                     key,
@@ -482,34 +475,12 @@ def extract_svg_inner_group(
 
 def _font_warnings(names, *, installed=None):
     if installed is None:
-        directory = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
-        if os.name != "nt" or not directory.is_dir():
-            return []
-        import winreg
-        installed_set = {file.stem.casefold() for file in directory.iterdir()}
-        for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
-            try:
-                with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
-                    for i in range(winreg.QueryInfoKey(key)[1]):
-                        label = winreg.EnumValue(key, i)[0].split(" (")[0]
-                        installed_set.update(name.casefold() for name in label.split(" & "))
-            except OSError:
-                continue
+        installed = runtime.get_installed_windows_fonts()
+        if not installed:
+            return []  # Inventory unavailable, e.g. on a non-Windows host.
     else:
-        installed_set = {str(item).casefold() for item in installed}
-
-    def _is_installed(font_name: str) -> bool:
-        target = font_name.casefold()
-        if target in installed_set:
-            return True
-        prefix_space = f"{target} "
-        prefix_hyphen = f"{target}-"
-        return any(
-            entry.startswith(prefix_space) or entry.startswith(prefix_hyphen)
-            for entry in installed_set
-        )
-
-    return [f"Missing font: {name}" for name in names if not _is_installed(name)]
+        installed = set(installed)
+    return [f"Missing font: {name}" for name in names if not runtime.font_is_installed(name, installed)]
 
 
 class Styles:
@@ -600,7 +571,7 @@ def _inspect_element_tree(
                     continue
                 data_match = _DATA_IMG_RE.match(val)
                 if data_match:
-                    raw = base64.b64decode(re.sub(r"\s+", "", data_match.group(2)))
+                    raw = base64.b64decode("".join(data_match.group(2).split()))
                     image_hashes.add(hashlib.sha256(raw).hexdigest())
                 else:
                     clean_rel = unquote(val.split("#")[0].split("?")[0]).strip()
@@ -775,6 +746,14 @@ def _catalog(out: Path, brand: dict, elements_index: dict) -> None:
 
 
 def _build(source: Path, name: str, out: Path) -> None:
+    from scripts.svg_validation import collect_small_font_warnings, validate_svg
+
+    runtime.ensure_ppt_master_on_path()
+    from pptx_to_svg.color_resolver import ColorPalette
+    from pptx_to_svg.ooxml_loader import OoxmlPackage, SlideRef
+    from pptx_to_svg.slide_to_svg import assemble_slide
+    from template_import.manifest import parse_theme
+
     for folder in ("layouts", "elements", "assets"):
         (out / folder).mkdir()
     styles = Styles()
@@ -929,148 +908,6 @@ def _normalize_color_filter(color: str | None) -> str | None:
     if not re.fullmatch(r"[0-9A-F]{6}", cleaned):
         raise ValueError(f"Invalid hex color filter: {color!r}")
     return "#" + cleaned
-
-
-def _iter_template_dirs(
-    templates_root: Path,
-    template_names: Sequence[str] | None = None,
-) -> list[Path]:
-    root = Path(templates_root).expanduser().resolve()
-    if not root.is_dir():
-        raise FileNotFoundError(f"Templates root not found: {root}")
-    allowed = {name.strip() for name in template_names if name and name.strip()} if template_names else None
-    result: list[Path] = []
-    for entry in sorted(root.iterdir(), key=lambda p: p.name):
-        if not entry.is_dir():
-            continue
-        if entry.name.startswith(".") or entry.name in _SKIP_TEMPLATE_DIRS:
-            continue
-        if not ((entry / "elements_index.json").is_file() or (entry / "brand.json").is_file()):
-            continue
-        if allowed is not None and entry.name not in allowed:
-            continue
-        result.append(entry)
-    return result
-
-
-def layout_canvas(canvas: dict) -> tuple[int, int]:
-    if not isinstance(canvas, dict):
-        raise ValueError("CANVAS: missing canvas")
-    size = canvas.get("width_px"), canvas.get("height_px")
-    if size not in ((1280, 720), (1920, 1080)) or canvas.get("aspect_ratio", "16:9") != "16:9":
-        raise ValueError(f"CANVAS: expected 1280×720 or 1920×1080, got {canvas!r}")
-    return size
-
-
-def layout_templates(templates_root: Path) -> list[str]:
-    """Discover registered layouts without parsing unrelated legacy SVG libraries."""
-    if not templates_root.is_dir():
-        return []
-    return [d.name for d in _iter_template_dirs(templates_root)
-            if (d / "layout_capacity.json").is_file()]
-
-
-def _capacity_rect(rect, size, field):
-    if not _four_lengths(rect):
-        raise ValueError(f"{field}: expected [x, y, width, height]")
-    x, y, width, height = rect
-    if not width or not height or x + width > size[0] or y + height > size[1]:
-        raise ValueError(f"{field}: empty or outside the canvas")
-    return rect
-
-
-def _four_lengths(values):
-    return isinstance(values, list) and len(values) == 4 and all(
-        type(v) in (int, float) and isfinite(v) and v >= 0 for v in values)
-
-
-def _check_layout_geometry(item, size):
-    name = item["layout_id"]
-    _capacity_rect(item.get("main_visual"), size, f"{name}.main_visual")
-    if not isinstance(item.get("reserved"), list):
-        raise ValueError(f"{name}.reserved: expected a list of rectangles")
-    for rect in item["reserved"]:
-        _capacity_rect(rect, size, f"{name}.reserved")
-    slots = item.get("slots")
-    if not isinstance(slots, list) or not slots:
-        raise ValueError(f"{name}.slots: expected nonempty slot list")
-    seen = set()
-    for i, slot in enumerate(slots):
-        field = f"{name}.slots[{i}]"
-        sid = slot.get("slot_id") if isinstance(slot, dict) else None
-        if not isinstance(sid, str) or not sid.strip() or sid in seen:
-            raise ValueError(f"{field}.slot_id: missing or duplicate ID")
-        seen.add(sid)
-        _, y, w, h = _capacity_rect(slot.get("rect"), size, f"{field}.rect")
-        if not _four_lengths(slot.get("padding")):
-            raise ValueError(f"{field}.padding: expected [top, right, bottom, left]")
-        top, right, bottom, left = slot["padding"]
-        if left + right >= w or top + bottom >= h:
-            raise ValueError(f"{field}.padding: no usable area")
-        baseline = slot.get("baseline")
-        if type(baseline) not in (int, float) or not y + top <= baseline <= y + h - bottom:
-            raise ValueError(f"{field}.baseline: outside the usable area")
-        if item["relation"] == "same_dimension" and baseline != slots[0]["baseline"]:
-            raise ValueError(f"{field}.baseline: comparisons must share a baseline")
-        if type(slot.get("max_lines")) is not int or slot["max_lines"] < 1:
-            raise ValueError(f"{field}.max_lines: expected a positive integer")
-        if "date_rect" in slot or "date_baseline" in slot:
-            _, y, _, h = _capacity_rect(slot.get("date_rect"), size, f"{field}.date_rect")
-            date_y = slot.get("date_baseline")
-            if type(date_y) not in (int, float) or not y <= date_y <= y + h:
-                raise ValueError(f"{field}.date_baseline: outside date_rect")
-
-
-def load_layout_catalog(templates_root: Path, template: str) -> dict:
-    """Read a manually calibrated layout inventory without rewriting the template."""
-    root = templates_root.resolve()
-    directory = (root / template).resolve()
-    if not template or directory.parent != root or directory.name != template or not directory.is_dir():
-        raise ValueError(f"TEMPLATE_DIR: missing or invalid template {template!r}")
-    table = (directory / "layout_capacity.json").resolve()
-    if table.parent != directory:
-        raise ValueError(f"LAYOUT_REF: invalid capacity path for {template}")
-    metadata = (directory / "brand.json").resolve()
-    if metadata.parent != directory or not metadata.is_file():
-        raise ValueError(f"TEMPLATE_METADATA: missing brand.json for {template}")
-    brand = json.loads(metadata.read_text(encoding="utf-8-sig"))
-    if not isinstance(brand, dict) or brand.get("template_name") != template:
-        raise ValueError(f"TEMPLATE_METADATA: brand.json does not identify {template}")
-    size = layout_canvas(brand.get("canvas"))
-    if not table.exists():
-        return {"canvas": brand["canvas"], "layouts": [], "legacy": True}
-    catalog = json.loads(table.read_text(encoding="utf-8-sig"))
-    if not isinstance(catalog, dict) or not isinstance(catalog.get("layouts"), list):
-        raise ValueError(f"{table}: expected a layouts array")
-    seen = set()
-    for item in catalog["layouts"]:
-        fields = ("layout_id", "reading_task", "relation", "template_layout_ref")
-        if not isinstance(item, dict) or not all(
-                isinstance(item.get(key), str) and item[key].strip() for key in fields):
-            raise ValueError(f"LAYOUT_REF: missing layout fields in {table}")
-        if item["layout_id"] in seen:
-            raise ValueError(f"{table}: duplicate layout_id {item['layout_id']}")
-        seen.add(item["layout_id"])
-        _check_layout_geometry(item, size)
-    refs = {"theme": {"template_dir": template}, "slides": [
-        {"template_layout_ref": item["template_layout_ref"]} for item in catalog["layouts"]]}
-    errors = check_template_refs(table, refs, root)
-    if errors:
-        raise ValueError(f"{errors[0].code}: {errors[0].message}")
-    if layout_canvas(catalog.get("canvas")) != size:
-        raise ValueError(f"CANVAS: {table} does not match brand.json")
-    for item in catalog["layouts"]:
-        ref = item["template_layout_ref"]
-        if not re.fullmatch(r"layouts/[^/\\:]+\.svg", ref):
-            raise ValueError(f"LAYOUT_REF: expected layouts/<name>.svg, got {ref!r}")
-        try:
-            svg = ET.parse(str(directory / ref), _svg_parser(huge_tree=True)).getroot()
-            viewbox = tuple(map(float, re.split(r"[\s,]+", svg.get("viewBox", "").strip())))
-        except (ET.XMLSyntaxError, ValueError) as exc:
-            raise ValueError(f"CANVAS: invalid SVG or viewBox in {ref}") from exc
-        if svg.tag not in ("svg", SVG + "svg") or viewbox != (0, 0, *size):
-            raise ValueError(f"CANVAS: {ref} viewBox {viewbox} does not match {size}")
-    return {"canvas": catalog["canvas"], "layouts": catalog["layouts"]}
 
 
 def _load_template_elements_readonly(tpl_dir: Path) -> list[dict]:
@@ -1256,32 +1093,11 @@ def search_templates(
     }
 
 
-def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(tmp_name, path)
-    except BaseException:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-
-
 def refresh_template_brand(name, templates_root=REPO_ROOT / "templates", *, installed_fonts=None) -> dict:
     """Recompute ``missing_font_warnings`` in ``templates/<name>/brand.json`` only.
 
     Never touches elements/, layouts/, assets/ or elements_index.json.
     """
-    from scripts import ppt_master_runtime as runtime
-
     root = Path(templates_root).expanduser().resolve()
     raw_name = str(name).strip()
     template_dir = (root / raw_name).resolve() if raw_name else root
@@ -1297,14 +1113,10 @@ def refresh_template_brand(name, templates_root=REPO_ROOT / "templates", *, inst
     fonts = brand.get("fonts") if isinstance(brand.get("fonts"), dict) else {}
     detected = brand.get("detected_fonts") if isinstance(brand.get("detected_fonts"), list) else []
     names = [str(n) for n in dict.fromkeys([*detected, *fonts.values()]) if str(n).strip()]
-    installed = runtime.get_installed_windows_fonts() if installed_fonts is None else set(installed_fonts)
-    if installed_fonts is None and not installed:
-        missing = []  # font inventory unavailable (non-Windows): same convention as _font_warnings
-    else:
-        missing = [f"Missing font: {n}" for n in names if not runtime.font_is_installed(n, installed)]
+    missing = _font_warnings(names, installed=installed_fonts)
     previous = list(brand.get("missing_font_warnings") or [])
     brand["missing_font_warnings"] = missing
-    _atomic_write_text(brand_path, json.dumps(brand, ensure_ascii=False, indent=2) + "\n")
+    write_text(brand_path, json.dumps(brand, ensure_ascii=False, indent=2) + "\n")
     return {
         "ok": True,
         "template_name": brand.get("template_name", template_dir.name),
@@ -1398,7 +1210,7 @@ def _main_extract_element(argv: list[str]) -> int:
         output_path: Path | None = None
         if args.output is not None:
             output_path = args.output.expanduser().resolve()
-            _atomic_write_text(output_path, markup + "\n")
+            write_text(output_path, markup + "\n")
             markup_bytes = output_path.stat().st_size
     except (OSError, ValueError, ET.XMLSyntaxError) as exc:
         if args.json:

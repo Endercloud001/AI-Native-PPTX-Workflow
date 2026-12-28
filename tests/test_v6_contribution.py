@@ -21,6 +21,13 @@ IMAGE = '<image x="8" y="8" width="12" height="12" href="../assets/mark.png"/>'
 BACKGROUND = '<rect width="1280" height="720" fill="#004488"/>'
 
 
+def test_inline_image_whitespace_does_not_relax_validation():
+    from scripts.template_onboard import decode_inline_image
+    assert decode_inline_image(" Y\r\nW\u3000J\tj ") == b"abc"
+    with pytest.raises(ValueError):
+        decode_inline_image("YW!Jj")
+
+
 def svg(inner):
     return CANVAS + inner + "</svg>"
 
@@ -78,6 +85,73 @@ def build(deck, numbers=(1, 2, 3, 4)):
 def audit(deck, **kwargs):
     from scripts.template_contribution import audit_contributions
     return audit_contributions(deck, **kwargs)
+
+
+def test_originals_read_once_per_audit_and_refreshed_between_calls(fusion, monkeypatch):
+    from scripts import svg_media as tc
+    parsed = []
+    parse = tc.read_svg
+
+    def track(path, **kwargs):
+        if path.parent.name in ("layouts", "elements"):
+            parsed.append(path)
+        return parse(path, **kwargs)
+
+    monkeypatch.setattr(tc, "read_svg", track)
+    assert not audit(fusion)["errors"]
+    assert len(parsed) == len(set(parsed)) == 6
+    write(fusion / "01_sources/templates/A" / REF, svg(BACKGROUND))
+    assert any("slide 1 SOURCE" in e for e in audit(fusion)["errors"])
+
+
+def test_recovery_reuses_only_unchanged_embedded_media(fusion, monkeypatch):
+    import base64
+    from unittest.mock import Mock
+    from scripts import svg_media
+
+    library = fusion / "01_sources/templates/A"
+    image = base64.b64encode((library / "assets/mark.png").read_bytes()).decode()
+    element = library / LEGACY
+    write(element, svg(IMAGE.replace("../assets/mark.png", "data:image/png;base64," + image)))
+    decode = Mock(wraps=svg_media.decode_inline_image)
+    monkeypatch.setattr(svg_media, "decode_inline_image", decode)
+    with svg_media.reuse_inline_media():
+        assert not audit(fusion)["errors"]
+        assert not audit(fusion)["errors"]
+        assert decode.call_count == 1
+        with pytest.raises(ZeroDivisionError), svg_media.reuse_inline_media():
+            assert not audit(fusion)["errors"]
+            raise ZeroDivisionError
+        assert not audit(fusion)["errors"]
+        assert decode.call_count == 2
+        data = element.read_bytes()
+        element.write_bytes(data.replace(image.encode(), b"x" * len(image)))
+        assert audit(fusion)["errors"]
+        assert decode.call_count > 2
+        element.write_bytes(data)
+        # An identical external href must still be resolved and checked on every read.
+        (library / "assets/mark.png").write_bytes(b"changed")
+        assert audit(fusion)["errors"]
+    calls = decode.call_count
+    from concurrent.futures import ThreadPoolExecutor
+    def check(_):
+        with svg_media.reuse_inline_media():
+            return [svg_media.original_image_digests(element) for _ in range(2)]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert all(a == b for a, b in pool.map(check, range(4)))
+    assert decode.call_count == calls + 4
+    svg_media.original_image_digests(element)
+    assert decode.call_count == calls + 5
+
+
+def test_concurrent_audits_do_not_share_picture_credit(fusion):
+    from concurrent.futures import ThreadPoolExecutor
+    package = build(fusion)
+    expected = audit(fusion, package=package)
+    assert not expected["errors"]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for result in pool.map(lambda _: audit(fusion, package=package), range(24)):
+            assert result == expected
 
 
 def test_three_sources_share_pixels_but_not_credit(fusion, capsys):
