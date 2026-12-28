@@ -6,16 +6,18 @@ import os
 import subprocess
 import sys
 import time
-from threading import Lock
+from secrets import token_hex
 from contextlib import nullcontext
 
 ROOT = Path(__file__).resolve().parents[1]
-DESKTOP = Lock()
+if not __package__:
+    sys.path.insert(0, str(ROOT))
+from scripts.project_lock import exclusive
 DESKTOP_TESTS = {f"tests/test_{name}.py" for name in (
     "build_pptx", "render_qa", "e2e_workflow", "v6_defaults", "v5_01_render",
     "v5_02_numeric", "v5_02_contrast", "v5_04_generated_main", "v5_04_migrate_slots",
 )}
-LOG = ROOT / ".cache/v6-temp/verification"
+
 GROUPS = [
     "build_pptx render_qa v5_02_numeric e2e_workflow smoke_svg_to_pptx v6_defaults",
     "v5_01_build v5_01_gate1 v5_01_gate2 v5_01_source_audit",
@@ -46,30 +48,47 @@ def jobs():
     return [[path.relative_to(ROOT).as_posix() for path in batch] for batch in groups]
 
 
-def run(index, batch):
-    tmp = ROOT / ".cache/v6-temp" / f"t{index}"
+def new_run():
+    # Registered historical tools still use MAX_PATH-limited Windows calls.
+    while True:
+        root = ROOT / ".cache" / token_hex(3)
+        try:
+            root.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return root
+
+
+def run(index, batch, log=None):
+    log = log or new_run()
+    tmp = log / f"t{index}"
     tmp.mkdir(exist_ok=True, parents=True)
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONUTF8="1",
                TEMP=str(tmp), TMP=str(tmp), TMPDIR=str(tmp), LOCALAPPDATA=str(tmp))
     env.pop("V6_TEST_HOST", None)
     cmd = [sys.executable, "-m", "pytest", "-q", "-ra", "--tb=short", *batch,
-           "--basetemp", f".cache/z{index}", "-o", f"cache_dir=.cache/v6-temp/t{index}/pytest",
-           "--junitxml", f".cache/v6-temp/verification/{index}.xml"]
+           "--basetemp", str(log / str(index)), "-o", f"cache_dir={tmp / 'pytest'}",
+           "--junitxml", str(log / f"{index}.xml")]
     # Only one WPS/PowerPoint integration group may own the desktop at a time.
-    with DESKTOP if DESKTOP_TESTS.intersection(batch) else nullcontext():
+    desktop = exclusive(Path.home() / ".cache/ppt-workflow/desktop.lock",
+                        operation=f"desktop batch {index}", timeout=1800)
+    with desktop if DESKTOP_TESTS.intersection(batch) else nullcontext():
         started = time.monotonic()
-        with (LOG/f"{index}.log").open("w", encoding="utf8") as output:
+        with (log/f"{index}.log").open("w", encoding="utf8") as output:
             result = subprocess.run(cmd, cwd=ROOT, env=env, stdout=output, stderr=subprocess.STDOUT)
     record = dict(batch=index, command=cmd[1:], status=result.returncode, seconds=round(time.monotonic()-started, 2))
-    (LOG/f"{index}.json").write_text(json.dumps(record), encoding="utf8")
+    (log/f"{index}.json").write_text(json.dumps(record), encoding="utf8")
     print(index, result.returncode, record["seconds"], flush=True)
     return result.returncode
 
 
 if __name__ == "__main__":
-    LOG.mkdir(exist_ok=True, parents=True)
+    log = new_run()
+    print(log, flush=True)
     batches = jobs()
     requested = list(map(int, sys.argv[1:])) or list(range(len(batches)))
+    if len(set(requested)) != len(requested) or any(i not in range(len(batches)) for i in requested):
+        raise ValueError("Expected distinct valid batch numbers")
     with ThreadPoolExecutor(max_workers=14) as pool:
-        codes = list(pool.map(run, requested, [batches[n] for n in requested]))
+        codes = list(pool.map(run, requested, [batches[n] for n in requested], [log] * len(requested)))
     sys.exit(int(any(codes)))

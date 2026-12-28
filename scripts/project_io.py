@@ -40,11 +40,17 @@ def replace_with_retry(source, target):
             time.sleep(delay)
 
 
+def json_bytes(data):
+    """The exact on-disk encoding used by atomic(), including platform line endings."""
+    text = json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False)
+    return text.replace("\n", os.linesep).encode("utf-8")
+
+
 def atomic(path, data):
     local(path).parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{uuid4().hex}.tmp")
     try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+        tmp.write_bytes(json_bytes(data))
         replace_with_retry(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)

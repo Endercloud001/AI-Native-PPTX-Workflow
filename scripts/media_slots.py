@@ -92,6 +92,7 @@ def publish_records(deck, spec, kind, rows, *, update_spec, write_spec, report=N
         return False
     # Acquisition runs outside the lock. Serialize the live file set, including rollback.
     with exclusive(deck / ".tmp/media-publish.lock"):
+        require_current(deck)
         return _publish(deck, spec, kind, rows, requested, write_spec)
 
 
