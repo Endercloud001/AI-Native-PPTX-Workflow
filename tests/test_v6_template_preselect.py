@@ -222,3 +222,26 @@ def test_content_dependent_checks_are_explicitly_pending(tmp_path):
     assert report["status"] == "ready_for_trial"
     assert "日期" in report["preferred"]["pending"][0]
     assert report["preferred"]["required_terms"] == REQUEST["required_terms"]
+
+
+def test_probe_directory_and_reject_forged_kind(tmp_path):
+    library(tmp_path, "样例")
+    calibrate(tmp_path, "样例")
+    result = command(tmp_path, "preselect", dict(REQUEST, sources=[{"template_id": "样例"}]),
+                     "--calibration", tmp_path / "样例.json", "--probe-convert")
+    assert result["preferred"]["skeleton_kind"] == "cross_quadrant"
+    assert result["preferred"]["conversion_compatible"]
+    calibrate(tmp_path, "样例", skeleton_kind="generic")
+    result = shortlist(tmp_path, ["样例"], ["样例"])
+    assert result["rejected"][0]["code"] == "TOC_GEOMETRY"
+
+
+
+def test_damaged_cross_cannot_fall_back_to_generic(tmp_path):
+    folder = library(tmp_path, "损坏")
+    original = folder / REF
+    original.write_text(original.read_text("utf8").replace("M0 360H1280", ""), encoding="utf8")
+    calibrate(tmp_path, "损坏")
+    result = shortlist(tmp_path, ["损坏"], ["损坏"])
+    assert result["status"] == "no_match"
+    assert "toc-horizontal" in result["rejected"][0]["reason"]

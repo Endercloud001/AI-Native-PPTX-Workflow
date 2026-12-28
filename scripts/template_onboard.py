@@ -26,7 +26,7 @@ from scripts.ppt_master_runtime import REPO_ROOT
 from scripts.project_io import write_text
 from scripts.svg_media import DATA_IMG_RE as _DATA_IMG_RE, decode_inline_image
 from scripts.template_layout import (
-    SVG, _iter_template_dirs, _resolve_local_image_source, _svg_parser,
+    SVG, _embedded_href, standalone_svg, _iter_template_dirs, _resolve_local_image_source, _svg_parser,
     layout_canvas, layout_templates, load_layout_catalog,
 )
 
@@ -46,18 +46,6 @@ _MIME_TO_EXT = {
     "image/bmp": ".bmp",
     "image/tiff": ".tiff",
 }
-
-_EXT_TO_MIME = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".svg": "image/svg+xml",
-    ".bmp": "image/bmp",
-    ".tiff": "image/tiff",
-}
-
 
 def _tag(node) -> str:
     return ET.QName(node).localname
@@ -321,21 +309,9 @@ def _normalize_href_prefix(prefix: str) -> str:
     return cleaned
 
 
-def _embedded_href(path, href):
-    image = _resolve_local_image_source(path, href)
-    mime = _EXT_TO_MIME[image.suffix.lower()]
-    return f"data:{mime};base64," + base64.b64encode(image.read_bytes()).decode("ascii")
-
-
 def original_svg(path):
     """Load a standalone original for skeletons and comparisons without rewriting IDs."""
-    root = ET.parse(str(path), _svg_parser()).getroot()
-    for node in root.iter(SVG + "image"):
-        key = "href" if node.get("href") else "{http://www.w3.org/1999/xlink}href"
-        href = node.get(key, "")
-        if not href.startswith("data:"):
-            node.set(key, _embedded_href(path, href))
-    return root
+    return standalone_svg(path)
 
 
 def _copy_image_asset(

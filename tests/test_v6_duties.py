@@ -273,7 +273,7 @@ def test_show_rejects_failed_probe_or_changed_input_before_display(project, caps
         assert len(paths) == 1
         paths[0].write_bytes(paths[0].read_bytes() + b" ")
 
-    for probe, message in [(fail, "REFERENCE_CONVERSION"), (modify, "changed")]:
+    for probe, message in [(fail, "REFERENCE_CONVERSION"), (modify, "STALE_CALIBRATION")]:
         monkeypatch.setattr(ce, "probe_originals", probe)
         assert a.main(["show-1", str(deck)]) == 1
         assert message in capsys.readouterr().out

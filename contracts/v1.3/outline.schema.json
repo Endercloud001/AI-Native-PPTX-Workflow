@@ -188,6 +188,18 @@
                 "type": "string",
                 "pattern": "\\S"
               },
+              "reference_export": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["pptx", "pptx_sha256", "original_page", "mapping", "mapping_sha256"],
+                "properties": {
+                  "pptx": {"type": "string", "pattern": "^(00_raw|01_sources)/.+[.]pptx$"},
+                  "pptx_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+                  "original_page": {"type": "integer", "minimum": 1},
+                  "mapping": {"type": "string", "pattern": "^01_sources/.+[.]json$"},
+                  "mapping_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+                }
+              },
               "calibration": {
                 "type": "string",
                 "pattern": "^01_sources/[^\\\\:]+\\.json$"

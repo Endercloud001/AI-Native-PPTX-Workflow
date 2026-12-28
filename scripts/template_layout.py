@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import date
+import base64
 import hashlib
 import json
 from math import isfinite
@@ -361,3 +362,96 @@ def rank_layouts(slide: dict, catalog: dict, canvas: dict) -> list[dict]:
             row.update(measure_layout(layout, slide))
         rows.append(row)
     return rows
+
+
+_EXT_TO_MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".svg": "image/svg+xml",
+    ".bmp": "image/bmp",
+    ".tiff": "image/tiff",
+}
+
+
+def _embedded_href(path, href):
+    image = _resolve_local_image_source(path, href)
+    mime = _EXT_TO_MIME[image.suffix.lower()]
+    return f"data:{mime};base64," + base64.b64encode(image.read_bytes()).decode("ascii")
+
+
+def standalone_svg(path):
+    """Load a standalone original for skeletons and comparisons without rewriting IDs."""
+    root = ET.parse(str(path), _svg_parser()).getroot()
+    for node in root.iter(SVG + "image"):
+        key = "href" if node.get("href") else "{http://www.w3.org/1999/xlink}href"
+        href = node.get(key, "")
+        if not href.startswith("data:"):
+            node.set(key, _embedded_href(path, href))
+    return root
+
+
+
+CROSS = {"toc-horizontal": (0, 360, 1280, 360), "toc-vertical": (640, 0, 640, 720)}
+
+
+def _separators(original):
+    for node in original.iter(SVG + "line", SVG + "path"):
+        if any(n.get("transform") for n in [node, *node.iterancestors()]):
+            continue
+        if node.tag == SVG + "line":
+            yield tuple(float(node.get(key, "0")) for key in ("x1", "y1", "x2", "y2"))
+        else:
+            # Imported templates can store the two axial segments in one path.
+            for x, y, axis, end in re.findall(
+                    r"M\s*(-?[\d.]+)[ ,]+(-?[\d.]+)\s*([VH])\s*(-?[\d.]+)", node.get("d", "")):
+                yield tuple(map(float, (x, y, x if axis == "V" else end, y if axis == "H" else end)))
+
+
+def cross_evidence(original, reserved):
+    lines = list(_separators(original))
+    for name, expected in CROSS.items():
+        axis = 0 if name == "toc-horizontal" else 1
+        center = expected[1 - axis]
+        line = any(line[1 - axis] == line[3 - axis] == center
+                   and min(line[axis::2]) <= 0 and max(line[axis::2]) >= expected[axis + 2]
+                   for line in lines)
+        band = any(r[1-axis] <= center <= r[1-axis] + r[3-axis]
+                   and r[axis] == 0 and r[axis + 2] == expected[axis + 2] for r in reserved)
+        yield name, line, band
+
+
+def require_cross(original, reserved):
+    for name, line, band in cross_evidence(original, reserved):
+        if not line:
+            raise ValueError(f"{name}: no matching original separator; use a reviewed adaptation")
+        if not band:
+            raise ValueError(f"{name}: missing calibrated exclusion band")
+
+
+def directory_kind(original, calibration):
+    """Classify a checked original. A damaged cross cannot opt out by changing its label."""
+    geo = calibration["layout"]
+    slots = [s["rect"] for s in geo["slots"]]
+    declared = geo.get("skeleton_kind")
+    width, height = layout_canvas(calibration["canvas"])
+    quadrants = [(x > 640, y > 360) for x, y, *_ in slots] == [
+        (False, False), (True, False), (False, True), (True, True)]
+    bands = list(cross_evidence(original, geo["reserved"]))
+    if (width, height) == (1280, 720) and (any(line for _, line, _ in bands)
+            or all(band for _, _, band in bands) or declared == "cross_quadrant"):
+        require_cross(original, geo["reserved"])
+        if not quadrants:
+            raise ValueError("Expected four reading zones in row order on a 1280×720 canvas")
+        inferred = "cross_quadrant"
+    elif len(slots) > 1 and max(x for x, *_ in slots) < min(x+w for x, _, w, _ in slots):
+        if any(a[1]+a[3] > b[1] for a, b in zip(slots, slots[1:])):
+            raise ValueError("TOC: strip slots must be in top-to-bottom order")
+        inferred = "list_strip"
+    else:
+        inferred = "generic"
+    if declared is not None and declared != inferred:
+        raise ValueError(f"TOC: declared {declared!r} conflicts with original geometry {inferred}")
+    return inferred

@@ -166,7 +166,44 @@ def verify_source(deck, duty):
         current, _ = _page(directory, source["layout_id"], source["template_layout_ref"])
         if current != source:
             raise ValueError("Original page or media changed; repeat preselection")
+    if "reference_export" in duty:
+        reference_package(deck, duty)
     return directory / source["template_layout_ref"]
+
+
+def reference_package(deck, duty):
+    """A separate reviewed mapping binds the original package, page and exact SVG revision."""
+    from pathlib import PurePosixPath
+    from zipfile import BadZipFile
+    from pptx import Presentation
+    from pptx.exc import PythonPptxError
+    from scripts.project_io import local, file_digest, read
+
+    ref = duty["reference_export"]
+    paths = {}
+    for field, allowed in [("pptx", {"00_raw", "01_sources"}), ("mapping", {"01_sources"})]:
+        value = ref[field]
+        name = PurePosixPath(value)
+        if (not name.parts or name.parts[0] not in allowed or name.as_posix() != value or ".." in name.parts
+                or "\\" in value or ":" in value or name.suffix != (".pptx" if field == "pptx" else ".json")):
+            raise ValueError(f"Invalid project reference {field}")
+        path = paths[field] = local(deck / value)
+        if file_digest(path) != ref[field + "_sha256"]:
+            raise ValueError(f"Changed reference {field}")
+    mapping = read(paths["mapping"])
+    n = ref["original_page"]
+    if (not isinstance(mapping, dict) or mapping.get("source") != duty["source"]
+            or mapping.get("pptx_sha256") != ref["pptx_sha256"] or type(n) is not int
+            or type(mapping.get("original_page")) is not int or mapping["original_page"] != n
+            or not isinstance(mapping.get("basis"), str) or not mapping["basis"].strip()):
+        raise ValueError("Missing verified mapping from this template revision to its original PPTX page")
+    try:
+        doc = Presentation(paths["pptx"])
+        if not 1 <= n <= len(doc.slides) or doc.slide_width * 9 != doc.slide_height * 16:
+            raise ValueError("Original page outside the mapped 16:9 presentation")
+    except (BadZipFile, PythonPptxError) as exc:
+        raise ValueError("Unreadable original presentation") from exc
+    return paths["pptx"]
 
 
 def approval_basis(deck, outline):
@@ -179,6 +216,8 @@ def approval_basis(deck, outline):
         row = {"revision_sha256": duty["source"]["revision_sha256"]}
         if "calibration" in duty:
             row["calibration_sha256"] = hashlib.sha256((deck / duty["calibration"]).read_bytes()).hexdigest()
+        if "reference_export" in duty:
+            row["reference_export"] = duty["reference_export"]
         basis[duty["duty_id"]] = row
     return basis
 

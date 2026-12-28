@@ -86,3 +86,122 @@ def test_incomplete_batch_cannot_publish_references(tmp_path, monkeypatch):
         evidence.render_originals(tmp_path, [source, source], targets)
     assert not any(p.exists() for p in targets)
     assert not list((tmp_path / ".tmp").iterdir())
+
+
+@pytest.mark.parametrize("rounds,count", [(9, 5), (4, 3)])
+def test_blob_cache_only_coalesces_identical_bytes(tmp_path, monkeypatch, rounds, count):
+    calls = []
+    duties = [dict(source=dict(name=str(i)), duty_id=str(i), target_slides=[1],
+                   required=True, required_features=["layout"]) for i in range(count)]
+    atomic(tmp_path / "02_outline.json", dict(schema_version="1.3", visual_strategy=dict(template_duties=duties)))
+    monkeypatch.setattr(evidence, "verify_source", lambda deck, d: deck / d["source"]["name"])
+
+    def render(deck, sources, targets):
+        calls.append(len(targets))
+        for n, target in enumerate(targets):
+            Image.new("RGB", (16, 9), (n, 1, 2)).save(target, compress_level=0)
+        return ["fixture"] * len(targets)
+
+    monkeypatch.setattr(evidence, "render_originals", render)
+    root = tmp_path / "06_output/review/references"
+    for index in range(rounds):
+        report = dict(render_id=str(index), purpose="final", pages=[dict(slide_number=1, png_sha256="a")])
+        checksum = evidence.reference_digest(tmp_path, report, prepare=True)
+        assert evidence.reference_digest(tmp_path, report) == checksum
+    assert calls == [count] * rounds
+    blobs = list((root / "blobs").glob("*.png"))
+    assert len(blobs) == count and len({p.stat().st_size for p in blobs}) == 1
+    assert sum(len(read(p)) for p in root.glob("*/index.json")) == count * rounds
+    path = root / str(index) / "index.json"
+    rows = read(path)
+    rows[0]["original_png"] = "../elsewhere.png"
+    atomic(path, rows)
+    with pytest.raises(ValueError):
+        evidence.reference_digest(tmp_path, report)
+    blobs[0].write_bytes(b"corrupt")
+    with pytest.raises(ValueError):
+        evidence.reference_digest(tmp_path, report, prepare=True)
+
+
+def test_nested_crop_is_rejected_by_real_converter_before_host(tmp_path, monkeypatch):
+    path = tmp_path / "layout_11.svg"
+    Image.new("RGB", (16, 16), "red").save(tmp_path / "logo.png")
+    path.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
+        '<defs><clipPath id="clip1" clipPathUnits="userSpaceOnUse">'
+        '<path d="M0 0 L0.25 0 L0.25 0.25 L0 0.25 Z M0.5 0.5 L1 0.5 L1 1 L0.5 1 Z"/>'
+        '</clipPath></defs><svg x="0" y="40" width="300" height="200" viewBox="0 0 0.95 1" '
+        'preserveAspectRatio="none" overflow="hidden"><image clip-path="url(#clip1)" href="logo.png" '
+        'x="0" y="0" width="1" height="1" preserveAspectRatio="none"/></svg></svg>', encoding="utf8")
+    monkeypatch.setattr(page_export, "export_pages", lambda *_: pytest.fail("probe started Office"))
+    with pytest.raises(ValueError, match="REFERENCE_CONVERSION.*layout_11.*2 contours"):
+        evidence.probe_originals([path])
+
+
+def test_batch_fallback_matches_probe(tmp_path, monkeypatch):
+    from scripts import ppt_master_runtime
+    paths = [tmp_path / f"{i}.svg" for i in range(2)]
+    for i, path in enumerate(paths):
+        path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
+                        f'<text x="50" y="80">{i}</text></svg>', encoding="utf8")
+    calls = []
+    converter = ppt_master_runtime.convert_svgs_to_native_pptx
+
+    def fail_batch(sources, target):
+        calls.append(len(sources))
+        if len(sources) > 1:
+            raise ValueError("simulated combination failure")
+        return converter(sources, target)
+
+    monkeypatch.setattr(ppt_master_runtime, "convert_svgs_to_native_pptx", fail_batch)
+    assert evidence.probe_originals(paths) == [[0], [1]]
+    monkeypatch.setattr(evidence, "_export", lambda package, out, mappings: "fixture")
+    assert evidence.render_originals(tmp_path, paths, [tmp_path / f"{i}.png" for i in range(2)]) == ["fixture"] * 2
+    assert calls == [2, 1, 1] * 2
+
+
+def test_original_package_uses_mapped_middle_page_and_verified_revision(tmp_path, monkeypatch):
+    from scripts.project_io import file_digest
+    from scripts.template_duties import reference_package
+    from test_v6_template_preselect import library, layout
+    from scripts.template_layout import calibrate
+    from shutil import move
+
+    root = tmp_path / "01_sources"
+    library(root, "样本")
+    move(root / "库", root / "templates")
+    source = calibrate(root / "templates", "样本", layout())["source"]
+    package = root / "sample.pptx"
+    doc = Presentation()
+    doc.slide_width, doc.slide_height = 1280*9525, 720*9525
+    for n in range(1, 4):
+        slide = doc.slides.add_slide(doc.slide_layouts[6])
+        slide.shapes.add_textbox(100, 100, 1000, 1000).text = str(n)
+    doc.save(package)
+    sha = file_digest(package)
+    mapping = root / "mapping.json"
+    atomic(mapping, dict(basis="Checked original page against import", source=source, original_page=2, pptx_sha256=sha))
+    ref = dict(pptx="01_sources/sample.pptx", pptx_sha256=sha, mapping="01_sources/mapping.json",
+               mapping_sha256=file_digest(mapping), original_page=2)
+    duty = dict(source=source, target_slides=[1], duty_id="mapped", role="style", required=True,
+                required_features=["shape"], reference_export=ref)
+    report = dict(render_id="probe", purpose="final", pages=[dict(slide_number=1, png_sha256="t")])
+    atomic(tmp_path / "02_outline.json", dict(schema_version="1.3", visual_strategy=dict(template_duties=[duty])))
+
+    def host(engine, copy, pages, width, height, timeout):
+        assert copy != package and file_digest(copy) == sha
+        for i, slide in enumerate(Presentation(copy).slides, 1):
+            image = Image.new("RGB", (width, height), "white")
+            image.putpixel((0, 0), (int(slide.shapes[0].text), 0, 0))
+            image.save(pages / f"slide_{i:02d}.png")
+
+    monkeypatch.setattr(page_export, "render_com", host)
+    pair, = evidence._index(tmp_path, report, prepare=True)
+    assert pair["reference_export"] == ref
+    with Image.open(tmp_path / pair["original_png"]) as image:
+        assert image.getpixel((0, 0)) == (2, 0, 0)
+    for wrong in [dict(ref, original_page=1), dict(ref, mapping="../mapping.json"), dict(ref, pptx_sha256="a"*64)]:
+        with pytest.raises(ValueError):
+            reference_package(tmp_path, dict(duty, reference_export=wrong))
+    with pytest.raises(ValueError, match="mapping"):
+        reference_package(tmp_path, dict(duty, source=dict(source, revision_sha256="0"*64)))

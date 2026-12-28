@@ -1,17 +1,135 @@
 """Verify package text, notes and motion in the original page order."""
 from pathlib import Path
+import re
+from lxml import etree
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx import Presentation
 from pptx.oxml.ns import qn
 from scripts.project_io import digest, file_digest, read
 from scripts.template_contribution import audit_contributions
-from scripts.template_skeleton import audit_native_toc
+from scripts.template_skeleton import audit_directory
+from scripts.template_layout import directory_kind, standalone_svg
+from scripts.template_duties import verify_source
 
 
 def compact(value):
     return "".join(value.split())
 
 
-def inspect_package(deck, package, numbers):
+def _run_properties(slide):
+    """Pair DrawingML runs with the same shape/index keys as iter_native_runs."""
+    for shape in slide.element.iter(qn("p:sp"), qn("p:graphicFrame")):
+        identity = shape.find(f"*/{qn('p:cNvPr')}")
+        index = 0
+        for paragraph in shape.iter(qn("a:p")):
+            for run in paragraph.iterchildren(qn("a:r"), qn("a:fld")):
+                index += 1
+                yield (int(identity.get("id")), index), (shape, paragraph, run)
+
+
+def _properties(slide, shape, paragraph, run):
+    yield "run", run.find(qn("a:rPr"))
+    ppr = paragraph.find(qn("a:pPr"))
+    level = int(ppr.get("lvl", 0)) + 1 if ppr is not None else 1
+    yield "paragraph", paragraph.find(f"{qn('a:pPr')}/{qn('a:defRPr')}")
+    level_path = f"{qn(f'a:lvl{level}pPr')}/{qn('a:defRPr')}"
+    placeholder = shape.find(".//" + qn("p:ph"))
+    kind = "otherStyle"
+    if placeholder is not None:
+        kind = "titleStyle" if placeholder.get("type") in {"title", "ctrTitle"} else "bodyStyle"
+    for name, node in [("shape", shape), ("layout", slide.slide_layout.element),
+                       ("master", slide.slide_layout.slide_master.element)]:
+        if name != "shape":
+            if placeholder is None:
+                break
+            node = next((sp for sp in node.iter(qn("p:sp"))
+                         if (ph := sp.find(".//" + qn("p:ph"))) is not None and
+                         ph.get("idx", "0") == placeholder.get("idx", "0")), None)
+            if node is None:
+                continue
+        yield name, node.find(f".//{qn('a:lstStyle')}/{level_path}")
+        yield name, node.find(f".//{qn('a:lstStyle')}/{qn('a:defPPr')}/{qn('a:defRPr')}")
+    master = slide.slide_layout.slide_master.element
+    yield "master-style", master.find(f".//{qn('p:'+kind)}/{level_path}")
+
+
+def _resolve_font(slide, nodes, script):
+    lang, chain = "", []
+    for origin, props in _properties(slide, *nodes):
+        if props is None:
+            continue
+        lang = lang or props.get("altLang", "") or props.get("lang", "")
+        font = props.find(qn("a:" + script))
+        if font is None:
+            continue
+        face = font.get("typeface", "")
+        chain.append(f"{origin}={face}")
+        if not face:
+            continue
+        if not face.startswith("+"):
+            return face, chain
+        if face not in {"+mj-ea", "+mn-ea", "+mj-lt", "+mn-lt"}:
+            return None, chain
+        master = slide.slide_layout.slide_master
+        try:
+            theme = etree.fromstring(master.part.part_related_by(RT.THEME).blob,
+                                     etree.XMLParser(resolve_entities=False, no_network=True))
+        except (KeyError, ValueError, etree.XMLSyntaxError):
+            return None, chain
+        group = "majorFont" if face.startswith("+mj") else "minorFont"
+        family = theme.find(".//" + qn("a:"+group))
+        if family is None:
+            return None, chain
+        selector = "ea" if face.endswith("-ea") else "latin"
+        item = family.find(qn("a:" + selector))
+        chosen = item.get("typeface") if item is not None else None
+        if not chosen and selector == "ea":
+            script_id = {"ja": "Jpan", "ko": "Hang", "zh-tw": "Hant", "zh-hk": "Hant"}.get(
+                lang.lower(), {"ja": "Jpan", "ko": "Hang"}.get(lang[:2].lower(), "Hans"))
+            item = family.find(f"{qn('a:font')}[@script='{script_id}']")
+            chosen = item.get("typeface") if item is not None else None
+        chain.append(f"{group}/{selector}={chosen}")
+        return chosen, chain
+    return None, chain
+
+
+_EAST_ASIAN = re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff\U00020000-\U000323af]")
+
+
+def check_fonts(slide, number, measurement, runs, aliases=None):
+    """Only measured text can prove its role. A decorative font elsewhere proves nothing."""
+    by_id = dict(_run_properties(slide))
+    slots = [("title", measurement["title_slot"]), *(("body", s) for s in measurement["slots"])]
+    checks = []
+    for role, slot in slots:
+        expected = measurement["typography"][role]["family"]
+        matches = {expected.casefold(), *(name.casefold() for name in (aliases or {}).get(role, []))}
+        target = compact(slot["text"])
+        candidates = [r for r in runs if r["slide_number"] == number and r["role"] == role and
+                      (role == "title" or r["block_id"] == slot["block_id"])]
+        text = "".join(compact(r["text"]) for r in candidates)
+        start = text.find(target)
+        if start < 0 or not target:
+            raise ValueError(f"slide {number} {role} {slot['block_id']}: unresolved measured text {target!r}, expected {expected}")
+        script = "ea" if _EAST_ASIAN.search(target) else "latin"
+        cursor = 0
+        for r in candidates:
+            end = cursor + len(compact(r["text"]))
+            part = text[max(cursor, start):min(end, start + len(target))]
+            cursor = end
+            if not part or (script == "ea" and not _EAST_ASIAN.search(part)):
+                continue
+            key = r["shape_id"], r["run_index"]
+            actual, chain = _resolve_font(slide, by_id[key], script)
+            if not actual or actual.casefold() not in matches:
+                reason = "font mismatch" if actual else "font unresolved"
+                raise ValueError(f"slide {number} shape {key[0]} run {key[1]} {role} {part!r}: "
+                                 f"{reason}, expected {expected}, got {actual}, chain={chain}")
+            checks.append(dict(role=role, shape_id=key[0], run_index=key[1], family=actual, chain=chain))
+    return checks
+
+
+def inspect_package(deck, package, numbers, *, native_text=None, legacy=False):
     deck, package = Path(deck).resolve(), Path(package).resolve()
     if not package.is_relative_to(deck):
         raise ValueError("Expected this project's package")
@@ -40,9 +158,19 @@ def inspect_package(deck, package, numbers):
             if measurements is None:
                 measurements = MeasurementBatch(deck)
             row = measurements.selected(plan)
-            families = {row["typography"][k]["family"].casefold() for k in ("body", "title")}
-            if not families <= {f.casefold() for f in fonts}:
-                raise ValueError(f"slide {number}: measured font missing from package")
+            if legacy:
+                families = {row["typography"][k]["family"].casefold() for k in ("body", "title")}
+                if not families <= {f.casefold() for f in fonts}:
+                    raise ValueError(f"slide {number}: measured font missing from package")
+            else:
+                if native_text is None:
+                    from scripts.native_text import audit_native_text
+                    native_text = audit_native_text(doc, [(n, deck / "04_slides" / spec["slides"][n-1]["output_svg"])
+                                                           for n in numbers])
+                from scripts.template_measure import archive_path
+                meta = read(archive_path(deck, plan["layout_decision"]["report_sha256"]))["fonts"]
+                check_fonts(slide, number, row, native_text["runs"], {k: v["aliases"] for k, v in meta.items()})
+            measurement = row
         if not fonts:
             raise ValueError(f"slide {number}: no native font assignments")
         row = dict(slide_number=number, position=position, native_runs=len(text), fonts=fonts,
@@ -50,7 +178,10 @@ def inspect_package(deck, package, numbers):
         if plan.get("group_animations") and not row["timing"]:
             raise ValueError(f"slide {number}: missing action")
         if source["page_type"] == "toc" and plan.get("duty_refs") and plan["layout_decision"]["mode"] == "selected":
-            row["toc"] = audit_native_toc(doc, position, source["action_title"], source["key_points"])
+            from scripts.template_measure import structure
+            duty = structure(outline, plan)
+            kind = directory_kind(standalone_svg(verify_source(deck, duty)), read(deck / duty["calibration"]))
+            row["toc"] = audit_directory(doc, position, source, dict(measurement, skeleton_kind=kind))
         pages.append(row)
     evidence = audit_contributions(deck, package=doc, numbers=numbers)
     if evidence["errors"]:
