@@ -51,6 +51,16 @@ def structure(outline, page):
                  and (d["required"] or d["duty_id"] in page.get("duty_refs", []))), None)
 
 
+def directory_page(deck, outline, page):
+    """Progress-bar chapter pages belong to template_story, not the directory generator."""
+    kind = outline["slides"][page["slide_number"]-1]["page_type"]
+    if kind != "section_divider":
+        return kind == "toc"
+    duty = structure(outline, page)
+    return bool(duty and duty.get("calibration") and
+                read(deck / duty["calibration"])["layout"]["reading_task"] in {"directory", "toc"})
+
+
 def _request(families, request):
     if not isinstance(request, dict) or set(request) - {"title", "body", "substitution_reason"}:
         raise ValueError("Expected title and body typography with optional substitution_reason")

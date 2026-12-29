@@ -23,7 +23,7 @@ from scripts.pilot_approval import gate2_record
 from scripts.project_io import write_text, local, read
 from scripts.template_duties import verify_source
 from scripts.template_layout import CROSS, require_cross as _cross, directory_kind
-from scripts.template_measure import selected_measurement, structure
+from scripts.template_measure import directory_page, selected_measurement, structure
 from scripts.template_onboard import (SVG, original_svg as _original, _svg_parser,
                                       extract_svg_inner_group, name_picture)
 
@@ -88,7 +88,7 @@ def _assemble(deck, number):
     gate1_record(deck, outline)
     if number not in spec["pilot_slides"]:
         gate2_record(deck)
-    if not 1 <= number <= len(spec["slides"]) or outline["slides"][number - 1]["page_type"] not in ("toc", "section_divider"):
+    if not 1 <= number <= len(spec["slides"]) or not directory_page(deck, outline, spec["slides"][number-1]):
         raise ValueError("Expected the original slide number of a directory")
     page = spec["slides"][number - 1]
     duty = structure(outline, page)

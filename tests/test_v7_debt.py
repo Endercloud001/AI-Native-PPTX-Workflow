@@ -59,6 +59,14 @@ def test_section_skeleton_centers_on_frame_not_padding(tmp_path, outline, spec, 
     assert handoff(deck, capsys)["skeleton"]["skeleton_kind"] == "list_strip"
     title = ET.parse(str(deck / result["svg"])).find(".//*[@data-text-role='title']")
     assert title.get("text-anchor") == "middle" and abs(float(title.get("x")) - 305) <= 2
+    from scripts.build_pptx import build_deck
+    from scripts.native_delivery import inspect_package
+    from pptx import Presentation
+    plain_page(deck, 1)
+    package = build_deck(deck, pilot=True)["pptx_path"]
+    shape = next(s for s in Presentation(package).slides[1].shapes if s.name == "toc-title")
+    assert abs((shape.left + shape.width / 2) / 9525 - 305) <= 2
+    assert inspect_package(deck, package, [1, 2])["pages"][1]["toc"]["kind"] == "list_strip"
 
 
 def test_only_speaker_copy_reaches_final_package(selected_toc, upstream, monkeypatch, capsys):
@@ -110,6 +118,10 @@ def test_orca_completed_child_public_message_only(tmp_path, monkeypatch):
         con.execute("INSERT INTO journal_items VALUES ('parent',NULL,41,'message','assistant',?,'e','i',0,1)",
                     (json.dumps(row),))
         con.execute("INSERT INTO journal_item_subagent_names VALUES ('parent','e','i','child',0)")
+        progress = dict(agentId="child", observedAt=now(), body=dict(
+            kind="message", role="assistant", blocks=[dict(type="text", text="Checking the image")]))
+        con.execute("INSERT INTO journal_items VALUES ('parent','child',40,'message','assistant',?,'e','p',0,0)",
+                    (json.dumps(progress),))
         con.commit()
     original = db.read_bytes()
     reply = source.read_reply(("orca", "child"), binding)
@@ -120,10 +132,19 @@ def test_orca_completed_child_public_message_only(tmp_path, monkeypatch):
     assert db.read_bytes() == original
 
 
-def test_logged_json_preserves_failed_raw_process_and_both_shapes(tmp_path):
+def test_logged_json_preserves_failed_raw_process_and_both_shapes(tmp_path, monkeypatch):
     from scripts.run_logged import run_json, main
     failed = tmp_path / "bad"
-    with pytest.raises(json.JSONDecodeError):
+    decode = json.loads
+
+    def observe_decode(raw):
+        assert (failed / "stdout").read_bytes() == raw
+        assert (failed / "stderr").read_bytes() == b"\xff"
+        assert decode((failed / "process.json").read_bytes()) == {"exit_code": 7}
+        return decode(raw)
+
+    with monkeypatch.context() as patch, pytest.raises(json.JSONDecodeError):
+        patch.setattr(json, "loads", observe_decode)
         run_json([sys.executable, "-B", "-c",
                   "import sys;sys.stdout.buffer.write(b'{');sys.stderr.buffer.write(bytes([255]));sys.exit(7)"],
                  failed)
@@ -136,3 +157,51 @@ def test_logged_json_preserves_failed_raw_process_and_both_shapes(tmp_path):
     log = tmp_path / "recovery"
     assert main([str(log), "recover_delivery", str(tmp_path), "--json"]) == 0
     assert a.read(log / "stdout")["next_step"] != "deliver"
+
+
+def test_astra_navigation_and_reselection(tmp_path):
+    from pptx import Presentation
+    from v7_replay import replay
+    with replay(tmp_path) as rounds:
+        for label, deck in rounds.items():
+            if label == "CI":
+                pytest.skip("Astra navigation frames require local replay")
+            plan = a.read(deck / "03_spec.json")
+            outline = a.read(deck / "02_outline.json")
+            axes, centered = {}, []
+            for page, source in zip(plan["slides"], outline["slides"], strict=True):
+                if source["page_type"] not in {"toc", "section_divider"}:
+                    continue
+                n = page["slide_number"]
+                duty = next(item for item in outline["visual_strategy"]["template_duties"]
+                            if n in item["target_slides"] and item.get("calibration"))
+                geo = a.read(deck / duty["calibration"])["layout"]
+                root = ET.parse(str(deck / "04_slides" / page["output_svg"])).getroot()
+                axes[n] = template_skeleton.title_axis(root, geo["title_slot"]["rect"],
+                                                      [slot["rect"] for slot in geo["slots"]])
+                title = root.find(".//*[@data-text-role='title']")
+                if title.get("text-anchor") == "middle" and abs(float(title.get("x")) - axes[n]) <= 2:
+                    centered.append(n)
+            assert axes == {2: 242.5, 6: 242.5, 10: 242.5, 15: 242.5}
+            assert centered == ([] if label == "T1" else [6, 10, 15])
+            doc = Presentation(deck / "06_output/deck.pptx")
+            leaked = [n for n, slide in enumerate(doc.slides, 1)
+                      if "中轴居中" in slide.notes_slide.notes_text_frame.text]
+            assert leaked == ([] if label == "T1" else [2, 6, 10, 15])
+            for n in [18, 2]:
+                decision = plan["slides"][n-1]["layout_decision"]
+                report = a.read(deck / "04_slides/measurements" / (decision["report_sha256"] + ".json"))
+                assert plan["pilot_approved_by_user"]
+                layout_decision.apply_selection(plan, n, decision["layout_id"], "重新核对", report)
+                assert plan["pilot_approved_by_user"] == (n == 18)
+
+
+def test_accidentally_pasting_author_instruction_blocks_export(selected_toc):
+    from scripts.plan_validation import validate_spec
+    path = selected_toc / "03_spec.json"
+    spec = a.read(path)
+    page = spec["slides"][1]
+    page["author_notes"] = "左框标题居中"
+    page["speaker_notes"] += "\n左框标题居中。"
+    a.atomic(path, spec)
+    assert "AUTHOR_NOTES_LEAK" in {issue.code for issue in validate_spec(path)}

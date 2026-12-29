@@ -120,6 +120,7 @@ def _codex_child(conn, session, deadline, parent, size):
              JOIN journal_items AS i USING(session_id, epoch, item_id)
              JOIN json_each(i.payload_json,'$.body.blocks') AS b
              WHERE n.subagent_id=? AND n.hidden=0 AND i.hidden=0 AND i.kind='message'
+               AND i.subagent_row=1 AND i.message_role IN ('assistant','system')
                AND json_extract(b.value,'$.type')='subagent'
                AND json_extract(b.value,'$.id')=n.subagent_id
                AND json_extract(b.value,'$.state')='completed'
@@ -145,7 +146,7 @@ def _orca(session, deadline):
             conn.set_progress_handler(lambda: int(monotonic() > deadline), 1000)
             if hasattr(conn, "setlimit"):
                 conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_BYTES)
-            size, parent, direct = 0, None, False
+            size, parent, direct = 0, None, set()
             if any(row[1] == "hidden" for row in conn.execute("PRAGMA table_info(journal_items)")):
                 sql = sql.replace("ORDER BY ordinal", "AND hidden=0 ORDER BY ordinal")
             for owner, n, raw in conn.execute(sql, (session, session)):
@@ -161,19 +162,21 @@ def _orca(session, deadline):
                 if body["kind"] == "message" and body.get("role") == "assistant":
                     for block in body["blocks"]:
                         if block.get("type") == "text":
-                            direct = True
+                            direct.add(block["text"])
                             yield "reply", n, at, block["text"]
                 elif body.get("state") == "completed":
                     name, args = body["name"], body["input"]
                     if name == "send_message":
-                        direct = True
+                        direct.add(args["Message"])
                         yield "reply", n, at, args["Message"]
                     else:
                         yield "tool", n, at, (name, args)
                 elif body.get("state") not in ("failed", "denied"):
                     yield "unknown", n, at, None
-            if not direct:
-                yield from _codex_child(conn, session, deadline, parent, size)
+            for event in _codex_child(conn, session, deadline, parent, size):
+                # A completed roster can mirror an already recorded child reply.
+                if event[-1] not in direct:
+                    yield event
     except sqlite3.Error as exc:
         raise ValueError(f"Orca read-only journal unavailable: {exc}") from exc
 
