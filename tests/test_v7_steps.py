@@ -237,8 +237,7 @@ def test_publication_identifies_changed_frame(animated, simulated, monkeypatch):
                             capture_steps=True, width=320, height=180)
 
 
-@pytest.mark.parametrize("effect", ["hide-on-next-click", {"type": "dim", "color": "#808080"}])
-def test_deferred_group_gap_does_not_cover_future_pixels(candidate, effect):
+def split_group(candidate, effect, edge=None):
     from scripts.project_io import read, atomic
     spec = read(candidate / "03_spec.json")
     slide = spec["slides"][0]
@@ -267,6 +266,8 @@ def test_deferred_group_gap_does_not_cover_future_pixels(candidate, effect):
         if n == 1 or (n >= 2 and isinstance(effect, dict)):
             for x in (32, 160):
                 draw.rectangle((x, 36, x+31, 71), fill="red" if n == 1 else "gray")
+            if edge:
+                draw.point(edge, fill="#ff8080" if n == 1 else "#c0c0c0")
         if n >= 2 and not missing:
             draw.rectangle((224, 36, 255, 71), fill="blue")
         if n == 3 or leak:
@@ -276,6 +277,19 @@ def test_deferred_group_gap_does_not_cover_future_pixels(candidate, effect):
         image.save(path)
         return path
 
+    return beats, frame
+
+
+@pytest.mark.parametrize("effect", ["hide-on-next-click", {"type": "dim", "color": "#808080"}])
+@pytest.mark.parametrize("edge", [(31, 50), (192, 50), (40, 35), (40, 72)])
+def test_deferred_antialiasing_on_each_edge(candidate, effect, edge):
+    beats, frame = split_group(candidate, effect, edge)
+    fulfillment.check_steps([frame(n) for n in range(4)], beats)
+
+
+@pytest.mark.parametrize("effect", ["hide-on-next-click", {"type": "dim", "color": "#808080"}])
+def test_deferred_group_gap_does_not_cover_future_pixels(candidate, effect):
+    beats, frame = split_group(candidate, effect)
     paths = [frame(n) for n in range(4)]
     fulfillment.check_steps(paths, beats)
     with pytest.raises(ValueError, match="missing change in blue"):
@@ -304,3 +318,55 @@ def test_deferred_hide_can_overlap_the_incoming_shape(tmp_path):
         paths.append(tmp_path / f"overlap-{n}.png")
         image.save(paths[-1])
     fulfillment.check_steps(paths, [first, second])
+
+
+@pytest.mark.parametrize("point", [(192, 50), (40, 72)])
+@pytest.mark.parametrize("step", [1, 2])
+def test_touching_future_target_precedes_edge_tolerance(tmp_path, point, step):
+    from scripts.playback import Beat
+    first, second, third = Beat(), Beat(), Beat()
+    first["red"] = second.deferred["red"] = (.1, .2, .6, .4)
+    second["blue"] = (.7, .2, .8, .4)
+    x, y = point
+    third["green"] = (x/320, y/180, (x+8)/320, (y+8)/180)
+    if step == 2:
+        # A separate simultaneous target supplies prior ink at this fringe pixel.
+        first["label"] = third["green"]
+    paths = []
+    for n in range(4):
+        image = Image.new("RGB", (320, 180), "white")
+        draw = ImageDraw.Draw(image)
+        if n == 1:
+            draw.rectangle((32, 36, 63, 71), fill="red")
+            draw.point(point, fill="black" if step == 2 else "green")
+        if n >= 2:
+            draw.rectangle((224, 36, 255, 71), fill="blue")
+            draw.point(point, fill="green")
+        if n == 3:
+            draw.rectangle((x, y, x+7, y+7), fill="green")
+        paths.append(tmp_path / f"touch-{n}.png")
+        image.save(paths[-1])
+    with pytest.raises(ValueError, match=f"step {step}: EARLY_REVEAL green"):
+        fulfillment.check_steps(paths, [first, second, third])
+
+
+def test_deferred_fringe_clips_at_canvas_edges(tmp_path):
+    from scripts.playback import Beat
+    first, second = Beat(), Beat()
+    first["corners"] = second.deferred["corners"] = (0, 0, 1, 1)
+    second["blue"] = (.4, .4, .6, .6)
+    paths = []
+    for n in range(3):
+        image = Image.new("RGB", (320, 180), "white")
+        draw = ImageDraw.Draw(image)
+        if n == 1:
+            draw.point([(0, 0), (319, 0), (0, 179), (319, 179)], fill="red")
+        if n == 2:
+            draw.point((160, 90), fill="blue")
+        paths.append(tmp_path / f"canvas-{n}.png")
+        image.save(paths[-1])
+    fulfillment.check_steps(paths, [first, second])
+    draw.point((0, 1), fill="black")
+    image.save(paths[-1])
+    with pytest.raises(ValueError, match="unexpected change"):
+        fulfillment.check_steps(paths, [first, second])

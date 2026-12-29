@@ -1,5 +1,5 @@
 """Bind click targets to native slide geometry and compare settled WPS frames."""
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops
 
 
 class Beat(dict):
@@ -32,29 +32,32 @@ def check_steps(paths, beats):
                 return (round((w-sw)/2+x*sw), round((h-sh)/2+y*sh),
                         round((w-sw)/2+right*sw), round((h-sh)/2+bottom*sh))
 
-            allowed = Image.new("L", current.size)
+            # Use the same half-open bounds for cropping and clearing pixels.
+            extra = mask.copy()
             beat = beats[k-1]
             deferred = beat.deferred if isinstance(beat, Beat) else {}
             for name, box in beat.items():
                 if not mask.crop(rect(box)).getbbox():
                     raise ValueError(f"step {k}: missing change in {name}")
-                ImageDraw.Draw(allowed).rectangle(rect(box), fill=255)
-            # A group can contain large empty gaps. Only pixels that actually
-            # changed on the preceding click can settle as its hide/dim effect.
-            if deferred and previous_change is not None:
-                for box in deferred.values():
-                    region = rect(box)
-                    allowed.paste(255, region, previous_change.crop(region))
-            extra = ImageChops.subtract(mask, allowed)
+                extra.paste(0, rect(box))
             for future in beats[k:]:
                 for name, box in future.items():
                     if extra.crop(rect(box)).getbbox():
                         raise ValueError(f"step {k}: EARLY_REVEAL {name}")
             # Allow a narrow antialiasing fringe around native bounds.
             pad = max(2, round(sw*.005))
-            for box in beat.values():
+            def padded(box):
                 x, y, right, bottom = rect(box)
-                ImageDraw.Draw(extra).rectangle((x-pad,y-pad,right+pad,bottom+pad), fill=0)
+                return (max(0, x-pad), max(0, y-pad), min(w, right+pad), min(h, bottom+pad))
+
+            for box in beat.values():
+                extra.paste(0, padded(box))
+            # A deferred group may contain large gaps. Even in the fringe only
+            # pixels changed on the preceding click can settle as hide/dim.
+            if previous_change is not None:
+                for box in deferred.values():
+                    region = padded(box)
+                    extra.paste(0, region, previous_change.crop(region))
             if not beats[k-1] or extra.getbbox():
                 raise ValueError(f"step {k}: unexpected change {extra.getbbox()}")
             previous_change = mask.point(lambda value: 255 if value else 0)
