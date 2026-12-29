@@ -116,6 +116,7 @@
           }
         },
         "fonts": {
+          "$anchor": "themeFonts",
           "type": "object",
           "required": [
             "heading",
@@ -152,6 +153,7 @@
       "default": false
     },
     "motion": {
+      "$anchor": "deckMotion",
       "type": "object",
       "description": "可选的全局页面切换与对象入场动效配置（透传至原生 ppt_master 引擎）。",
       "additionalProperties": false,
@@ -213,6 +215,7 @@
       "type": "array",
       "minItems": 3,
       "items": {
+        "$anchor": "slideDesign",
         "type": "object",
         "required": [
           "slide_number",
@@ -463,6 +466,7 @@
             "maximum": 3.0
           },
           "group_animations": {
+            "$anchor": "groupAnimations",
             "type": "object",
             "description": "按顶层 <g id> 指定的对象入场动画（映射至 ppt_master animation_config slides[*].groups）。",
             "additionalProperties": {
