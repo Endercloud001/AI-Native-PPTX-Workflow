@@ -5,6 +5,7 @@ from scripts import render_qa, validate
 from scripts.contract_versions import schema_dir
 from scripts.project_io import read
 from test_v6_critic_packets import batch
+from test_v7_steps import animated, candidate, simulated, upstream
 
 
 def test_duplicate_icon_remains_diagnostic_outside_closed_qa_enum(batch):
@@ -60,13 +61,32 @@ def test_dispatch_allows_only_current_design_evidence(batch):
     assert files["design_checklist"] == [checklist.as_posix(), file_digest(checklist)]
     assert files["contact_sheet"] == ["05_qa/" + report["contact_sheet_path"], report["contact_sheet_sha256"]]
     assert "allsteps" not in files  # Presence on disk cannot establish capture provenance.
-    # Only the pair authenticated by the render producer may enter the viewer's read list.
-    pair = [steps.relative_to(deck).as_posix(), file_digest(steps)]
-    packet["attachments"]["allsteps"] = pair
-    assert critic_packets.viewer_brief(deck, packet)["viewer"]["attachments"]["allsteps"] == pair
-    reads = [(1, str(checklist.resolve())), (2, str(steps))]
-    assert critic_source.audit(deck, packet, reads, True)["status"] == "clean"
+    assert critic_source.audit(deck, packet, [(1, str(checklist.resolve()))], True)["status"] == "clean"
+    assert critic_source.audit(deck, packet, [(2, str(steps))], True)["status"] == "contaminated"
     assert critic_source.audit(deck, packet, [(3, str(old))], True)["status"] == "contaminated"
+
+
+def test_authenticated_playback_in_design_brief(animated, upstream, simulated):
+    import pytest
+    from scripts import critic_packets, critic_source
+    from scripts.project_io import file_digest
+    from test_v6_release import review
+
+    def capture():
+        return render_qa.render_qa(animated / "06_output/pilot.pptx", renderer="wps",
+                                   capture_steps=True, width=320, height=180)
+
+    old = animated / "05_qa" / capture()["playback"]["path"]
+    report = review(animated, capture(), upstream)
+    packet = critic_packets.current_packet(animated, report)
+    files = critic_packets.viewer_brief(animated, packet)["viewer"]["attachments"]
+    current = animated / "05_qa" / report["playback"]["path"]
+    assert files["allsteps"] == [current.relative_to(animated).as_posix(), file_digest(current)]
+    assert critic_source.audit(animated, packet, [(1, str(current))], True)["status"] == "clean"
+    assert critic_source.audit(animated, packet, [(2, str(old))], True)["status"] == "contaminated"
+    current.write_bytes(b"substitution")
+    with pytest.raises(ValueError, match="Changed render file"):
+        critic_packets.current_packet(animated, report)
 
 
 def test_pre_design_signed_packet_can_still_be_read_and_republished(batch):
