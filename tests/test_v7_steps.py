@@ -166,3 +166,11 @@ def test_final_coverage_rejects_removed_or_rehashed_leak(animated, upstream, sim
     with pytest.raises(ValueError, match="EARLY_REVEAL"):
         fulfillment.coverage(animated, report)
     assert inspect_delivery(animated)["next_step"] != "deliver"
+
+
+def test_capture_directory_without_registration(animated, simulated):
+    root = animated.parent / "diagnostic"
+    (root / "06_output").mkdir(parents=True)
+    (root / "06_output/deck.pptx").write_bytes((animated / "06_output/pilot.pptx").read_bytes())
+    report = render_qa.render_qa(root, capture_steps=True, width=320, height=180)
+    assert report["purpose"] == "diagnostic" and len(report["playback"]["frames"]) == 4

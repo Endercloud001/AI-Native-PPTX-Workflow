@@ -157,6 +157,10 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         raise ValueError("Expected positive 16:9 dimensions")
     if timeout <= 0 or not math.isfinite(timeout):
         raise ValueError("Expected positive finite timeout")
+    version = versions.project_version(attempt.deck, report=out / "qa_report.json",
+                                       default=versions.CANDIDATE if capture_steps else versions.CURRENT)
+    if capture_steps and version != versions.CANDIDATE:
+        raise ValueError("--capture-steps requires 1.3")
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
@@ -201,8 +205,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(
-            schema_version=versions.project_version(attempt.deck, report=out / "qa_report.json",
-                                                    default=versions.CURRENT),
+            schema_version=version,
             pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
             fallback_warning=None if engine == "powerpoint" else
             f"Rendered by {ENGINES[engine]}. Recheck fonts and line breaks in PowerPoint.",
@@ -213,8 +216,6 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             contact_sheet_sha256=file_digest(sheet),
         )
         batch = out
-        if capture_steps and not attempt.deck:
-            report["schema_version"] = versions.CANDIDATE
         if report["schema_version"] == versions.CANDIDATE:
             batch = local(out / attempt.id)
             batch.mkdir()
@@ -222,8 +223,6 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             for page in records:
                 page["png_path"] = f"{attempt.id}/{page['png_path']}"
         if capture_steps:
-            if batch == out:
-                raise ValueError("--capture-steps requires 1.3")
             report["playback"] = _publish_steps(root, batch, numbers, plans, report["pptx_sha256"])
         manifest = root / "qa_report.json"
         manifest.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
