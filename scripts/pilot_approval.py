@@ -63,7 +63,9 @@ def _gate2_record(deck, approved, *, pending=None, replay=False):
                     *(f"pages/slide_{i:02d}.png" for i in range(1, len(content["pages"])+1))}
         if content["style"]["schema_version"] == contract_versions.CANDIDATE:
             from scripts.comparison_evidence import archive_names
+            from scripts.playback import evidence_files
             expected.update(archive_names(deck, archive))
+            expected.update(evidence_files(read(archive / "qa_report.json")))
         if expected != set(shown["archive"]):
             raise ValueError("Incomplete pilot archive")
         for name, value in shown["archive"].items():

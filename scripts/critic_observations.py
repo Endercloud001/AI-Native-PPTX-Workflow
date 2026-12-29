@@ -154,11 +154,11 @@ def classification(issue, pages):
 
 def _violation(issue, reason):
     n, code, level = issue["slide_number"], issue["code"], issue["severity"]
-    rules = severity_rules(True)
     row = dict(issue_id=issue["issue_id"], slide_number=n, current_code=code,
                current_severity=level, error_reason=reason, allowed_codes=[], required_severity=None)
     if code == "SEMANTIC" and level == "P1" and issue.get("page_numbers", [n]) == [n]:
-        row["allowed_codes"] = [k for k, v in rules.items() if v == "P1"]
+        # Corrections of single-page SEMANTIC follow the original three-code protocol.
+        row["allowed_codes"] = [k for k, v in severity_rules().items() if v == "P1"]
     elif reason == f"{code}: requires P0":
         row.update(allowed_codes=[code], required_severity="P0")
     return row

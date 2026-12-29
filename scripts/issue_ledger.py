@@ -17,6 +17,7 @@ FAILURE_MODE_SEVERITIES = {
 def severity_rules(candidate=False):
     defaults = FAILURE_MODE_SEVERITIES.copy()
     if candidate:
+        defaults.update(dict.fromkeys(("FM-09", "FM-10", "FM-11", "FM-12"), "P1"))
         defaults.update(SEMANTIC="P0", TEMPLATE="P0")
     return defaults
 
@@ -26,7 +27,10 @@ def classification_prompt():
     forced = ", ".join(code for code, value in rules.items() if value == "P0")
     flexible = ", ".join(code for code, value in rules.items() if value == "P1")
     return (f"{forced} require P0. SEMANTIC requires at least two distinct original pages. "
-            f"{flexible} permit P1 or P0. Report actual viewed_px for each original PNG.")
+            f"{flexible} permit P1 or P0. FM-09 through FM-12 default to P1. Use P0 for "
+            "severe loss of legibility or violation of an explicit user instruction. "
+            "Inspect the contact sheet and any attached allsteps before scoring the sequence. "
+            "Report actual viewed_px for each original PNG.")
 
 
 def issue_severity(item, code, action, *, candidate=False):

@@ -2,10 +2,10 @@
 from hashlib import sha256
 from scripts import trusted_events, critic_source
 from scripts.project_lock import critic_lock as exclusive
-from scripts.project_io import atomic, digest, local, read, timestamp
+from scripts.project_io import atomic, digest, file_digest, local, read, timestamp
 from scripts.contract_versions import CANDIDATE, project_version, require_current
 from scripts.issue_ledger import load_ledger, classification_prompt
-from scripts.render_evidence import attachments, check_render
+from scripts.render_evidence import CHECKLIST, attachments, check_render
 from scripts.comparison_evidence import reference_digest
 from scripts.critic_findings import check_reclassification, pending
 from scripts.critic_observations import (
@@ -38,10 +38,18 @@ def _facts(deck, report, *, prepare=False, build=None, prepared=None):
                    for block in slides[n]["blocks"] for item in block.get("evidence", [])]
         facts.append(dict(slide_number=n, png_sha256=p["png_sha256"], png_path=p["png_path"],
                           width=p["width"], height=p["height"], anchors=anchors))
+    design = CHECKLIST.with_name("design-review-checklist.md")
     return dict(build_id=build["build_id"], pptx_sha256=report["pptx_sha256"], render_id=report["render_id"], purpose=build["purpose"],
+                design_checklist=["references/" + design.name, file_digest(design)],
                 rendered_at=report["rendered_at"], attachments=attachments(report),
                 reference_sha256=reference_digest(deck, report, prepare=prepare, prepared=prepared),
                 required_pages=sorted(build["pages"]), page_facts=facts, approval=approved_outline(deck))
+
+
+def _matches(packet, expected):
+    # Authenticated pre-companion 1.3 assignments keep their original signed shape.
+    return all(k in packet and packet[k] == value for k, value in expected.items()
+               if k != "design_checklist" or k in packet)
 
 
 def _paths(deck, packet):
@@ -69,7 +77,11 @@ def viewer_brief(deck, packet):
                   attachments=dict(anchor=files["anchor"], checklist=files["checklist"],
                                    spec_sha256=files["spec"][1], contact_sheet=files["images"][0]),
                   page_facts=pages)
+    if "allsteps" in files:
+        viewer["attachments"]["allsteps"] = files["allsteps"]
     path, _ = _paths(deck, packet)
+    if "design_checklist" in packet:
+        viewer["attachments"]["design_checklist"] = packet["design_checklist"]
     return dict(viewer=viewer, instructions=classification_prompt(), coordinator=dict(
         packet_path=path.relative_to(deck).as_posix(), render_id=packet["render_id"],
         pending_ids=packet["pending_ids"], reference_sha256=packet["reference_sha256"]))
@@ -104,14 +116,14 @@ def dispatch(deck, report, identities, event_id, supersedes, reason, binding_onl
         last = rows[-1]["packet"] if rows else None
         if can_view:
             expected = dict(**identities, **facts, supersedes=supersedes, reason=reason)
-            if last and all(last[k] == v for k, v in expected.items()):
+            if last and _matches(last, expected):
                 return _publish(deck, last)
             if any(r["packet"]["context"].strip().casefold() == identities["critic"].strip().casefold()
                    for r in rows):
                 raise ValueError("Use a fresh independent context for each assignment")
         if event_id and any(r["packet"]["reviewer_event"] == event_id for r in rows):
             expected = dict(**identities, **facts, supersedes=supersedes, reason=reason)
-            if last["reviewer_event"] != event_id or any(last[k] != v for k, v in expected.items()):
+            if last["reviewer_event"] != event_id or not _matches(last, expected):
                 raise ValueError("Revoked, replayed, or conflicting review event")
             return _publish(deck, last)
         if supersedes is not None:
@@ -158,7 +170,7 @@ def _current_dispatch(deck, report, build=None):
         raise ValueError("Pending independent assignment")
     packet = rows[-1]["packet"]
     target, render = _paths(deck, packet)
-    if (any(packet[k] != v for k, v in facts.items()) or read(target) != packet
+    if (not _matches(packet, facts) or read(target) != packet
             or read(render).get("packet_sha256") != digest(packet)):
         raise ValueError("Stale review packet or changed attachments")
     return rows
@@ -207,6 +219,7 @@ def historical_dispatch(deck, packet_id, viewer):
         request.update(historical_for=packet_id, first_sha256=digest(first), critic=viewer,
                        pending_ids=[], reference_sha256=None,
                        attachments=dict(old["attachments"], images=[None, *files]))
+        request["attachments"].pop("allsteps", None)  # Only archived originals are available here.
         _pin_host(deck)
         creators = [*old["authors"], old["coordinator"]]
         eid = trusted_events.record(deck, "reviewer", request, old["isolation"], actor=viewer, context=viewer,
