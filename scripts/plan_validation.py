@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 
 from scripts import contract_versions as versions, media_evidence
+from scripts.choreography import compile_groups
 from scripts.contract_checks import CANVASES, Issue, _load, check_template_refs, style_digest
 from scripts.project_io import digest
 
@@ -134,6 +135,11 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
         errors.append(Issue(path, "$.slides", "NUMERIC_EVIDENCE", message))
     names = set()
     for i, slide in enumerate(slides):
+        if "choreography" in slide:
+            try:
+                compile_groups(slide["choreography"])
+            except ValueError as exc:
+                errors.append(Issue(path, f"$.slides[{i}].choreography", "CHOREOGRAPHY", str(exc), i + 1))
         name = slide["output_svg"]
         if name in names:
             errors.append(Issue(path, f"$.slides[{i}].output_svg", "DUPLICATE_SVG", name, i + 1))

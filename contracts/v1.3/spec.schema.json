@@ -180,18 +180,7 @@
           "default": 0.4
         },
         "default_animation": {
-          "type": "string",
-          "enum": [
-            "none",
-            "auto",
-            "entrance_appear",
-            "entrance_fade",
-            "entrance_fly",
-            "entrance_wipe",
-            "entrance_zoom",
-            "entrance_split",
-            "entrance_peek"
-          ],
+          "$ref": "#motionEffect",
           "default": "none"
         },
         "animation_trigger": {
@@ -447,18 +436,7 @@
             ]
           },
           "animation": {
-            "type": "string",
-            "enum": [
-              "none",
-              "auto",
-              "entrance_appear",
-              "entrance_fade",
-              "entrance_fly",
-              "entrance_wipe",
-              "entrance_zoom",
-              "entrance_split",
-              "entrance_peek"
-            ]
+            "$ref": "#motionEffect"
           },
           "transition_duration": {
             "type": "number",
@@ -468,43 +446,238 @@
           "group_animations": {
             "$anchor": "groupAnimations",
             "type": "object",
-            "description": "按顶层 <g id> 指定的对象入场动画（映射至 ppt_master animation_config slides[*].groups）。",
+            "description": "按顶层 SVG 组 id 声明单个效果或有序效果序列。",
             "additionalProperties": {
-              "type": "object",
-              "additionalProperties": false,
-              "properties": {
-                "effect": {
-                  "type": "string",
-                  "enum": [
-                    "none",
-                    "auto",
-                    "entrance_appear",
-                    "entrance_fade",
-                    "entrance_fly",
-                    "entrance_wipe",
-                    "entrance_zoom",
-                    "entrance_split",
-                    "entrance_peek"
-                  ]
+              "oneOf": [
+                {
+                  "$ref": "#motionRow"
                 },
-                "trigger": {
-                  "type": "string",
-                  "enum": [
-                    "after-previous",
-                    "on-click",
-                    "with-previous"
-                  ]
-                },
-                "delay": {
-                  "type": "number",
-                  "minimum": 0.0,
-                  "maximum": 10.0
-                },
-                "duration": {
-                  "type": "number",
-                  "minimum": 0.1,
-                  "maximum": 5.0
+                {
+                  "type": "object",
+                  "required": [
+                    "effects"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "effects": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "$ref": "#motionRow"
+                      }
+                    }
+                  }
                 }
+              ]
+            },
+            "$defs": {
+              "row": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "effect": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "auto",
+                      "entrance_appear",
+                      "entrance_fade",
+                      "entrance_fly",
+                      "entrance_wipe",
+                      "entrance_zoom",
+                      "entrance_split",
+                      "entrance_peek",
+                      "emphasis_shimmer",
+                      "emphasis_change_fill_color",
+                      "emphasis_change_font",
+                      "emphasis_change_font_color",
+                      "emphasis_change_font_size",
+                      "emphasis_change_font_style",
+                      "emphasis_grow_shrink",
+                      "emphasis_change_line_color",
+                      "emphasis_spin",
+                      "emphasis_transparency",
+                      "emphasis_bold_flash",
+                      "emphasis_blast",
+                      "emphasis_bold_reveal",
+                      "emphasis_brush_on_color",
+                      "emphasis_brush_on_underline",
+                      "emphasis_color_blend",
+                      "emphasis_color_wave",
+                      "emphasis_complementary_color",
+                      "emphasis_complementary_color2",
+                      "emphasis_contrasting_color",
+                      "emphasis_darken",
+                      "emphasis_desaturate",
+                      "emphasis_flash_bulb",
+                      "emphasis_flicker",
+                      "emphasis_grow_with_color",
+                      "emphasis_lighten",
+                      "emphasis_style_emphasis",
+                      "emphasis_teeter",
+                      "emphasis_vertical_grow",
+                      "emphasis_wave",
+                      "emphasis_3d_turntable",
+                      "emphasis_3d_swing",
+                      "emphasis_3d_jump_and_turn",
+                      "exit_appear",
+                      "exit_fly",
+                      "exit_blinds",
+                      "exit_box",
+                      "exit_checkerboard",
+                      "exit_circle",
+                      "exit_crawl",
+                      "exit_diamond",
+                      "exit_dissolve",
+                      "exit_fade",
+                      "exit_flash_once",
+                      "exit_peek",
+                      "exit_plus",
+                      "exit_random_bars",
+                      "exit_spiral",
+                      "exit_split",
+                      "exit_stretch",
+                      "exit_strips",
+                      "exit_swivel",
+                      "exit_wedge",
+                      "exit_wheel",
+                      "exit_wipe",
+                      "exit_zoom",
+                      "exit_random_effects",
+                      "exit_boomerang",
+                      "exit_bounce",
+                      "exit_color_reveal",
+                      "exit_credits",
+                      "exit_ease_in",
+                      "exit_float",
+                      "exit_grow_and_turn",
+                      "exit_light_speed",
+                      "exit_pinwheel",
+                      "exit_rise_up",
+                      "exit_swish",
+                      "exit_thin_line",
+                      "exit_unfold",
+                      "exit_whip",
+                      "exit_ascend",
+                      "exit_center_revolve",
+                      "exit_faded_swivel",
+                      "exit_descend",
+                      "exit_sling",
+                      "exit_spinner",
+                      "exit_stretchy",
+                      "exit_zip",
+                      "exit_arc_up",
+                      "exit_faded_zoom",
+                      "exit_glide",
+                      "exit_expand",
+                      "exit_flip",
+                      "exit_fold",
+                      "exit_3d_arrive"
+                    ],
+                    "$anchor": "motionEffect"
+                  },
+                  "trigger": {
+                    "type": "string",
+                    "enum": [
+                      "after-previous",
+                      "on-click",
+                      "with-previous"
+                    ]
+                  },
+                  "delay": {
+                    "type": "number",
+                    "minimum": 0.0,
+                    "maximum": 10.0
+                  },
+                  "duration": {
+                    "type": "number",
+                    "minimum": 0.1,
+                    "maximum": 5.0
+                  },
+                  "order": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "effect_options": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "amount": {
+                        "type": "number"
+                      },
+                      "direction": {
+                        "type": "string"
+                      },
+                      "color": {
+                        "type": "string"
+                      },
+                      "size": {
+                        "type": "number"
+                      },
+                      "relative": {
+                        "type": "boolean"
+                      },
+                      "font_name": {
+                        "type": "string"
+                      }
+                    },
+                    "$anchor": "motionOptions"
+                  },
+                  "after_effect": {
+                    "$ref": "#afterEffect"
+                  }
+                },
+                "dependentRequired": {
+                  "effect_options": [
+                    "effect"
+                  ]
+                },
+                "$anchor": "motionRow"
+              },
+              "after": {
+                "$anchor": "afterEffect",
+                "oneOf": [
+                  {
+                    "enum": [
+                      "none",
+                      "hide",
+                      "hide-on-next-click"
+                    ]
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "type"
+                    ],
+                    "properties": {
+                      "type": {
+                        "enum": [
+                          "none",
+                          "hide",
+                          "hide-on-next-click"
+                        ]
+                      }
+                    },
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "color"
+                    ],
+                    "properties": {
+                      "type": {
+                        "const": "dim"
+                      },
+                      "color": {
+                        "type": "string",
+                        "pattern": "^#?[a-fA-F0-9]{6}$"
+                      }
+                    },
+                    "additionalProperties": false
+                  }
+                ]
               }
             }
           },
@@ -614,16 +787,32 @@
             "items": {
               "type": "object",
               "additionalProperties": false,
-              "required": ["duty_id", "element_ref"],
+              "required": [
+                "duty_id",
+                "element_ref"
+              ],
               "properties": {
-                "duty_id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
-                "element_ref": {"type": "string", "minLength": 1},
-                "adapted_object": {"type": "string", "pattern": "^[^\\s]+$"},
+                "duty_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
+                },
+                "element_ref": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "adapted_object": {
+                  "type": "string",
+                  "pattern": "^[^\\s]+$"
+                },
                 "resize_px": {
                   "type": "array",
                   "minItems": 2,
                   "maxItems": 2,
-                  "items": {"type": "integer", "minimum": 1, "maximum": 16384}
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 16384
+                  }
                 }
               }
             }
@@ -635,7 +824,111 @@
               "type": "string",
               "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"
             }
+          },
+          "choreography": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "stage_0_visible",
+              "beats"
+            ],
+            "properties": {
+              "stage_0_visible": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "pattern": "\\S"
+                }
+              },
+              "beats": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "beat"
+                  ],
+                  "properties": {
+                    "beat": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "groups": {
+                      "type": "array",
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "pattern": "\\S"
+                      },
+                      "minItems": 1
+                    },
+                    "intent": {
+                      "type": "string",
+                      "pattern": "\\S"
+                    },
+                    "swap_in_place": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "out",
+                        "in"
+                      ],
+                      "properties": {
+                        "out": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        },
+                        "in": {
+                          "type": "string",
+                          "pattern": "\\S"
+                        }
+                      }
+                    },
+                    "after_effect": {
+                      "$ref": "#afterEffect"
+                    },
+                    "effect": {
+                      "$ref": "#motionEffect",
+                      "pattern": "^entrance_"
+                    },
+                    "effect_options": {
+                      "$ref": "#motionOptions"
+                    }
+                  },
+                  "oneOf": [
+                    {
+                      "required": [
+                        "groups"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "swap_in_place"
+                      ]
+                    }
+                  ]
+                }
+              },
+              "max_clicks": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "policy": {
+                "enum": [
+                  "all_units_on_click",
+                  "manual"
+                ]
+              }
+            }
           }
+        },
+        "not": {
+          "required": [
+            "choreography",
+            "group_animations"
+          ]
         }
       }
     }
