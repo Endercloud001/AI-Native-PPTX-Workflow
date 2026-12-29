@@ -44,6 +44,7 @@ from pptx.oxml.ns import qn
 from pptx.util import Emu
 
 from scripts import contract_versions, motion_audit, release_evidence, plan_validation, svg_validation
+from scripts.choreography import compile_groups
 from scripts.contract_checks import Issue
 from scripts.density import native_density
 from scripts.project_io import file_digest, local, read
@@ -86,6 +87,7 @@ class SlidePlan:
     animation: str | None = None
     transition_duration: float | None = None
     group_animations: dict[str, Any] | None = None
+    choreography: dict[str, Any] | None = None
 
 
 def _format_issue(issue: Issue) -> str:
@@ -507,7 +509,7 @@ def _resolve_motion_options(
         plan.transition is not None
         or plan.animation is not None
         or plan.transition_duration is not None
-        or bool(plan.group_animations)
+        or bool(plan.group_animations or plan.choreography)
         for plan in plans
     )
     if not has_spec_motion and not has_slide_motion:
@@ -548,7 +550,14 @@ def _resolve_motion_options(
             slide_cfg["transition"] = transition_cfg
         if plan.animation is not None:
             slide_cfg["animation"] = {"effect": plan.animation}
-        if plan.group_animations:
+        if plan.choreography:
+            anchors = [node.get("id") for node in ET.parse(plan.svg_path).getroot()]
+            try:
+                slide_cfg["groups"] = compile_groups(plan.choreography, anchors)
+            except ValueError as exc:
+                raise BuildError(f"Slide {plan.slide_number} choreography: {exc}") from exc
+            slide_cfg["animation"] = {"effect": "none"}
+        elif plan.group_animations:
             slide_cfg["groups"] = {
                 str(group_id): dict(group_cfg)
                 for group_id, group_cfg in plan.group_animations.items()
@@ -565,7 +574,7 @@ def _resolve_motion_options(
         if (
             resolved_transition != "none"
             or resolved_animation != "none"
-            or bool(plan.group_animations)
+            or bool(plan.group_animations or plan.choreography)
         ):
             has_active_motion = True
 
@@ -743,6 +752,7 @@ def _prepare_build(deck_path, slides, pilot, allow_unapproved, output, backup, m
             animation=entry.get("animation"),
             transition_duration=entry.get("transition_duration"),
             group_animations=entry.get("group_animations"),
+            choreography=entry.get("choreography"),
         )
         for number, entry in selected
     ]
@@ -930,6 +940,10 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 spec, outline, [p.slide_number for p in plans],
                 (item["motion"] for item in deck_info["slides"]),
             )
+
+            if errors := motion_report["motion_audit"]["errors"]:
+                raise BuildError([f"{item['code']}: {motion_audit.warning_message(item)}"
+                                  for item in errors])
 
         if backup_path is not None and temp_backup is not None:
             canvas = spec["canvas"]
