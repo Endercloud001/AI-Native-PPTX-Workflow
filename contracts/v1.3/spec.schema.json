@@ -131,6 +131,12 @@
             "body": {
               "type": "string"
             },
+            "display_cjk": { "type": "string", "pattern": "\\S" },
+            "display_latin": { "type": "string", "pattern": "\\S" },
+            "heading_cjk": { "type": "string", "pattern": "\\S" },
+            "heading_latin": { "type": "string", "pattern": "\\S" },
+            "body_cjk": { "type": "string", "pattern": "\\S" },
+            "body_latin": { "type": "string", "pattern": "\\S" },
             "mono": {
               "type": "string"
             }

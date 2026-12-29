@@ -612,6 +612,35 @@ def _is_fm05_content_slide(slide_spec):
     return True
 
 
+def _font_findings(tree, page):
+    from scripts.font_pairing import Run, check_runs
+    from scripts.ppt_master_runtime import _split_font_stack
+
+    def walk(node, family="", weight="400", role="body", card="", text=False):
+        if not isinstance(node.tag, str) or _local(node) in {"defs", "metadata", "style"}:
+            return
+        family = _prop(node, "font-family") or family
+        weight = _prop(node, "font-weight") or weight
+        role = node.get("data-text-role", role).lower().replace("-", "_")
+        if _local(node) == "g":
+            card = node.get("data-card-id") or node.get("id") or tree.getpath(node)
+        text = text or _local(node) == "text"
+
+        def segment(value, location):
+            if text and value and value.strip() and family:
+                bold = weight.lower() in {"bold", "bolder"} or (_length(weight) or 0) >= 600
+                names = _split_font_stack(family)
+                if names:
+                    yield Run(location, names[0], value, bold, role, card)
+
+        yield from segment(node.text, tree.getpath(node))
+        for child in node:
+            yield from walk(child, family, weight, role, card, text)
+            yield from segment(child.tail, tree.getpath(child) + "/tail")
+
+    return check_runs(walk(tree.getroot()), page)
+
+
 def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
     from scripts.svg_text import readability_hints
 
@@ -630,6 +659,8 @@ def _static_warnings_for_file(file_path, *, slide_spec=None, template_dir=""):
     items = _walk(root)
     warnings = [_warning(file_path, page, node, tree, "FM-01", message)
                 for node, message in readability_hints(items, _length)]
+    warnings.extend(_warning(file_path, page, root, tree, i.code, str(i))
+                    for i in _font_findings(tree, page) if i.code.endswith("_WARNING"))
     texts = [(i, it) for i, it in enumerate(items) if it["tag"] == "text"]
     if template_dir:
         for _, item in texts:
@@ -775,6 +806,10 @@ def _svg_file(path, *, expected_canvas=None, asset_root=None, allow_small_fonts=
     if root.tag not in ("svg", "{http://www.w3.org/2000/svg}svg"):
         report("/", "SVG_ROOT", "Expected <svg>")
         return errors
+    if not allow_small_fonts and not tree.docinfo.doctype:
+        for issue in _font_findings(tree, page):
+            if issue.code.endswith("_ERROR"):
+                report(issue.location, issue.code, str(issue))
     if tree.docinfo.doctype:
         report("/", "DOCTYPE", "SVG must not depend on DTDs")
     elif next(root.iter("{*}linearGradient", "{*}radialGradient"), None) is not None:
@@ -947,6 +982,11 @@ def validate_svg(path, *, spec=None, canvas=None, asset_root=None, allow_small_f
     expected_canvas, spec_data = _resolve_svg_inputs(spec, canvas, errors)
     if errors:
         return errors
+    if spec_data and spec_data.get("schema_version") == "1.3":
+        from scripts.font_pairing import theme_issues
+        for issue in theme_issues(spec_data["theme"]["fonts"]):
+            if issue.code.endswith("_ERROR"):
+                errors.append(Issue(Path(path), "$.theme.fonts." + issue.location, issue.code, str(issue)))
     resolved_asset_root = Path(asset_root).resolve() if asset_root is not None else None
     for file in files:
         errors.extend(_svg_file(

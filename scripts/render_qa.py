@@ -174,6 +174,9 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
                 warnings.extend(validate.collect_svg_static_warnings(svg, spec=spec))
         else:
             warnings = _collect_static_warnings(source, directory)
+        # 1.3 QA has a closed FM enum. Font findings live in validate and the native audit.
+        warnings = [w for w in warnings if w["code"] not in {
+            "MISSING_FONT_FACE_WARNING", "FONT_CONFLICT_SLIDE_WARNING"}]
         engine, paths, records = export_pages(copy, root, numbers, renderer, width, height, timeout,
                                               on_engine=attempt.engine)
         if attempt.build:

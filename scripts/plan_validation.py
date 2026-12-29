@@ -125,6 +125,11 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
     data = _load(path, errors, "spec")
     if errors:
         return None, errors
+    if data.get("schema_version") == "1.3":
+        from scripts.font_pairing import theme_issues
+        for issue in theme_issues(data["theme"]["fonts"]):
+            if issue.code.endswith("_ERROR"):
+                errors.append(Issue(path, "$.theme.fonts." + issue.location, issue.code, str(issue)))
     if check_templates is None:
         check_templates = data["theme"]["source_type"] == "user_template"
     slides = data["slides"]
