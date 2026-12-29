@@ -123,8 +123,10 @@ def test_blob_cache_only_coalesces_identical_bytes(tmp_path, monkeypatch, rounds
         evidence.reference_digest(tmp_path, report, prepare=True)
 
 
-def test_nested_crop_is_rejected_by_real_converter_before_host(tmp_path, monkeypatch):
-    path = tmp_path / "layout_11.svg"
+def test_nested_crop_preserves_both_islands_before_host(tmp_path, monkeypatch):
+    from io import BytesIO
+    from zipfile import ZipFile
+    path = tmp_path / "islands.svg"
     Image.new("RGB", (16, 16), "red").save(tmp_path / "logo.png")
     path.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
@@ -134,8 +136,17 @@ def test_nested_crop_is_rejected_by_real_converter_before_host(tmp_path, monkeyp
         'preserveAspectRatio="none" overflow="hidden"><image clip-path="url(#clip1)" href="logo.png" '
         'x="0" y="0" width="1" height="1" preserveAspectRatio="none"/></svg></svg>', encoding="utf8")
     monkeypatch.setattr(page_export, "export_pages", lambda *_: pytest.fail("probe started Office"))
-    with pytest.raises(ValueError, match="REFERENCE_CONVERSION.*layout_11.*2 contours"):
-        evidence.probe_originals([path])
+    assert evidence.probe_originals([path]) == [[0]]
+
+    def inspect(package, out, mappings):
+        with ZipFile(package) as archive:
+            media, = [name for name in archive.namelist() if name.startswith("ppt/media/")]
+            alpha = Image.open(BytesIO(archive.read(media))).getchannel("A")
+            assert [alpha.getpixel(p) for p in [(1, 1), (6, 6), (12, 12)]] == [255, 0, 255]
+        return "checked"
+
+    monkeypatch.setattr(evidence, "_export", inspect)
+    assert evidence.render_original(tmp_path, path, tmp_path / "target.png") == "checked"
 
 
 def test_batch_fallback_matches_probe(tmp_path, monkeypatch):

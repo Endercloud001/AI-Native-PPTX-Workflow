@@ -155,12 +155,61 @@ def preselect(templates_root: Path, request: dict, calibration_paths=(), *, prob
             "manual": manual, "rejected": rejected}
 
 
+def _draft(root, name, key, task, relation):
+    """Estimate non-overlapping slots. The operator reviews the geometry before selection."""
+    from scripts.template_layout import _intersects
+    directory = _template(root, name)
+    ref = f"layouts/layout_{key}.svg"
+    _, canvas = _page(directory, key, ref)
+    width, height = layout_canvas(canvas)
+    original = standalone_svg(directory / ref)
+    candidates = []
+    for node in original.iter("{*}text", "{*}rect"):
+        if any(a.get("transform") not in (None, "translate(0 0) scale(1)") or a.tag.endswith(("}defs", "}clipPath"))
+               or (a is not original and a.tag.endswith("}svg")) for a in [node, *node.iterancestors()]):
+            continue
+        try:
+            x, y = (float(node.get(k, "0")) for k in ("x", "y"))
+            if node.tag.endswith("}text"):
+                label = "".join(node.itertext()).strip()
+                if not label:
+                    continue
+                size = float(node.get("font-size", "24").removesuffix("px"))
+                w, h = min(width*.55, size * len(label)), size*1.2
+                x -= w * {"middle": .5, "end": 1}.get(node.get("text-anchor"), 0)
+                y -= size
+            else:
+                w, h = (float(node.get(k, 0)) for k in ("width", "height"))
+                if w*h > width*height*.75 or min(w, h) < 20:
+                    continue
+            left, top = max(0, round(x)), max(0, round(y))
+            rect = [left, top, min(width, round(x+w))-left, min(height, round(y+h))-top]
+            if min(rect[2:]) > 0:
+                candidates.append(rect)
+        except (ValueError, OverflowError):
+            continue
+    slots = []
+    for rect in sorted(candidates, key=lambda r: (r[1], r[0])):
+        if any(_intersects(rect, s["rect"]) for s in slots):
+            continue
+        slots.append(dict(slot_id=f"slot{len(slots)}", rect=rect, padding=[0]*4,
+                          baseline=rect[1]+round(rect[3]*.8), max_lines=1))
+    if len(slots) < 2:
+        raise ValueError("CALIBRATION: insufficient title/body anchors. Use manual calibrate.")
+    return dict(layout_id=key, template_layout_ref=ref, reading_task=task, relation=relation,
+                main_visual=[0, 0, width, height], reserved=[], title_slot=slots[0], slots=slots[1:])
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog=f"template_onboard.py {argv[0]}", allow_abbrev=False)
-    parser.add_argument("input", type=Path, help="Geometry or reading task JSON")
+    auto = argv[0] == "auto-calibrate"
+    parser.add_argument("input", type=str if auto else Path, help="Layout ID" if auto else "Geometry or reading task JSON")
+    if auto:
+        parser.add_argument("--reading-task", default="content")
+        parser.add_argument("--relation", default="independent")
     parser.add_argument("--templates-root", type=Path, default=REPO_ROOT / "templates")
     parser.add_argument("--json", action="store_true")
-    if argv[0] == "calibrate":
+    if auto or argv[0] == "calibrate":
         parser.add_argument("--template", required=True)
         parser.add_argument("--output", type=Path, required=True, help="Project-local calibration JSON")
     else:
@@ -168,15 +217,18 @@ def main(argv):
         parser.add_argument("--calibration", type=Path, action="append", default=[])
     args = parser.parse_args(argv[1:])
     try:
-        payload = _read(args.input)
-        if argv[0] == "calibrate":
+        if auto or argv[0] == "calibrate":
             if args.output.resolve().is_relative_to(args.templates_root.resolve()):
                 raise ValueError("READ_ONLY: choose an output outside the template library")
+            if auto and args.output.exists():
+                raise ValueError("Choose a new output for the draft")
+            payload = (_draft(args.templates_root, args.template, args.input, args.reading_task, args.relation)
+                       if auto else _read(args.input))
             result = calibrate(args.templates_root, args.template, payload)
             write_text(args.output, json.dumps(result, ensure_ascii=False, indent=2) + "\n")
-            result = {"status": "calibrated", "source": result["source"]}
+            result = {"status": "draft" if auto else "calibrated", "source": result["source"]}
         else:
-            result = preselect(args.templates_root, payload, args.calibration, probe_convert=args.probe_convert)
+            result = preselect(args.templates_root, _read(args.input), args.calibration, probe_convert=args.probe_convert)
     except (OSError, ValueError, ET.XMLSyntaxError) as exc:
         if args.json:
             print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
