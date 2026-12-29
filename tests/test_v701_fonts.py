@@ -189,3 +189,31 @@ def test_blocking_svg_still_reports_card_warning(tmp_path, capsys):
     assert main(["svg", str(path), "--json"]) == 1
     report = json.loads(capsys.readouterr().out)
     assert any(w["code"] == "FONT_CONFLICT_SLIDE_WARNING" for w in report["warnings"])
+
+
+def test_nested_card_boundaries_survive_conversion(tmp_path):
+    from scripts.native_delivery import audit_font_pairing
+    from scripts.native_text import audit_native_text
+    from scripts.ppt_master_runtime import convert_svgs_to_native_pptx
+    from scripts.validate import collect_svg_static_warnings
+
+    path = tmp_path / "slide_01.svg"
+    path.write_text("""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">
+      <g id="row" font-size="26">
+        <g id="tile1" data-card-id="offer">
+          <g id="title1"><rect x="10" y="70" width="10" height="10"/><text x="30" y="80" font-family="SimSun">标题</text></g>
+          <g id="body1"><rect x="10" y="140" width="10" height="10"/><text x="30" y="150" font-family="Microsoft YaHei">正文</text></g>
+        </g>
+        <g id="tile2" data-card-id="neighbor">
+          <g id="title2"><rect x="680" y="70" width="10" height="10"/><text x="700" y="80" font-family="KaiTi">邻卡</text></g>
+        </g>
+      </g></svg>""", "utf8")
+    package = convert_svgs_to_native_pptx([path], tmp_path / "cards.pptx")
+    audit = audit_native_text(package, [(1, path)])
+    issues = audit_font_pairing(Presentation(package), {"theme": {"fonts": {}}}, [1], audit)
+    native = [(i.location, i.family) for i in issues if i.code == "FONT_CONFLICT_SLIDE_WARNING"
+              and i.location != "slide"]
+    svg = [w["message"] for w in collect_svg_static_warnings(path)
+           if w["code"] == "FONT_CONFLICT_SLIDE_WARNING" and "offer" in w["message"]]
+    assert native == [("offer", "Microsoft YaHei, SimSun")]
+    assert len(svg) == 1 and "KaiTi" not in svg[0]

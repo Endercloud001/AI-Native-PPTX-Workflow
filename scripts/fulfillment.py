@@ -9,7 +9,7 @@ if not __package__:
 
 from scripts.outline_approval import gate1_record
 from scripts.project_io import read
-from scripts.playback import check_steps, evidence_files
+from scripts.playback import Beat, check_files, check_steps
 from scripts.template_duties import duties, measure_duties as measure
 from scripts.template_contribution import audit_contributions
 
@@ -53,25 +53,29 @@ def targets(package, slides=None):
         declared = slides[i].get("choreography") if slides else None
         if declared and expected_events(declared) != events:
             raise ValueError("CHOREOGRAPHY_MISMATCH")
-        beats = [{} for _ in range(observed["clicks"])]
+        def bounds(name):
+            shape, = [s for s in slide.shapes if s.name == name]
+            return (shape.left/w, shape.top/h, (shape.left+shape.width)/w,
+                    (shape.top+shape.height)/h)
+
+        beats = [Beat() for _ in range(observed["clicks"])]
         for k, name, _ in events:
             if k:
-                shape, = [s for s in slide.shapes if s.name == name]
-                beats[k-1][name] = (shape.left/w, shape.top/h, (shape.left+shape.width)/w,
-                                     (shape.top+shape.height)/h)
+                beats[k-1][name] = bounds(name)
+        for k, name in observed["units"].get("deferred", []):
+            if k <= len(beats):
+                beats[k-1].deferred[name] = bounds(name)
         plans.append(beats)
     return plans
 
 
 def require_steps(deck, report):
-    from scripts.project_io import file_digest, local
+    from scripts.project_io import file_digest
     package = deck / "06_output/deck.pptx"
     if file_digest(package) != report["pptx_sha256"]:
         raise ValueError("Playback package changed")
     out = deck / "05_qa"
-    for name, sha in evidence_files(report).items():
-        if file_digest(local(out / name)) != sha:
-            raise ValueError(f"Changed playback file: {name}")
+    check_files(out, report)
     slides = read(deck / "03_spec.json")["slides"]
     for n, beats in enumerate(targets(package, slides), 1):
         paths = [out / row["path"] for row in report["playback"]["frames"]

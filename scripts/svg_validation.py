@@ -616,14 +616,15 @@ def _font_findings(tree, page):
     from scripts.font_pairing import Run, check_runs
     from scripts.ppt_master_runtime import _split_font_stack
 
-    def walk(node, family="", weight="400", role="body", card="", text=False):
+    def walk(node, family="", weight="400", role="body", card="", text=False, explicit=""):
         if not isinstance(node.tag, str) or _local(node) in {"defs", "metadata", "style"}:
             return
         family = _prop(node, "font-family") or family
         weight = _prop(node, "font-weight") or weight
         role = node.get("data-text-role", role).lower().replace("-", "_")
         if _local(node) == "g":
-            card = node.get("data-card-id") or node.get("id") or tree.getpath(node)
+            explicit = node.get("data-card-id") or explicit
+            card = explicit or node.get("id") or tree.getpath(node)
         text = text or _local(node) == "text"
 
         def segment(value, location):
@@ -635,7 +636,7 @@ def _font_findings(tree, page):
 
         yield from segment(node.text, tree.getpath(node))
         for child in node:
-            yield from walk(child, family, weight, role, card, text)
+            yield from walk(child, family, weight, role, card, text, explicit)
             yield from segment(child.tail, tree.getpath(child) + "/tail")
 
     return check_runs(walk(tree.getroot()), page)

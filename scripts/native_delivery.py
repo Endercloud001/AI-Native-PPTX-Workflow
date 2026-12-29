@@ -129,7 +129,7 @@ def check_fonts(slide, number, measurement, runs, aliases=None):
     return checks
 
 
-def _font_runs(slide, number, roles):
+def _font_runs(slide, number, annotations):
     from scripts.font_pairing import Run
     for (shape_id, index), nodes in _run_properties(slide):
         shape, _, run = nodes
@@ -138,7 +138,9 @@ def _font_runs(slide, number, roles):
                      if p is not None and "b" in p.attrib), False)
         group = shape.getparent()
         card = group.getroottree().getpath(group) if group.tag == qn("p:grpSp") else ""
-        role = roles.get((number, shape_id, index), "")
+        source = annotations.get((number, shape_id, index), {})
+        role = source.get("role", "")
+        card = source.get("card_id") or card
         ea = _resolve_font(slide, nodes, "ea")[0] if _EAST_ASIAN.search(text) else None
         latin = _resolve_font(slide, nodes, "latin")[0] if not ea or re.search("[a-zA-Z0-9]", text) else None
         location = f"shape {shape_id} run {index}"
@@ -152,11 +154,11 @@ def _font_runs(slide, number, roles):
 def audit_font_pairing(doc, spec, numbers, native_text=None):
     """Use original page numbers even for a pilot subset."""
     from scripts.font_pairing import check_runs, theme_issues
-    roles = {(r["slide_number"], r["shape_id"], r["run_index"]): r["role"]
-             for r in (native_text or {}).get("runs", [])}
+    annotations = {(r["slide_number"], r["shape_id"], r["run_index"]): r
+                   for r in (native_text or {}).get("runs", [])}
     issues = list(theme_issues(spec["theme"]["fonts"]))
     for number, slide in zip(numbers, doc.slides, strict=True):
-        issues.extend(check_runs(_font_runs(slide, number, roles), number))
+        issues.extend(check_runs(_font_runs(slide, number, annotations), number))
     return issues
 
 

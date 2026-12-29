@@ -2,6 +2,14 @@
 from PIL import Image, ImageChops, ImageDraw
 
 
+class Beat(dict):
+    """Primary targets must change. A previous effect may also settle here."""
+
+    def __init__(self):
+        super().__init__()
+        self.deferred = {}
+
+
 def check_steps(paths, beats):
     """Require each target to change and reject changes outside the current beat."""
     if len(paths) != len(beats) + 1:
@@ -25,9 +33,13 @@ def check_steps(paths, beats):
                         round((w-sw)/2+right*sw), round((h-sh)/2+bottom*sh))
 
             allowed = Image.new("L", current.size)
-            for name, box in beats[k-1].items():
+            beat = beats[k-1]
+            deferred = beat.deferred if isinstance(beat, Beat) else {}
+            for name, box in beat.items():
                 if not mask.crop(rect(box)).getbbox():
                     raise ValueError(f"step {k}: missing change in {name}")
+                ImageDraw.Draw(allowed).rectangle(rect(box), fill=255)
+            for box in deferred.values():
                 ImageDraw.Draw(allowed).rectangle(rect(box), fill=255)
             extra = ImageChops.subtract(mask, allowed)
             for future in beats[k:]:
@@ -36,7 +48,7 @@ def check_steps(paths, beats):
                         raise ValueError(f"step {k}: EARLY_REVEAL {name}")
             # Allow a narrow antialiasing fringe around native bounds.
             pad = max(2, round(sw*.005))
-            for box in beats[k-1].values():
+            for box in (*beat.values(), *deferred.values()):
                 x, y, right, bottom = rect(box)
                 ImageDraw.Draw(extra).rectangle((x-pad,y-pad,right+pad,bottom+pad), fill=0)
             if not beats[k-1] or extra.getbbox():
@@ -71,3 +83,11 @@ def evidence_files(report):
     if order != [p["slide_number"] for p in report["pages"]]:
         raise ValueError("Missing playback pages")
     return files
+
+
+def check_files(out, report):
+    """Check current bytes at publication and again during final coverage."""
+    from scripts.project_io import file_digest
+    for name, sha in evidence_files(report).items():
+        if file_digest(out / name) != sha:
+            raise ValueError(f"Changed playback file: {name}")

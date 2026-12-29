@@ -74,11 +74,18 @@ def test_independent_render_paths(candidate, monkeypatch):
 
 @pytest.fixture
 def animated(candidate):
+    return build_animated(candidate)
+
+
+def build_animated(candidate, after=None, last=None):
     from scripts.project_io import read, atomic
     spec = read(candidate / "03_spec.json")
     spec["slides"][0]["choreography"] = {
         "stage_0_visible": [],
         "beats": [{"beat": 1, "groups": ["left"]}, {"beat": 2, "groups": ["right"]}]}
+    for beat, effect in zip(spec["slides"][0]["choreography"]["beats"], (after, last)):
+        if effect:
+            beat["after_effect"] = effect
     atomic(candidate / "03_spec.json", spec)
     svg = candidate / "04_slides" / spec["slides"][0]["output_svg"]
     svg.write_text(svg.read_text(encoding="utf8").replace("</svg>",
@@ -162,6 +169,8 @@ def test_final_coverage_rejects_removed_or_rehashed_leak(animated, upstream, sim
     with Image.open(path) as image:
         ImageDraw.Draw(image).rectangle((222, 110, 230, 120), fill="blue")
         image.save(path)
+    with pytest.raises(ValueError, match="Changed playback file: .*slide_01/step_01.png"):
+        fulfillment.coverage(animated, report)
     frame["sha256"] = file_digest(path)
     with pytest.raises(ValueError, match="EARLY_REVEAL"):
         fulfillment.coverage(animated, report)
@@ -174,3 +183,55 @@ def test_capture_directory_without_registration(animated, simulated):
     (root / "06_output/deck.pptx").write_bytes((animated / "06_output/pilot.pptx").read_bytes())
     report = render_qa.render_qa(root, capture_steps=True, width=320, height=180)
     assert report["purpose"] == "diagnostic" and len(report["playback"]["frames"]) == 4
+
+
+@pytest.mark.parametrize("effect", ["hide-on-next-click", {"type": "dim", "color": "#808080"}, "hide"])
+def test_native_after_effect_pixels(candidate, effect):
+    from pptx import Presentation
+    from scripts.motion_audit import native_motion
+    package = build_animated(candidate, effect, "hide-on-next-click") / "06_output/pilot.pptx"
+    root = Presentation(package).slides[0].element
+    assert root.xpath(".//p:cTn[@afterEffect='1']/@masterRel") == [
+        "sameClick" if effect == "hide" else "nextClick", "nextClick"]
+    assert native_motion(root)["units"]["events"] == [[1, "left", "entr"], [2, "right", "entr"]]
+    beats = fulfillment.targets(package)[0]
+    assert len(beats) == 2
+
+    def frame(n, left="white", right="white", stray=False):
+        path = candidate / f"{n}.png"
+        image = Image.new("RGB", (320, 180), "white")
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((30, 105, 70, 120), fill=left)
+        draw.rectangle((205, 105, 245, 120), fill=right)
+        if stray:
+            draw.point((160, 40), fill="black")
+        image.save(path)
+        return path
+
+    start, first = frame(0), frame(1, "red")
+    color = "gray" if isinstance(effect, dict) else "white"
+    if effect == "hide":
+        with pytest.raises(ValueError, match="unexpected"):
+            fulfillment.check_steps([start, first, frame(2, color, "blue")], beats)
+        return
+    fulfillment.check_steps([start, first, frame(2, color, "blue")], beats)
+    with pytest.raises(ValueError, match="missing change in right"):
+        fulfillment.check_steps([start, first, frame(2, color)], beats)
+    with pytest.raises(ValueError, match="unexpected"):
+        fulfillment.check_steps([start, first, frame(2, color, "blue", True)], beats)
+    with pytest.raises(ValueError, match="EARLY_REVEAL"):
+        fulfillment.check_steps([start, frame(1, "red", "blue"), frame(2, color)], beats)
+
+
+def test_publication_identifies_changed_frame(animated, simulated, monkeypatch):
+    original = render_qa.make_contact_sheet
+
+    def tamper(paths, output, *args, **kwargs):
+        original(paths, output, *args, **kwargs)
+        if output.name == "allsteps.png":
+            paths[1].write_bytes(b"changed before publication")
+
+    monkeypatch.setattr(render_qa, "make_contact_sheet", tamper)
+    with pytest.raises(ValueError, match="Changed playback file: .*slide_01/step_01.png"):
+        render_qa.render_qa(animated / "06_output/pilot.pptx", renderer="wps",
+                            capture_steps=True, width=320, height=180)

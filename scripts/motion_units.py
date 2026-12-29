@@ -72,6 +72,7 @@ def observe(root, timing):
     clicks = 0
     entrances = {}
     events = []
+    deferred = []
     names = {n.get("id"): n.get("name") for n in root.iter(P+"cNvPr")}
     for row in timing.iter(P+"cTn"):
         kind = row.get("nodeType")
@@ -85,6 +86,14 @@ def observe(root, timing):
             continue
         sid = target.get("spid")
         events.append([clicks, names.get(sid), row.get("presetClass")])
+        # Native hide/dim behaviors belong to this effect, not the main sequence.
+        for behavior in row.findall(f"{P}subTnLst/*/{P}cBhvr"):
+            node = behavior.find(P+"cTn")
+            child = behavior.find(f"{P}tgtEl/{P}spTgt")
+            if (node is not None and node.get("afterEffect") == "1"
+                    and node.get("masterRel") == "nextClick"
+                    and child is not None and child.get("spid") == sid):
+                deferred.append((clicks + 1, names.get(sid)))
         if row.get("presetClass") == "entr":
             entrances.setdefault(sid, clicks)
 
@@ -113,7 +122,7 @@ def observe(root, timing):
                         for b in boxes) for i in (n-1, n+1)):
             micro.extend([n-1, n+1])
     top = min((b.y for b in boxes if b.name == "title"), default=0)
-    return dict(clicks=clicks, events=events, peers=_peer_pair(static, revealed),
+    return dict(clicks=clicks, events=events, deferred=deferred, peers=_peer_pair(static, revealed),
                 caption=_caption_pair(graphics, revealed), micro=sorted(set(micro)),
                 body=any(b.y >= top and not b.text.isdigit() for b in static),
                 lines={n: [_key(b.text) for b in row] for n, row in lines.items()})

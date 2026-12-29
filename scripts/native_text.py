@@ -25,12 +25,14 @@ def _svg_text(root: ET.Element):
     """Walk text and tspan tails in reading order, inheriting group annotations."""
     spans = []
 
-    def visit(node, role="body", block="", in_text=False, svg_id=None):
+    def visit(node, role="body", block="", in_text=False, svg_id=None, card=""):
         tag = node.tag.rsplit("}", 1)[-1]
         if tag in {"defs", "title", "desc", "metadata", "style"}:
             return
         role = node.get("data-text-role", role).strip().lower().replace("-", "_")
         block = node.get("data-block-id", block).strip()
+        if tag == "g":
+            card = node.get("data-card-id") or card
         if tag == "text":
             in_text = True
             svg_id = node.get("id")
@@ -39,12 +41,13 @@ def _svg_text(root: ET.Element):
         def add(value):
             if in_text and value and value.strip():
                 spans.append({
+                    **({"card_id": card} if card else {}),
                     "role": role, "block_id": block, "svg_id": svg_id, "text": value.strip(),
                 })
 
         add(node.text)
         for child in node:
-            visit(child, role, block, in_text, svg_id)
+            visit(child, role, block, in_text, svg_id, card)
             add(child.tail)
 
     visit(root)
@@ -80,7 +83,7 @@ def _match(source, native, number, review):
     counts = Counter(lookup for lookup, _ in units)
     ambiguous = {
         lookup for lookup, spans in available.items()
-        if len({(s["role"], s["block_id"]) for s in spans}) > 1
+        if len({(s["role"], s["block_id"], s.get("card_id")) for s in spans}) > 1
     }
     for lookup, runs in units:
         candidates = available[lookup]

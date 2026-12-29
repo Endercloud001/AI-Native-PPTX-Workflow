@@ -10,7 +10,7 @@ if not __package__:
 from scripts import trusted_events
 from scripts.critic_observations import concrete
 from scripts.contract_versions import require_writable, project_version
-from scripts.project_io import atomic, digest, local, read
+from scripts.project_io import atomic, digest, file_digest, local, read
 from scripts.project_lock import exclusive
 
 ROUND = re.compile(r"revision_[0-9]+")
@@ -54,9 +54,10 @@ def initialize(folder, rows):
     path = local(folder / LEDGER)
     receipt = local(archive / (folder.name + ".json"))
     with exclusive(archive / "init.lock"):
-        if path.exists() or receipt.exists():
+        if path.exists() or (receipt.exists() and read(receipt) != pins):
             raise ValueError("Revision already initialized")
-        atomic(receipt, pins)
+        if not receipt.exists():
+            atomic(receipt, pins)
         atomic(path, [dict(row, status="pending") for row in rows])
     return path
 
@@ -99,11 +100,27 @@ def waive(folder, number, *, event_id=None, reply=None):
     return folder / LEDGER
 
 
-def check_revisions(deck, report):
+def _rounds(deck):
     archive = _archive(deck)
     names = {p.name for p in deck.iterdir() if ROUND.fullmatch(p.name)}
     names.update(p.stem for p in archive.glob("*.json"))
-    for name in sorted(names):
+    return sorted(names)
+
+
+def revision_heads(deck):
+    """Bind the round set and both files, including partial initialization."""
+    def head(path):
+        try:
+            return file_digest(path)
+        except FileNotFoundError:
+            return None
+
+    return {name: (head(deck / name / LEDGER), head(_archive(deck) / (name + ".json")))
+            for name in _rounds(deck)}
+
+
+def check_revisions(deck, report):
+    for name in _rounds(deck):
         rows, pins = _load(deck / name)
         for row, pin in zip(rows, pins, strict=True):
             label = f"{name} #{row['id']}"

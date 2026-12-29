@@ -45,3 +45,22 @@ def test_wps_capture_twice(animated):
         second = capture()
     assert first["render_id"] != second["render_id"]
     assert first["playback"]["path"] != second["playback"]["path"]
+
+
+@pytest.mark.skipif(os.environ.get("V6_TEST_HOST") != "1", reason="requires WPS desktop")
+@pytest.mark.parametrize("effect", ["hide-on-next-click", {"type": "dim", "color": "#808080"}])
+def test_wps_after_effect(candidate, effect):
+    from test_v7_steps import build_animated
+    from scripts.render_qa import render_qa
+    deck = build_animated(candidate, effect)
+    report = render_qa(deck / "06_output/pilot.pptx", renderer="wps", capture_steps=True)
+    colors = []
+    for row in report["playback"]["frames"][:3]:
+        with Image.open(deck / "05_qa" / row["path"]) as frame:
+            colors.append([frame.getpixel((round(frame.width*x/1280),
+                                           round(frame.height/2 + frame.width*90/1280)))
+                           for x in (200, 900)])
+    print(effect, report["render_id"], colors)
+    white = (255, 255, 255)
+    after = white if effect == "hide-on-next-click" else (128, 128, 128)
+    assert colors == [[white, white], [(255, 0, 0), white], [after, (0, 0, 255)]]

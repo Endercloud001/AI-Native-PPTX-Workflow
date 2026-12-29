@@ -236,9 +236,9 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
                 versions.require_current(attempt.deck)
                 require_organized(attempt.deck)
             attempt.recheck()
-            from scripts.playback import evidence_files
-            if (any(file_digest(local(out / name)) != sha for name, sha in evidence_files(report).items())
-                    or file_digest(sheet) != report["contact_sheet_sha256"] or read(manifest) != report
+            from scripts.playback import check_files
+            check_files(out, report)
+            if (file_digest(sheet) != report["contact_sheet_sha256"] or read(manifest) != report
                     or any(file_digest(p) != row["png_sha256"]
                            for p, row in zip(paths, records, strict=True))):
                 raise ValueError("Render changed before publication")
