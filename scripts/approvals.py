@@ -56,16 +56,36 @@ def gate1(deck, args, *, checked=None):
                     pairs=prior["pairs"][1] if prior["pairs"] else None,
                     duties=prior["duties"][1] if prior["duties"] else None)
             changes = shown["changes"] = diff(previous, content["outline"])
+        risk = {}
+        if outline["schema_version"] == "1.3":
+            from scripts.layout_diversity import template_warnings
+            if warnings := list(template_warnings(path, outline)):
+                risk["layout_warnings"] = warnings
+                shown["layout_warnings"] = warnings
+            from scripts.font_pairing import RISK_REPLY, risk_sample
+            request = getattr(args, "font_request", None) or ""
+            principles = outline.get("visual_strategy", {}).get("principles", "")
+            directions = principles if isinstance(principles, str) else " ".join(principles)
+            sample = risk_sample(request) or risk_sample(directions) or risk_sample(outline["topic"])
+            if sample:
+                target = root / token / "font-sample.svg"
+                risk["font_risk"] = dict(sample=target.relative_to(deck).as_posix(),
+                    message="展示字体可能把 T 读成 C。请展示样条，仅在封面或章首使用，正文用 Segoe UI，命令用 Cascadia Mono。",
+                    confirmation=RISK_REPLY, sample_digest=digest(sample))
+                shown.update(risk)
         with commit_lock(deck, "display Gate 1"):
             if read(path) != outline or gate1_content(deck, outline) != content:
                 raise ValueError("Gate 1 inputs changed before display")
+            if "font_risk" in risk:
+                local(target).parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(sample.encode("utf8"))
             atomic(root / token / "shown.json", shown)
             if outline["schema_version"] == "1.3":
                 atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
             atomic(root / "current.json", {"snapshot": token})
             outline["approved_by_user"] = False
             atomic(path, outline)
-        return {"snapshot": token, "outline": outline, **({"changes": changes} if changes else {}), "source_audit": {
+        return {"snapshot": token, "outline": outline, **risk, **({"changes": changes} if changes else {}), "source_audit": {
             k: v for k, v in content.items() if k != "outline"}, "status": "awaiting_user"}
     if outline["schema_version"] == "1.3":
         raise ValueError("Use the 1.3 decision publisher")
@@ -114,8 +134,12 @@ def gate2(deck, args):
         archive = root / token
         files = {"pilot.pptx": deck / build["pptx_path"], "qa_report.json": out / "qa_report.json",
                  "packet.json": deck / "06_output/review/packets" / (report["render_id"] + ".json"),
-                 "contact_sheet.png": out / "contact_sheet.png"}
-        files.update({page["png_path"]: out / page["png_path"] for page in report["pages"]})
+                 "contact_sheet.png": out / report["contact_sheet_path"]}
+        pages = {f"pages/slide_{i:02d}.png": page for i, page in enumerate(report["pages"], 1)}
+        files.update({name: out / page["png_path"] for name, page in pages.items()})
+        from scripts.playback import evidence_files
+        playback = evidence_files(report)
+        files.update({name: out / name for name in playback})
         hashes = {}
         for name, source in files.items():
             target = local(archive / name)
@@ -124,11 +148,16 @@ def gate2(deck, args):
             hashes[name] = file_digest(target)
         if (hashes["pilot.pptx"] != report["pptx_sha256"]
                 or hashes["contact_sheet.png"] != report["contact_sheet_sha256"]
-                or any(hashes[p["png_path"]] != p["png_sha256"] for p in report["pages"])
+                or any(hashes[name] != p["png_sha256"] for name, p in pages.items())
+                or any(hashes[name] != sha for name, sha in playback.items())
                 or read(archive / "qa_report.json") != report):
             raise ValueError("Pilot changed during archival")
         comparisons = []
         disclosure = {}
+        if playback:
+            proof = report["playback"]
+            disclosure.update(allsteps=str(archive / proof["path"]),
+                              steps=[dict(f, path=str(archive / f["path"])) for f in proof["frames"]])
         if spec["schema_version"] == contract_versions.CANDIDATE:
             from scripts.template_comparison import archive_pilot
             from scripts.critic_packets import evidence_summary
@@ -149,8 +178,8 @@ def gate2(deck, args):
                     **disclosure,
                     **({"pilot_coverage": content["pilot_coverage"]} if "pilot_coverage" in content else {}),
                     **({"comparisons": comparisons} if comparisons else {}),
-                    pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
-                           for p in report["pages"]])
+                    pages=[dict(slide_number=p["slide_number"], path=str(archive / name))
+                           for name, p in pages.items()])
     if spec["schema_version"] == "1.3":
         raise ValueError("Use the 1.3 decision publisher")
     if not approved_reply(args.reply, 2):
@@ -231,6 +260,10 @@ def submit(deck, args, gate):
             if receipt.exists() or "decision" in state or doc.get(flag):
                 raise ValueError("Missing original decision. Do not reconstruct approval.")
             verdict = interpret(event["text"], gate)
+            if gate == 1 and "font_risk" in shown and verdict == "approve":
+                from scripts.font_pairing import RISK_REPLY
+                if event["text"].strip() != RISK_REPLY:
+                    raise ValueError("字体风险需要二次确认。请展示混排样条并记录用户原话。")
             record = dict(snapshot=token, digest=shown["digest"] if gate == 1 else digest(shown),
                           event=event, reply=event["text"], parser="1.3", decision=verdict,
                           requested_change=event["text"] if verdict == "modify" else None, approved_at=now())
@@ -281,7 +314,7 @@ def present(deck, args, gate):
         mode = contract_versions.evidence_mode(deck)
         result = gate1(deck, args, checked=checked) if gate == 1 else gate2(deck, args)
         result["evidence_mode"] = mode
-        result["buttons"] = ["同意", "要求修改", "不通过"]
+        result["buttons"] = [result.get("font_risk", {}).get("confirmation", "同意"), "要求修改", "不通过"]
         result["binding"] = presentation(deck, gate, read(root / result["snapshot"] / "shown.json"))
         return result
 
@@ -293,6 +326,8 @@ def main(argv=None):
     for action in ("show-1", "approve-1", "show-2", "approve-2"):
         cmd = commands.add_parser(action)
         cmd.add_argument("deck", type=Path)
+        if action == "show-1":
+            cmd.add_argument("--font-request", help="Verbatim font direction for the Gate 1 comparison")
         if action.startswith("approve"):
             cmd.add_argument("--snapshot", required=True)
             source = cmd.add_mutually_exclusive_group(required=True)
@@ -310,6 +345,12 @@ def main(argv=None):
     except (ValueError, OSError, KeyError, TypeError, ParseError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}, ensure_ascii=False))
         return 1
+    if result.get("decision") == "clarify":
+        target = "大纲" if gate == 1 else "样页"
+        result["guidance"] = {
+            "supplement": "本次未批准。请单独发送补充说明，待修改后重新展示。",
+            "approval": f"核对重新展示的{target}后，请单独回复「同意{target}」或展示时要求的确认语。",
+        }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

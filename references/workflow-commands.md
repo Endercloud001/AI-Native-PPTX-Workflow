@@ -7,6 +7,12 @@ $py = ".\.venv\Scripts\python.exe"
 $d = "decks\〈项目名〉"
 ```
 
+需解析 JSON 时用新目录保存原始 stdout、stderr 和 process.json 中的退出码，再核对业务状态。命令名省略 .py。
+
+```powershell
+& $py scripts/run_logged.py "$d/06_output/logs/$([guid]::NewGuid())" recover_delivery $d --json
+```
+
 ## 指定模板
 
 大纲前先查库，按[原页预选](template-preselection.md)核对各库。仅在获准入库时导入新文件，已交接的共享库只读。门 1 后再提取到 `04_slides`。用模板目录验证原件的相对图片路径，交付页用项目内素材。
@@ -23,6 +29,13 @@ $d = "decks\〈项目名〉"
 
 ## 样稿和终稿分别写评
 
+本次渲染含 choreography 时，按阶段只运行对应的一行。逐击命令自行获取桌面锁。
+
+```powershell
+& $py scripts/render_qa.py "$d/06_output/pilot.pptx" --renderer wps --capture-steps --json
+& $py scripts/render_qa.py $d --renderer wps --capture-steps --json
+```
+
 每次渲染后先检查当前图和包。下列本地命令使用真实会话 ID，须先确认独审能看图。收件、改派、旧版和签名路径见[独审派发](critic-dispatch.md)。主控在派审前绑定实际身份，每名作者分别提供一个 `--author`。隔离上下文逐张看图并返回可定位观察。主控另看原图后在项目内完成 [审查包字段](orca-parallel-guide.md) 和 [问题处置](issue-history.md)。
 
 ```powershell
@@ -30,7 +43,7 @@ $d = "decks\〈项目名〉"
 & $py scripts\review_packet.py $d --author "〈作者〉" --critic "〈独审者〉" --coordinator "〈主控〉" --isolation fresh_read_only --can-view --viewer-brief --json
 ```
 
-首轮只转交 `viewer` 及其附件。主控从 `coordinator.packet_path` 读取完整包。用 `--observe-file <file> --inspect` 收取原文并逐页核对，确认 `ready` 后将 `event_id` 填入 `observation_id`。模板页另做第二轮对照。旧清单的 `--summary` 和 `--issue` 示例仅用于理解历史资料。登记稿使用本轮 `render_id` 和审查文件，以下三行按情况只选一行。样稿通过内部复看仍待门 2。终稿有未决问题时先修订。
+首轮只转交 `viewer`、分类指令和指定附件。主控从 `coordinator.packet_path` 读取完整包。优先按独审派发说明从宿主收取原答，转录回退用 `--observe-file <file> --provenance transcribed --inspect`。逐页核对，确认 `ready` 后将 `event_id` 填入 `observation_id`。模板页另做第二轮对照。旧清单的 `--summary` 和 `--issue` 示例仅用于理解历史资料。登记稿使用本轮 `render_id` 和审查文件，以下三行按情况只选一行。样稿通过内部复看仍待门 2。终稿有未决问题时先修订。
 
 ```powershell
 & $py scripts\render_qa.py $d --record-review --render-id "〈样稿编号〉" --review-file "$d\review.json" --status pending_visual_review --json

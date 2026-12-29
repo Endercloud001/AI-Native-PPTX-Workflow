@@ -187,7 +187,15 @@ def build_theme_font_spec(
         return latin, ea, None
 
     resolved = [resolve(str(heading)), resolve(str(body))]
-    if not any(item[2] for item in resolved):
+    for index, role in enumerate(("heading", "body")):
+        latin, ea, intended = resolved[index]
+        cjk = spec_fonts.get(role + "_cjk")
+        if cjk and font_is_installed(cjk, installed_fonts):
+            intended = cjk
+        resolved[index] = (spec_fonts.get(role + "_latin") or latin, ea, intended)
+    if not any(item[2] for item in resolved) and not (
+        spec_fonts.get("heading_latin") or spec_fonts.get("body_latin")
+    ):
         return None
     rebinds = {(latin, ea): intended for latin, ea, intended in resolved if intended}
     faces = []

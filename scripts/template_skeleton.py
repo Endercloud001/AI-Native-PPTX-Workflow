@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -22,7 +23,7 @@ from scripts.pilot_approval import gate2_record
 from scripts.project_io import write_text, local, read
 from scripts.template_duties import verify_source
 from scripts.template_layout import CROSS, require_cross as _cross, directory_kind
-from scripts.template_measure import selected_measurement, structure
+from scripts.template_measure import directory_page, selected_measurement, structure
 from scripts.template_onboard import (SVG, original_svg as _original, _svg_parser,
                                       extract_svg_inner_group, name_picture)
 
@@ -40,6 +41,44 @@ def _label(parent, name, slot, style, color, **attributes):
     node.text = slot["text"]
 
 
+def title_axis(root, title_rect, body_rects):
+    """Choose the tightest enclosing left frame, independent of text and padding."""
+    from scripts.layout_geometry import _painted, _properties, _transform
+
+    x, y, width, height = title_rect
+    right = min(rect[0] for rect in body_rects)
+    if x + width > right:
+        return None
+    frames = []
+    for node in root.iter(SVG + "rect", SVG + "path"):
+        chain = [node, *node.iterancestors()]
+        if any(parent.tag == SVG + "svg" and parent is not root for parent in chain):
+            continue
+        props = [_properties(item) for item in chain]
+        if not _painted(chain, props):
+            continue
+        if node.tag == SVG + "path":
+            match = re.fullmatch(r"\s*M\s*([-\d.]+)[ ,]+([-\d.]+)\s*H\s*([-\d.]+)"
+                                 r"\s*V\s*([-\d.]+)\s*H\s*([-\d.]+)\s*[Zz]\s*", node.get("d", ""))
+            if not match:
+                continue
+            a, b, c, d, end = map(float, match.groups())
+            if end != a:
+                continue
+            rect = a, b, c-a, d-b
+        else:
+            rect = tuple(float(node.get(k, "0").removesuffix("px")) for k in ("x", "y", "width", "height"))
+        try:
+            for prop in props:
+                rect = _transform(rect, prop.get("transform"))
+        except ValueError:
+            continue
+        left, top, w, h = rect
+        if left <= x and top <= y and x+width <= left+w <= right and y+height <= top+h:
+            frames.append((w*h, left+w/2))
+    return min(frames)[1] if frames else x + width/2
+
+
 def _assemble(deck, number):
     from scripts.template_contribution import check_declarations
 
@@ -49,7 +88,7 @@ def _assemble(deck, number):
     gate1_record(deck, outline)
     if number not in spec["pilot_slides"]:
         gate2_record(deck)
-    if not 1 <= number <= len(spec["slides"]) or outline["slides"][number - 1]["page_type"] != "toc":
+    if not 1 <= number <= len(spec["slides"]) or not directory_page(deck, outline, spec["slides"][number-1]):
         raise ValueError("Expected the original slide number of a directory")
     page = spec["slides"][number - 1]
     duty = structure(outline, page)
@@ -104,6 +143,11 @@ def _assemble(deck, number):
         for index, image in enumerate(group.iter(SVG + "image"), 1):
             name_picture(image, f"toc-image-{i}-{index}")
         carrier.append(group)
+    axis = title_axis(root, measurement["title_slot"]["rect"], [s["rect"] for s in slots])
+    if axis is not None:
+        title = root.find("./" + SVG + "text[@id='toc-title']")
+        title.set("x", str(axis))
+        title.set("text-anchor", "middle")
     receipt = dict(svg="04_slides/" + page["output_svg"], source=source, skeleton_kind=kind,
                    intersection=[640, 360] if kind == "cross_quadrant" else None,
                    reference=f"06_output/review/template-originals/{source['revision_sha256']}.svg",

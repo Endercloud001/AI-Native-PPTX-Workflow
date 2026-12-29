@@ -212,6 +212,7 @@ def test_viewer_brief_shares_only_first_pass_inputs(batch, monkeypatch, capsys, 
         assert viewer[key] == packet[key]
     files = packet["attachments"]
     assert viewer["attachments"] == dict(anchor=files["anchor"], checklist=files["checklist"],
+                                         design_checklist=packet["design_checklist"],
                                          spec_sha256=files["spec"][1], contact_sheet=files["images"][0])
     assert viewer["page_facts"] == [dict(p, png_path="05_qa/" + p["png_path"])
                                      for p in packet["page_facts"]]

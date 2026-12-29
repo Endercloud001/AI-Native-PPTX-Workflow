@@ -32,7 +32,7 @@ def test_paired_measurement(batch, tmp_path):
 def test_recheck_after_pixel_swap(batch, monkeypatch):
     from scripts import signoff
     deck, args = batch
-    path = deck / "05_qa/pages/slide_01.png"
+    path = deck / "05_qa" / a.read(deck / "05_qa/qa_report.json")["pages"][0]["png_path"]
     original = signoff.decide
     def change(*params):
         original(*params)

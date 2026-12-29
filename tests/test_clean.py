@@ -423,6 +423,24 @@ def test_human_readable_output_in_dry_run_and_apply(tmp_path: Path) -> None:
     assert not (tmp_path / "decks/alpha/05_qa").exists()
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows worktree junction")
+def test_shared_cache_junction_is_excluded_from_scan_and_apply(tmp_path: Path) -> None:
+    import _winapi
+
+    root = tmp_path / "worktree"
+    shared = tmp_path / "shared"
+    _write_bytes(shared / "__pycache__" / "keep.pyc", b"keep")
+    _write_bytes(root / ".pytest_cache" / "local", b"local")
+    _winapi.CreateJunction(str(shared), str(root / ".cache"))
+    for flags in ((), ("--apply",)):
+        proc = _run_clean("--root", str(root), "--json", *flags)
+        assert proc.returncode == 0, proc.stderr
+        assert [row["path"] for row in json.loads(proc.stdout)["items"]] == [".pytest_cache"]
+        assert (root / ".cache").samefile(shared)
+        assert (shared / "__pycache__" / "keep.pyc").read_bytes() == b"keep"
+    assert not (root / ".pytest_cache").exists()
+
+
 def test_real_repo_dry_run_exits_zero_and_deletes_nothing() -> None:
     monitored = [
         REPO_ROOT / "decks" / ".gitkeep",

@@ -129,6 +129,39 @@ def check_fonts(slide, number, measurement, runs, aliases=None):
     return checks
 
 
+def _font_runs(slide, number, annotations):
+    from scripts.font_pairing import Run
+    for (shape_id, index), nodes in _run_properties(slide):
+        shape, _, run = nodes
+        text = run.findtext(qn("a:t"), "")
+        bold = next((p.get("b") in {"1", "true"} for _, p in _properties(slide, *nodes)
+                     if p is not None and "b" in p.attrib), False)
+        group = shape.getparent()
+        card = group.getroottree().getpath(group) if group.tag == qn("p:grpSp") else ""
+        source = annotations.get((number, shape_id, index), {})
+        role = source.get("role", "")
+        card = source.get("card_id") or card
+        ea = _resolve_font(slide, nodes, "ea")[0] if _EAST_ASIAN.search(text) else None
+        latin = _resolve_font(slide, nodes, "latin")[0] if not ea or re.search("[a-zA-Z0-9]", text) else None
+        location = f"shape {shape_id} run {index}"
+        if ea:
+            part = "".join(_EAST_ASIAN.findall(text)) if latin and latin != ea else text
+            yield Run(location, ea, part, bold, role, card)
+        if latin and latin != ea:
+            yield Run(location, latin, _EAST_ASIAN.sub(" ", text) if ea else text, bold, role, card)
+
+
+def audit_font_pairing(doc, spec, numbers, native_text=None):
+    """Use original page numbers even for a pilot subset."""
+    from scripts.font_pairing import check_runs, theme_issues
+    annotations = {(r["slide_number"], r["shape_id"], r["run_index"]): r
+                   for r in (native_text or {}).get("runs", [])}
+    issues = list(theme_issues(spec["theme"]["fonts"]))
+    for number, slide in zip(numbers, doc.slides, strict=True):
+        issues.extend(check_runs(_font_runs(slide, number, annotations), number))
+    return issues
+
+
 def inspect_package(deck, package, numbers, *, native_text=None, legacy=False):
     deck, package = Path(deck).resolve(), Path(package).resolve()
     if not package.is_relative_to(deck):
@@ -138,6 +171,10 @@ def inspect_package(deck, package, numbers, *, native_text=None, legacy=False):
     numbers = list(numbers)
     if len(doc.slides) != len(numbers) or len(set(numbers)) != len(numbers):
         raise ValueError("Package page mapping mismatch")
+    pairing = [] if legacy else audit_font_pairing(doc, spec, numbers, native_text)
+    blockers = [str(i) for i in pairing if i.code.endswith("_ERROR")]
+    if blockers:
+        raise ValueError(" | ".join(blockers))
     pages = []
     measurements = None
     for position, (number, slide) in enumerate(zip(numbers, doc.slides), 1):
@@ -177,11 +214,15 @@ def inspect_package(deck, package, numbers, *, native_text=None, legacy=False):
                    notes_sha256=digest(notes), timing=slide._element.find(qn("p:timing")) is not None)
         if plan.get("group_animations") and not row["timing"]:
             raise ValueError(f"slide {number}: missing action")
-        if source["page_type"] == "toc" and plan.get("duty_refs") and plan["layout_decision"]["mode"] == "selected":
-            from scripts.template_measure import structure
+        from scripts.template_measure import directory_page, structure
+        if (plan.get("duty_refs") and plan["layout_decision"]["mode"] == "selected"
+                and directory_page(deck, outline, plan)):
             duty = structure(outline, plan)
             kind = directory_kind(standalone_svg(verify_source(deck, duty)), read(deck / duty["calibration"]))
             row["toc"] = audit_directory(doc, position, source, dict(measurement, skeleton_kind=kind))
+        warnings = [str(i) for i in pairing if i.page in {None, number}]
+        if warnings:
+            row["font_warnings"] = warnings
         pages.append(row)
     evidence = audit_contributions(deck, package=doc, numbers=numbers)
     if evidence["errors"]:

@@ -2,7 +2,7 @@
 import re
 
 from scripts import contract_versions
-from scripts.project_io import digest, read, timestamp
+from scripts.project_io import digest, local, read, timestamp
 from scripts.source_audit import audit_sources
 
 
@@ -60,6 +60,9 @@ _AMBIGUOUS = re.compile(
 
 def interpret(reply, gate):
     """Accept a complete affirmative utterance. Unknown clauses never disappear."""
+    from scripts.font_pairing import RISK_REPLY
+    if gate == 1 and reply.strip() == RISK_REPLY:
+        return "approve"
     text = reply.strip().casefold().replace("按你说的", "按这个")
     if not text or _AMBIGUOUS.search(text):
         return "clarify"
@@ -108,6 +111,10 @@ def gate1_record(deck, outline, *, pending=None, replay=False):
         raise ValueError("Gate 1 presentation changed")
     archive = root / token
     shown = read(archive / "shown.json")
+    if "font_risk" in shown:
+        sample = local(archive / "font-sample.svg").read_text("utf8")
+        if digest(sample) != shown["font_risk"]["sample_digest"]:
+            raise ValueError("Changed font sample")
     presented = timestamp(shown["shown_at"])
     content = gate1_content(deck, outline)
     if shown["snapshot"] != token or digest(shown["content"]) != shown["digest"]:

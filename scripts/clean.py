@@ -275,7 +275,9 @@ def _scan_global_caches(root: Path) -> list[CleanCandidate]:
 
     for dirname, kind in ((".cache", "cache_dir"), (".pytest_cache", "pytest_cache_dir")):
         target = root / dirname
-        if target.exists() and target.is_dir() and not target.is_symlink():
+        # Windows worktrees may share .cache through a junction, which is
+        # invisible to is_symlink(). Only propose caches local to this root.
+        if target.is_dir() and not target.is_symlink() and target.resolve() == target:
             rel_path = _assert_target_allowed(root, target, kind)
             found.append(
                 CleanCandidate(

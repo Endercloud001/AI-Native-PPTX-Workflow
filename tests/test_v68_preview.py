@@ -156,3 +156,169 @@ def test_expired_worker_drains_shared_handle_and_restarts_once(tmp_path, monkeyp
     terminate.assert_not_called()
     expired.close.assert_called_once()
     active.close.assert_called_once()
+
+
+@pytest.fixture
+def office_fault(tmp_path, monkeypatch):
+    """Run the worker inline, with the same error pipe consumed by render_com."""
+    client = pytest.importorskip("win32com.client")
+    com = pytest.importorskip("pythoncom")
+    gui = pytest.importorskip("win32gui")
+    app, deck, show = Mock(), Mock(), Mock()
+    app.Presentations.Open.return_value = deck
+    deck.Slides.Count = 1
+    deck.SlideShowSettings.Run.return_value = show
+    monkeypatch.setattr(client, "DispatchEx", Mock(return_value=app))
+    monkeypatch.setattr(page_export, "_owned_pid", lambda *_: None)
+    show.View.Slide.SlideIndex = 1
+    show.Presentation.Name = "secret.pptx"
+
+    def enumerate_windows(visit, _):
+        if deck.SlideShowSettings.Run.called:
+            visit(7, None)
+
+    monkeypatch.setattr(gui, "EnumWindows", enumerate_windows)
+    monkeypatch.setattr(gui, "IsWindowVisible", lambda _: True)
+    monkeypatch.setattr(gui, "GetClassName", lambda _: "Qt5QWindowIcon")
+    monkeypatch.setattr(gui, "GetWindowText", lambda _: "private title secret.pptx")
+    monkeypatch.setattr(page_export.time, "sleep", Mock())
+    monkeypatch.setattr("ctypes.windll.user32.SetProcessDPIAware", Mock())
+
+    ctx, parent, child = Mock(), Mock(), Mock()
+    ctx.Pipe.return_value = parent, child
+    process = ctx.Process.return_value
+    process.is_alive.return_value = False
+    process.exitcode = 0
+    messages = []
+    child.send.side_effect = messages.append
+    parent.poll.side_effect = lambda *_: bool(messages)
+    parent.recv.side_effect = lambda: messages.pop(0)
+
+    def start():
+        job = ctx.Process.call_args.kwargs
+        job["target"](*job["args"], **job["kwargs"])
+
+    process.start.side_effect = start
+    monkeypatch.setattr(page_export.multiprocessing, "get_context", lambda _: ctx)
+    fault = com.com_error(-2147352567, "secret.pptx",
+                          (0, "private title", "private text", None, 0, -2147467259), None)
+    calls = dict(Open=app.Presentations.Open, Export=deck.Slides.Item.return_value.Export,
+                 Run=deck.SlideShowSettings.Run, Close=deck.Close, Next=show.View.Next,
+                 Exit=show.View.Exit, DispatchEx=client.DispatchEx)
+
+    def fail(operation, error=fault):
+        if operation != "PrintWindow":
+            monkeypatch.setattr(page_export, "_window_image", Mock())
+            calls[operation].side_effect = [None, error] if operation == "Next" else error
+        with pytest.raises(RuntimeError) as caught:
+            page_export.render_com("wps", tmp_path / "secret.pptx", tmp_path / "wps",
+                                   320, 180, 10, steps=[2])
+        expected = page_export.RendererUnavailable if operation == "DispatchEx" else RuntimeError
+        assert type(caught.value) is expected
+        assert calls[operation].call_count == (2 if operation == "Next" else 1)
+        return str(caught.value)
+
+    return fail, calls
+
+
+def test_office_fault_print_window_has_fixed_name_and_frame(office_fault, monkeypatch):
+    fail, calls = office_fault
+    gui = pytest.importorskip("win32gui")
+    ui = pytest.importorskip("win32ui")
+    monkeypatch.setattr(gui, "GetWindowRect", lambda _: (0, 0, 320, 180))
+    for name in ("GetWindowDC", "ReleaseDC", "DeleteObject"):
+        monkeypatch.setattr(gui, name, Mock())
+    monkeypatch.setattr(ui, "CreateDCFromHandle", Mock())
+    monkeypatch.setattr(ui, "CreateBitmap", Mock())
+    calls["PrintWindow"] = Mock(return_value=0)
+    monkeypatch.setattr("ctypes.windll.user32.PrintWindow", calls["PrintWindow"])
+    assert fail("PrintWindow") == "wps export failed: Capture page=1 click=0 WPS PrintWindow failed"
+
+
+@pytest.mark.parametrize("operation", ["Open", "Export", "Run", "Run+Close"])
+def test_office_fault_original_discovery_tuple(office_fault, operation):
+    fail, calls = office_fault
+    fault = RuntimeError(-2147352567, "test", (0, None, None, None, 0, -2147467259), None)
+    cleanup = ""
+    if operation == "Run+Close":
+        calls["Close"].side_effect = RuntimeError("cleanup")
+        cleanup = " | cleanup: Close RuntimeError"
+        operation = "Run"
+    page = " page=1" if operation == "Export" else ""
+    assert fail(operation, fault) == (
+        f"wps export failed: {operation}{page} HRESULT=-2147352567 scode=-2147467259{cleanup}")
+
+
+@pytest.mark.parametrize("fault", [
+    RuntimeError("secret.pptx HRESULT=-2147352567 scode=-2147467259"),
+    RuntimeError("WPS PrintWindow failed"),
+    RuntimeError(-2147352567, "title", (0, None, None, None, 0, -2147467259)),
+    RuntimeError(-2147352567, 123, (0, None, None, None, 0, -2147467259), None),
+    RuntimeError(-2147352567, "title", [0, None, None, None, 0, -2147467259], None),
+    RuntimeError(-2147352567, "title", (0, None, None, None, 0, -2147467259, 1), None),
+    RuntimeError(-2147352567, "title", (0, 123, None, None, 0, -2147467259), None),
+    RuntimeError(-2147352567, "title", (0, None, None, None, 0, True), None),
+    RuntimeError(-2147352567, "title", (0, None, None, None, 0, "-2147467259"), None),
+    RuntimeError(True, "title", (0, None, None, None, 0, -2147467259), None),
+    RuntimeError(-2147352567, "title", (0, None, None, None, 0, -2147467259), "text"),
+    RuntimeError(-2147352567, "title", (0, None, None, None, 0, -2147467259), -1),
+    RuntimeError(-2147352567, "title", (65536, None, None, None, 0, -2147467259), None),
+    RuntimeError(-2147352567, "title", (0, None, None, None, -1, -2147467259), None),
+    RuntimeError(-2147352567, "title", (0, None, None, None, 0, 2**64), None),
+    ValueError(-2147352567, "title", (0, None, None, None, 0, -2147467259), None),
+])
+def test_office_fault_rejects_unverified_codes(office_fault, fault):
+    fail, _ = office_fault
+    assert fail("Open", fault) == f"wps export failed: Open {type(fault).__name__}"
+
+
+def test_office_fault_unrelated_attributes_do_not_identify_com(office_fault):
+    fail, _ = office_fault
+    fault = ValueError("private text")
+    fault.hresult = -2147352567
+    fault.excepinfo = (0, None, None, None, 0, -2147467259)
+    assert fail("Open", fault) == "wps export failed: Open ValueError"
+
+
+@pytest.mark.parametrize("operation", ["Open", "Export", "Run"])
+def test_office_fault_identifies_operation_without_document_data(office_fault, operation):
+    fail, _ = office_fault
+    page = " page=1" if operation == "Export" else ""
+    assert fail(operation) == (
+        f"wps export failed: {operation}{page} HRESULT=-2147352567 scode=-2147467259")
+
+
+def test_office_fault_names_next_target(office_fault):
+    fail, _ = office_fault
+    assert fail("Next") == (
+        "wps export failed: Next page=1 click=2 HRESULT=-2147352567 scode=-2147467259")
+
+
+def test_office_fault_keeps_run_before_close(office_fault):
+    fail, calls = office_fault
+    calls["Close"].side_effect = RuntimeError("private text")
+    assert fail("Run") == (
+        "wps export failed: Run HRESULT=-2147352567 scode=-2147467259"
+        " | cleanup: Close RuntimeError")
+    calls["Close"].assert_called_once()
+
+
+def test_office_fault_close_alone_fails(office_fault):
+    fail, _ = office_fault
+    assert fail("Close") == "wps export failed: Close HRESULT=-2147352567 scode=-2147467259"
+
+
+def test_office_fault_unavailable_only_on_dispatch(office_fault):
+    fail, calls = office_fault
+    assert fail("DispatchEx") == (
+        "Kwpp.Application unavailable: DispatchEx HRESULT=-2147352567 scode=-2147467259")
+    calls["Open"].assert_not_called()
+
+
+def test_office_fault_nested_cleanup(office_fault):
+    fail, calls = office_fault
+    calls["Exit"].side_effect = ValueError("private title")
+    calls["Close"].side_effect = OSError("secret.pptx")
+    assert fail("Next") == (
+        "wps export failed: Next page=1 click=2 HRESULT=-2147352567 scode=-2147467259"
+        " | cleanup: Exit ValueError | cleanup: Close OSError")

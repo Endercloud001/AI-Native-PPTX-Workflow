@@ -91,7 +91,7 @@ def test_all_release_consumers(released):
     root = deck / "06_output/review"
     receipt = root / "reviews" / f"{rid}.json"
     original = receipt.read_bytes()
-    for path in (deck / "06_output/deck.pptx", deck / "05_qa/pages/slide_01.png",
+    for path in (deck / "06_output/deck.pptx", deck / "05_qa" / signed["pages"][0]["png_path"],
                  deck / "01_sources/KEY_FACTS_ANCHOR.md", deck / "04_slides/slide_03.svg",
                  root / "packets" / f"{rid}.json", root / "gate1/current.json", root / "gate2/current.json"):
         data = path.read_bytes()

@@ -4,6 +4,10 @@
 
 ## 从计划到原生包
 
+1.3 每页可任选一种写法。按组指定顺序、多效果和后效时用 `group_animations`。讲解依赖逐击顺序时用 `choreography`，它覆盖默认动画。按[编排示例](../docs/V7-02.md)安排读题态和从 1 连续编号的 beats，每击选 groups 或 swap_in_place，同址替换须在 SVG 内对齐。检查同级首项静置、图文拆击、同击多答、空首帧和碎击。
+
+样稿与全稿分别判断。含编排时执行对应的[WPS 抓帧命令](../docs/V7-06.md)，旧 1.3 可选。按本轮报告的 playback.frames 检查每页第 0 帧和第 1 至 K 击。静态图展示所有对象，无法判断答案提前出现。[预测题独审记录](fulfillment.md)仍需另交。
+
 `validate.py spec --outline` 会把计划阶段的提示标为 `evidence=plan`。没有章节信息时只查单页入场。规格里的 `group_animations` 可以直接数出明确声明的自动入场组数，方向和继承全局动画的其他组要到构建后再查。
 
 启用动效的 `build_pptx.py --json` 会在发布前读取本轮原生包。结果里的 `motion_audit.pages` 并列显示计划和原生值，`motion_audit.warnings` 以原生值为准。例如规格显式声明 4 组，另 1 组继承全局动画，`planned_automatic_entrances` 为 4，`automatic_entrances` 为 5，构建成功并提示复看该页。静态构建和 `--no-motion` 不增加这个字段。

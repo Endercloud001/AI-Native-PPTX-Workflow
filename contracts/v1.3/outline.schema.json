@@ -77,6 +77,10 @@
           "type": "integer",
           "minimum": 0
         },
+        "icon_count": {
+          "type": "integer",
+          "minimum": 0
+        },
         "vector_diagram_count": {
           "type": "integer",
           "minimum": 0
@@ -204,6 +208,19 @@
                 "type": "string",
                 "pattern": "^01_sources/[^\\\\:]+\\.json$"
               }
+            }
+          }
+        },
+        "discarded_layouts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["template_id", "layout_id", "reason"],
+            "properties": {
+              "template_id": {"type": "string", "pattern": "\\S"},
+              "layout_id": {"type": "string", "pattern": "\\S"},
+              "reason": {"type": "string", "pattern": "\\S"}
             }
           }
         },

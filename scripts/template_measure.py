@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 
 from PIL import ImageFont
-import uharfbuzz as hb
 
 from scripts import contract_versions, media_evidence, typeset
 from scripts.contract_checks import style_digest
@@ -20,22 +19,6 @@ from scripts.template_layout import layout_canvas, rank_layouts
 
 def _fold(name):
     return " ".join(name.split()).casefold()
-
-
-def _faces():
-    """Resolve aliases from each face's own name table, not a guessed style suffix."""
-    for path in dict.fromkeys(typeset._font_paths("")):
-        try:
-            blob = hb.Blob.from_file_path(str(path))
-            for index in range(hb.Face(blob).count):
-                face = hb.Face(blob, index)
-                aliases = {face.get_name(n.name_id, n.language) for n in face.list_names()
-                           if n.name_id in {1, 4, 6, 16}}
-                table = face.reference_table("OS/2").data
-                if len(table) >= 6:
-                    yield path, index, {a for a in aliases if a}, int.from_bytes(table[4:6], "big")
-        except (OSError, RuntimeError, ValueError):
-            continue
 
 
 def _font(style, theme_family, faces, substitution_reason, checksums):
@@ -68,7 +51,17 @@ def structure(outline, page):
                  and (d["required"] or d["duty_id"] in page.get("duty_refs", []))), None)
 
 
-def _request(spec, request):
+def directory_page(deck, outline, page):
+    """Progress-bar chapter pages belong to template_story, not the directory generator."""
+    kind = outline["slides"][page["slide_number"]-1]["page_type"]
+    if kind != "section_divider":
+        return kind == "toc"
+    duty = structure(outline, page)
+    return bool(duty and duty.get("calibration") and
+                read(deck / duty["calibration"])["layout"]["reading_task"] in {"directory", "toc"})
+
+
+def _request(families, request):
     if not isinstance(request, dict) or set(request) - {"title", "body", "substitution_reason"}:
         raise ValueError("Expected title and body typography with optional substitution_reason")
     reason = request.get("substitution_reason", "")
@@ -76,7 +69,7 @@ def _request(spec, request):
         raise ValueError("Expected a substitution reason")
     result = {"substitution_reason": reason.strip()}
     for role, key, size in [("title", "heading", 32), ("body", "body", 44)]:
-        family = _split_font_stack(spec["theme"]["fonts"][key])[0]
+        family = families[key]
         supplied = request.get(role, {})
         if not isinstance(supplied, dict):
             raise ValueError("Expected a font request")
@@ -100,7 +93,7 @@ class MeasurementBatch:
         if _checked is None:
             self.gate = gate1_record(self.deck, self.outline)
             media_evidence.check_media(self.deck, self.spec)
-        self.faces = list(_faces())
+        self.faces = list(typeset.font_faces())
         self.fonts = {}
         self.checksums = {}
 
@@ -155,7 +148,11 @@ def _measure(batch, number, request):
             or any(not isinstance(b["content"].get("text"), str) or not b["content"]["text"].strip()
                    for b in blocks)):
         raise ValueError("Each measured block needs a unique ID and nonempty text")
-    style = _request(spec, {} if request is None else request)
+    fonts = spec["theme"]["fonts"]
+    families = {role: _split_font_stack(typeset.role_font(fonts, role, text))[0]
+                for role, text in (("heading", page["action_title"]),
+                                   ("body", " ".join(b["content"]["text"] for b in blocks)))}
+    style = _request(families, {} if request is None else request)
     report = dict(schema_version="1.3", slide_number=number, source=duty["source"], request=style,
                   gate1_sha256=digest(batch.gate), calibration_sha256=digest(calibration), fonts={},
                   page_sha256=digest({k: page.get(k) for k in ("blocks", "action_title", "layout_pattern",
@@ -184,7 +181,7 @@ def _measure(batch, number, request):
     title = {"block_id": "title", "content": {"text": approved["action_title"]}}
     measurements = {}
     for role, theme_key, group in (("title", "heading", [title]), ("body", "body", blocks)):
-        theme_family = _split_font_stack(spec["theme"]["fonts"][theme_key])[0]
+        theme_family = families[theme_key]
         font, meta = batch.font(style[role], theme_family, style["substitution_reason"])
         if font is None:
             return reject({**meta, "role": role, "conflict_blocks": [b["block_id"] for b in group]})

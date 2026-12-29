@@ -16,6 +16,7 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 
 from scripts import contract_versions as versions
+from scripts.visual_diversity import diversity_warnings
 from scripts.contract_checks import Issue, _inside, _load, check_template_refs, is_structural_slide, optional_plan
 from scripts.plan_validation import MEDIA_LAYOUT_PATTERNS, load_spec, validate_outline, validate_spec
 from scripts.svg_validation import (
@@ -36,6 +37,7 @@ def collect_svg_static_warnings(path, *, spec=None, templates_root=ROOT / "templ
     path = Path(path)
     files = svg_files(path)
     warnings = static_warnings(files, spec)
+    warnings.extend(diversity_warnings(files))
     if spec is not None:
         from scripts.template_audit import template_grounding_warnings
         svg_dir = path if path.is_dir() else path.parent
@@ -108,6 +110,13 @@ def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
             ai_num = ai_count if isinstance(ai_count, int) and not isinstance(ai_count, bool) else 0
             zero_media = (web_num == 0 and ai_num == 0)
         if zero_media:
+            icons = vs.get("icon_count", 0) if isinstance(vs, dict) else 0
+            advice = ""
+            if (outline_data.get("scenario") == "live_talk" and slide_count >= 10
+                    and (type(icons) is not int or icons < 6)):
+                advice = (". Fewer than 6 planned icons. Explain the visual strategy at Gate 1 "
+                          "or plan distinct icons with scripts/icon_catalog.py search and key diagrams "
+                          "from references/diagram-patterns.md")
             warnings.append({
                 "file": str(path),
                 "path": "$.visual_strategy",
@@ -115,22 +124,37 @@ def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
                 "message": (
                     f"Deck has {slide_count} slides (>= 6) with 0 web_photo_count and 0 ai_generate_count "
                     "in visual_strategy; plan 2-3 real/AI media slides unless the user explicitly requested "
-                    "a vector-only deck at Gate 1"
+                    "a vector-only deck at Gate 1" + advice
                 ),
             })
 
+    if outline_data and outline_data.get("schema_version") == "1.3":
+        from scripts.layout_diversity import template_warnings
+        warnings.extend(template_warnings(path, outline_data))
     return warnings
 
 
-def collect_spec_warnings(path, *, outline=None) -> list[dict]:
+def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[dict]:
     """Non-blocking Stage 3 advice; never affects validate_spec()."""
     path = Path(path)
     data = optional_plan(path) or {}
     slides = data.get("slides")
     if not isinstance(slides, list) or not all(isinstance(slide, dict) for slide in slides):
         return []
-    outline_slides = (optional_plan(outline) or {}).get("slides")
+    from scripts.layout_diversity import layout_warnings, template_warnings
+    plan = optional_plan(outline if outline is not None else path.parent / "02_outline.json") or {}
+    outline_slides = plan.get("slides")
     warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
+    if data.get("schema_version") == "1.3":
+        warnings.extend(layout_warnings(path, slides, plan))
+        warnings.extend(template_warnings(path, plan, templates_root))
+    if data.get("schema_version") == "1.3" and isinstance(data.get("theme"), dict):
+        from scripts.font_pairing import theme_issues
+        fonts = data["theme"].get("fonts")
+        if isinstance(fonts, dict):
+            warnings.extend(dict(file=str(path), path="$.theme.fonts." + i.location,
+                                 code=i.code, message=str(i)) for i in theme_issues(fonts)
+                            if i.code.endswith("_WARNING"))
     for i, slide in enumerate(slides):
         if is_structural_slide(slide):
             continue
@@ -375,8 +399,9 @@ def main(argv=None):
             warnings = collect_outline_warnings(args["path"], sources_dir=args.get("sources_dir"))
         elif handler is validate_spec:
             warnings = collect_spec_warnings(args["path"], outline=args.get("outline"))
-        elif handler is validate_svg and args.get("spec") and not errors:
-            warnings = collect_svg_static_warnings(args["path"], spec=args["spec"])
+        elif handler is validate_svg and (not errors or any(
+                e.code in {"DISPLAY_FONT_IN_BODY_ERROR", "FAUX_BOLD_ON_LIGHT_FONT_ERROR"} for e in errors)):
+            warnings = collect_svg_static_warnings(args["path"], spec=args.get("spec"))
     except ValueError as exc:
         errors = [Issue(Path("validate.py"), "$", "CLI", str(exc))]
         status = 2

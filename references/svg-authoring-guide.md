@@ -110,7 +110,7 @@ Use standard vector primitives that map 1:1 to editable PowerPoint shapes:
     ```
   - **Full-canvas background textures**: When a slide places a full-canvas background `<image>` with `>= 2` native editable textboxes on top, `scripts/build_pptx.py` classifies it as `background_images` (`is_native_editable = True`). Never delete clean template background textures only to hand-draw hundreds of decorative gridlines!
   - When validating template SVGs directly (which reference sibling `../assets/`), pass `--asset-root templates\<name>` to `scripts\validate.py svg`.
-- Vector icons are available under `templates/icons/chunk-filled/*.svg` (compact, single-color vector paths that scale cleanly at any size).
+- Search the 641 bilingual `chunk-filled` icons with `scripts/icon_catalog.py search`, then use `embed` to preserve semantic identity. See [diagram patterns](diagram-patterns.md) for eight visual structures, brand exclusions and directory-wide reuse checks.
 
 ### Background and footer layers
 
@@ -185,7 +185,7 @@ Avoid uniform fade-on-every-slide decks: `validate.py spec` emits `MONOTONOUS_MO
 | Quote / Key insight | `fade` | `entrance_fade` | Calm, editorial reveal |
 | Continuous transformation | `morph` | `none` or `entrance_fade` | **Prerequisite**: adjacent slides MUST share identical `!!key` group IDs (e.g. `<g id="!!hero">`) so PowerPoint Morph matches objects |
 
-**Verified `03_spec.json` Enums (strictly enforced by `contracts/spec.schema.json`)**:
+**Base enums** (`contracts/spec.schema.json`). For 1.3 group effects, exits, emphasis or choreography use `contracts/v1.3/spec.schema.json` and [motion audit](motion-audit.md).
 - `default_transition` / `slides[].transition`: `none`, `fade`, `push`, `wipe`, `cover`, `reveal`, `uncover`, `split`, `morph`
 - `default_animation` / `slides[].animation` / `group_animations.<id>.effect`: `none`, `auto`, `entrance_appear`, `entrance_fade`, `entrance_fly`, `entrance_wipe`, `entrance_zoom`, `entrance_split`, `entrance_peek`
 
