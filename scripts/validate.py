@@ -128,18 +128,26 @@ def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
                 ),
             })
 
+    if outline_data and outline_data.get("schema_version") == "1.3":
+        from scripts.layout_diversity import template_warnings
+        warnings.extend(template_warnings(path, outline_data))
     return warnings
 
 
-def collect_spec_warnings(path, *, outline=None) -> list[dict]:
+def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[dict]:
     """Non-blocking Stage 3 advice; never affects validate_spec()."""
     path = Path(path)
     data = optional_plan(path) or {}
     slides = data.get("slides")
     if not isinstance(slides, list) or not all(isinstance(slide, dict) for slide in slides):
         return []
-    outline_slides = (optional_plan(outline) or {}).get("slides")
+    from scripts.layout_diversity import layout_warnings, template_warnings
+    plan = optional_plan(outline if outline is not None else path.parent / "02_outline.json") or {}
+    outline_slides = plan.get("slides")
     warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
+    if data.get("schema_version") == "1.3":
+        warnings.extend(layout_warnings(path, slides, plan))
+        warnings.extend(template_warnings(path, plan, templates_root))
     if data.get("schema_version") == "1.3" and isinstance(data.get("theme"), dict):
         from scripts.font_pairing import theme_issues
         fonts = data["theme"].get("fonts")

@@ -23,10 +23,12 @@ def _converted(sources, folder):
     from lxml import etree
     from scripts.ppt_master_runtime import convert_svgs_to_native_pptx
     from scripts.template_layout import standalone_svg
+    from scripts.reference_clip import prepare_clips
 
     groups = {}
     for i, source in enumerate(sources):
         root = standalone_svg(source)
+        prepare_clips(root)
         for el in root.iter():
             if el.get("transform") == "translate(0 0) scale(1)":
                 del el.attrib["transform"]

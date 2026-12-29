@@ -58,6 +58,10 @@ def gate1(deck, args, *, checked=None):
             changes = shown["changes"] = diff(previous, content["outline"])
         risk = {}
         if outline["schema_version"] == "1.3":
+            from scripts.layout_diversity import template_warnings
+            if warnings := list(template_warnings(path, outline)):
+                risk["layout_warnings"] = warnings
+                shown["layout_warnings"] = warnings
             from scripts.font_pairing import RISK_REPLY, risk_sample
             request = getattr(args, "font_request", None) or ""
             principles = outline.get("visual_strategy", {}).get("principles", "")
@@ -72,7 +76,7 @@ def gate1(deck, args, *, checked=None):
         with commit_lock(deck, "display Gate 1"):
             if read(path) != outline or gate1_content(deck, outline) != content:
                 raise ValueError("Gate 1 inputs changed before display")
-            if risk:
+            if "font_risk" in risk:
                 local(target).parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(sample.encode("utf8"))
             atomic(root / token / "shown.json", shown)

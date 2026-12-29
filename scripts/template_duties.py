@@ -136,7 +136,7 @@ def diff(old_outline, new_outline):
     for key in sorted(set(old) | set(new)):
         if old.get(key) != new.get(key):
             result["duties"].append(dict(duty_id=key, before=old.get(key), after=new.get(key)))
-    for key in ("template_mode", "discarded_templates", "require_native_master", "pilot_policy"):
+    for key in ("template_mode", "discarded_templates", "discarded_layouts", "require_native_master", "pilot_policy"):
         before, after = (data.get("visual_strategy", {}).get(key) for data in (old_outline, new_outline))
         if before != after:
             result["duties"].append(dict(field=key, before=before, after=after))

@@ -95,7 +95,27 @@ def _font(family, size, bold):
 
 
 def _glyphs(nodes, box, size):
-    """Locate each run by its native typeface advances within its text shape."""
+    """Partition explicit lines by their largest run before estimating glyph positions."""
+    lines = []
+    previous = None
+    for node in nodes:
+        if previous is not node.getparent() or (node.getprevious() is not None
+                                                and node.getprevious().tag == qn("a:br")):
+            lines.append([])
+        lines[-1].append(node)
+        previous = node.getparent()
+    heights = [max(int(n.find(qn("a:rPr")).get("sz", "0")) if n.find(qn("a:rPr")) is not None
+                   else 0 for n in line) or 1200 for line in lines]
+    left, top, right, bottom = box
+    total = sum(heights)
+    y = top
+    for line, height in zip(lines, heights):
+        end = y + (bottom-top)*height/total
+        yield from _line_boxes(line, (left, y, right, end), size, len(lines) > 1)
+        y = end
+
+
+def _line_boxes(nodes, box, size, multiline):
     x, y, right, bottom = box
     weights = []
     for node in nodes:
@@ -107,6 +127,13 @@ def _glyphs(nodes, box, size):
                          props.get("b") in ("1", "true"))
         weights.append([font.getlength(c) if font else 1 for c in node.findtext(qn("a:t"), "")])
     unit = (right - x) / (sum(map(sum, weights)) or 1)
+    if multiline:
+        # Font advances are in 96 dpi pixels. The slide and shape use EMUs.
+        unit = min(unit, 9525)
+        align = nodes[0].getparent().find(qn("a:pPr"))
+        if align is not None:
+            spare = right - x - unit * sum(map(sum, weights))
+            x += spare * {"ctr": .5, "r": 1}.get(align.get("algn"), 0)
     for node, advances in zip(nodes, weights):
         boxes = []
         for c, advance in zip(node.findtext(qn("a:t"), ""), advances):
@@ -159,6 +186,8 @@ def audit_contrast(pptx_path, pages, native_text):
                         if bounds and glyphs is None:
                             glyphs = list(_glyphs(nodes, bounds, (prs.slide_width, prs.slide_height)))
                         manual.append({**item, "minimum": minimum, "foreground": foreground,
+                                       "classification": "sampling_uncertain",
+                                       "advice": "Check local strokes. For texture use a translucent linearGradient scrim.",
                                        "glyphs": glyphs[offset] if glyphs else [],
                                        "reason": "unresolved_style" if css else "local_background",
                                        "issue_id": f"contrast-{number}-{block}-{occurrences[block]}"})
@@ -166,7 +195,7 @@ def audit_contrast(pptx_path, pages, native_text):
                     ratio = _ratio(foreground, background)
                     checks.append({**item, "minimum": minimum, "ratio": ratio})
                     if ratio < minimum:
-                        errors.append(f"[FM-04] slide {number} block {block} "
+                        errors.append(f"[FM-04] real_low_contrast slide {number} block {block} "
                                       f"{item['text']!r}: {ratio:.2f}:1 < {minimum:g}:1")
     return {"checks": checks, "errors": errors, "manual_review": manual}
 
@@ -235,11 +264,12 @@ def _validate_target(image, target, finding, row, decisions):
         if finding.get("result") == "pass":
             edge = _weak_edge(image, boxes[i], target["foreground"] or fg, target["minimum"])
             if edge:
-                raise ValueError(f"{key}: low contrast at glyph {i+1} near {edge}, inspect this edge")
+                raise ValueError(f"{key}: [FM-04] real_low_contrast at glyph {i+1} near {edge}, inspect this edge")
         ratios.append(_ratio(fg, bg))
     failed = min(ratios) < target["minimum"]
     if finding.get("result") != ("fail" if failed else "pass"):
-        raise ValueError(f"{key}: contrast decision disagrees with {min(ratios):.2f}:1")
+        label = "[FM-04] real_low_contrast " if failed else ""
+        raise ValueError(f"{key}: {label}contrast decision disagrees with {min(ratios):.2f}:1")
     action = decisions.get(key)
     if failed and (key not in row.get("issues", []) or not action):
         raise ValueError(f"{key}: contrast failure requires FM-04 P0")
