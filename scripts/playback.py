@@ -14,7 +14,7 @@ def check_steps(paths, beats):
     """Require each target to change and reject changes outside the current beat."""
     if len(paths) != len(beats) + 1:
         raise ValueError("missing or extra playback frames")
-    previous = None
+    previous = previous_change = None
     for k, path in enumerate(paths):
         with Image.open(path) as image:
             if image.format != "PNG" or (previous and image.size != previous.size):
@@ -39,8 +39,12 @@ def check_steps(paths, beats):
                 if not mask.crop(rect(box)).getbbox():
                     raise ValueError(f"step {k}: missing change in {name}")
                 ImageDraw.Draw(allowed).rectangle(rect(box), fill=255)
-            for box in deferred.values():
-                ImageDraw.Draw(allowed).rectangle(rect(box), fill=255)
+            # A group can contain large empty gaps. Only pixels that actually
+            # changed on the preceding click can settle as its hide/dim effect.
+            if deferred and previous_change is not None:
+                for box in deferred.values():
+                    region = rect(box)
+                    allowed.paste(255, region, previous_change.crop(region))
             extra = ImageChops.subtract(mask, allowed)
             for future in beats[k:]:
                 for name, box in future.items():
@@ -48,11 +52,12 @@ def check_steps(paths, beats):
                         raise ValueError(f"step {k}: EARLY_REVEAL {name}")
             # Allow a narrow antialiasing fringe around native bounds.
             pad = max(2, round(sw*.005))
-            for box in (*beat.values(), *deferred.values()):
+            for box in beat.values():
                 x, y, right, bottom = rect(box)
                 ImageDraw.Draw(extra).rectangle((x-pad,y-pad,right+pad,bottom+pad), fill=0)
             if not beats[k-1] or extra.getbbox():
                 raise ValueError(f"step {k}: unexpected change {extra.getbbox()}")
+            previous_change = mask.point(lambda value: 255 if value else 0)
         previous = current
 
 

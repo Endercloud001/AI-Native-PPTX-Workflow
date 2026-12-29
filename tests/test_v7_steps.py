@@ -235,3 +235,72 @@ def test_publication_identifies_changed_frame(animated, simulated, monkeypatch):
     with pytest.raises(ValueError, match="Changed playback file: .*slide_01/step_01.png"):
         render_qa.render_qa(animated / "06_output/pilot.pptx", renderer="wps",
                             capture_steps=True, width=320, height=180)
+
+
+@pytest.mark.parametrize("effect", ["hide-on-next-click", {"type": "dim", "color": "#808080"}])
+def test_deferred_group_gap_does_not_cover_future_pixels(candidate, effect):
+    from scripts.project_io import read, atomic
+    spec = read(candidate / "03_spec.json")
+    slide = spec["slides"][0]
+    slide["choreography"] = {"stage_0_visible": [], "beats": [
+        {"beat": 1, "groups": ["split"], "after_effect": effect},
+        {"beat": 2, "groups": ["blue"]},
+        {"beat": 3, "groups": ["green"], "after_effect": "hide-on-next-click"}]}
+    atomic(candidate / "03_spec.json", spec)
+    svg = candidate / "04_slides" / slide["output_svg"]
+    svg.write_text(svg.read_text("utf8").replace("</svg>", """
+      <g id="split" fill="#FF0000">
+        <rect x="128" y="144" width="128" height="144"/>
+        <rect x="640" y="144" width="128" height="144"/>
+      </g>
+      <g id="blue"><rect x="896" y="144" width="128" height="144" fill="#0000FF"/></g>
+      <g id="green"><rect x="384" y="144" width="128" height="144" fill="#008000"/></g>
+    </svg>"""), "utf8")
+    package = build_pptx.build_deck(candidate, pilot=True)["pptx_path"]
+    beats = fulfillment.targets(package)[0]
+    assert len(beats) == 3
+
+    def frame(n, *, leak=False, missing=False, stray=False):
+        path = candidate / f"click-{n}.png"
+        image = Image.new("RGB", (320, 180), "white")
+        draw = ImageDraw.Draw(image)
+        if n == 1 or (n >= 2 and isinstance(effect, dict)):
+            for x in (32, 160):
+                draw.rectangle((x, 36, x+31, 71), fill="red" if n == 1 else "gray")
+        if n >= 2 and not missing:
+            draw.rectangle((224, 36, 255, 71), fill="blue")
+        if n == 3 or leak:
+            draw.rectangle((96, 36, 111 if leak else 127, 71), fill="green")
+        if stray:
+            draw.point((80, 50), fill="black")
+        image.save(path)
+        return path
+
+    paths = [frame(n) for n in range(4)]
+    fulfillment.check_steps(paths, beats)
+    with pytest.raises(ValueError, match="missing change in blue"):
+        frame(2, missing=True)
+        fulfillment.check_steps(paths, beats)
+    with pytest.raises(ValueError, match="step 2: EARLY_REVEAL green"):
+        frame(2, leak=True)
+        fulfillment.check_steps(paths, beats)
+    with pytest.raises(ValueError, match="step 2: unexpected change"):
+        frame(2, stray=True)
+        fulfillment.check_steps(paths, beats)
+
+
+def test_deferred_hide_can_overlap_the_incoming_shape(tmp_path):
+    from scripts.playback import Beat
+    first, second = Beat(), Beat()
+    first["red"] = second.deferred["red"] = (.1, .2, .6, .4)
+    second["blue"] = (.5, .2, .8, .4)
+    paths = []
+    for n in range(3):
+        image = Image.new("RGB", (320, 180), "white")
+        if n == 1:
+            ImageDraw.Draw(image).rectangle((32, 36, 191, 71), fill="red")
+        if n == 2:
+            ImageDraw.Draw(image).rectangle((160, 36, 255, 71), fill="blue")
+        paths.append(tmp_path / f"overlap-{n}.png")
+        image.save(paths[-1])
+    fulfillment.check_steps(paths, [first, second])

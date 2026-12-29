@@ -94,8 +94,11 @@ def _match(source, native, number, review):
                 yield svg, run
         else:
             blocks = sorted({s["block_id"] for s in candidates})
+            # Matching card ownership can be ambiguous even when the role is certain.
+            roles = {s["role"] for s in candidates}
+            role = next(iter(roles)) if len(roles) == 1 and len(candidates) == counts[lookup] else "body"
             for run in runs:
-                svg = {"role": "body", "block_id": "/".join(blocks) or f"shape-{run['shape_id']}"}
+                svg = {"role": role, "block_id": "/".join(blocks) or f"shape-{run['shape_id']}"}
                 review.append({
                     **svg, **run, "slide_number": number, "reason": "unmatched_native_text",
                 })
