@@ -2,6 +2,7 @@
 from pathlib import Path
 from uuid import uuid4
 
+from scripts.playback import evidence_files
 from scripts.project_io import atomic, digest, file_digest, local, now, read
 from scripts.release_evidence import ReleaseInspection, build_inputs, audit_inputs
 
@@ -80,6 +81,8 @@ def _immutable(report):
     fields = ("render_id", "build_id", "purpose", "pptx_path", "pptx_sha256", "spec_sha256",
               "anchor_sha256", "checklist_sha256", "checklist_ref", "contact_sheet_path",
               "contact_sheet_sha256", "rendered_at", "renderer", "fallback_warning", "static_warnings")
+    if "playback" in report:
+        fields += ("playback",)
     return {**{k: report[k] for k in fields},
             "pages": [{k: v for k, v in p.items() if k != "issues"} for p in report["pages"]]}
 
@@ -125,6 +128,7 @@ def _check_render(deck, report, purposes, *, release=None):
             raise ValueError(f"Changed {k}")
     files = [(p["png_path"], p["png_sha256"]) for p in report["pages"]]
     files.append((report["contact_sheet_path"], report["contact_sheet_sha256"]))
+    files.extend(evidence_files(report).items())
     for name, expected in files:
         path = (out / name).resolve()
         if not path.is_relative_to(out) or file_digest(path) != expected:
@@ -190,7 +194,10 @@ def attachments(report):
         raise ValueError("Missing KEY_FACTS_ANCHOR.md")
     # V6 binds the spec digest without exposing its original-page paths.
     spec = [None if report.get("schema_version") == "1.3" else "03_spec.json", report["spec_sha256"]]
-    return {"anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
+    extra = {}
+    if proof := report.get("playback"):
+        extra["allsteps"] = ["05_qa/" + proof["path"], proof["sha256"]]
+    return {**extra, "anchor": ["01_sources/KEY_FACTS_ANCHOR.md", report["anchor_sha256"]],
             "spec": spec,
             "checklist": [report["checklist_ref"], report["checklist_sha256"]],
             "images": [["05_qa/" + report["contact_sheet_path"], report["contact_sheet_sha256"]]]

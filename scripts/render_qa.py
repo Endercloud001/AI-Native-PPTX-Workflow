@@ -48,7 +48,8 @@ def make_contact_sheet(paths, output, name, renderer, numbers=None):
     draw = ImageDraw.Draw(sheet)
     draw.rectangle((0, 0, width, 63), fill="#101e32")
     heading, label = _font(22), _font(16)
-    meta = f"{count} slides  /  {renderer}"
+    sequence = bool(numbers and isinstance(numbers[0], str))
+    meta = f"{count} {'frames' if sequence else 'slides'}  /  {renderer}"
     right = width - 16 - draw.textlength(meta, font=label)
     while name and draw.textlength(name, font=heading) > right - 40:
         name = name[:-1]
@@ -58,9 +59,10 @@ def make_contact_sheet(paths, output, name, renderer, numbers=None):
         x, y = 16 + i % columns * 496, 80 + i // columns * 318
         with Image.open(path) as image:
             sheet.paste(image.convert("RGB").resize((480, 270), Image.Resampling.LANCZOS), (x, y))
-        draw.rounded_rectangle((x, y+272, x+54, y+300), radius=5,
+        half = 38 if sequence else 27
+        draw.rounded_rectangle((x, y+272, x+2*half, y+300), radius=5,
                                fill="#101e32", outline="white", width=2)
-        draw.text((x+27, y+286), f"{numbers[i] if numbers else i+1:02d}", fill="white", font=label, anchor="mm")
+        draw.text((x+half, y+286), str(numbers[i] if numbers else i+1).zfill(2), fill="white", font=label, anchor="mm")
     sheet.save(output)
 
 
@@ -92,7 +94,7 @@ def _report_pptx_path(deck, out, rendered_copy):
     return snapshot.name
 
 
-def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080, timeout=120):
+def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080, timeout=120, capture_steps=False):
     """Publish only after all pages have passed count, geometry and color checks."""
     source = Path(source).expanduser().resolve()
     directory = source.is_dir()
@@ -121,7 +123,11 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
     # commit locks are released during native conversion and host startup.
     lease = (exclusive(project / "06_output/review/render.lock", operation="render", timeout=timeout)
              if registered else nullcontext())
-    with lease:
+    if capture_steps and renderer not in ("auto", "wps"):
+        raise ValueError("--capture-steps requires WPS")
+    desktop = (exclusive(Path.home() / ".cache/ppt-workflow/desktop.lock",
+                         operation="WPS playback", timeout=timeout) if capture_steps else nullcontext())
+    with desktop, lease:
         attempt = render_evidence.RenderAttempt(project, deck, out)
         try:
             if not deck.is_file() or deck.suffix.lower() != ".pptx":
@@ -137,13 +143,13 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
                     require_organized(project)
                     capture_round(project, "before_render")
                 attempt.register()
-            return _export(source, directory, deck, out, renderer, width, height, timeout, attempt)
+            return _export(source, directory, deck, out, renderer, width, height, timeout, attempt, capture_steps)
         except Exception as exc:
             attempt.fail(exc)
             raise
 
 
-def _export(source, directory, deck, out, renderer, width, height, timeout, attempt):
+def _export(source, directory, deck, out, renderer, width, height, timeout, attempt, capture_steps):
     from pptx import Presentation
     from scripts import validate
 
@@ -151,11 +157,15 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         raise ValueError("Expected positive 16:9 dimensions")
     if timeout <= 0 or not math.isfinite(timeout):
         raise ValueError("Expected positive finite timeout")
+    version = versions.project_version(attempt.deck, report=out / "qa_report.json",
+                                       default=versions.CANDIDATE if capture_steps else versions.CURRENT)
+    if capture_steps and version != versions.CANDIDATE:
+        raise ValueError("--capture-steps requires 1.3")
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
         # A stalled or shared Office server must never lock the user's original.
-        copy = root / "input.pptx"
+        copy = root / (f"show-{attempt.id}.pptx" if capture_steps else "input.pptx")
         shutil.copyfile(deck, copy)
         if file_digest(copy) != attempt.info["pptx_sha256"]:
             raise ValueError("Changed package during copy")
@@ -166,6 +176,9 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         if attempt.build:
             warnings = []
             spec = read(attempt.deck / "03_spec.json")
+            selected = [spec["slides"][n-1] for n in numbers]
+            if not capture_steps and any(s.get("choreography") for s in selected):
+                raise ValueError("Choreography requires --capture-steps")
             for n in numbers:
                 svg = attempt.deck / "04_slides" / spec["slides"][n-1]["output_svg"]
                 issues = validate.validate_svg(svg, spec=spec)
@@ -174,6 +187,12 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
                 warnings.extend(validate.collect_svg_static_warnings(svg, spec=spec))
         else:
             warnings = _collect_static_warnings(source, directory)
+        options = {}
+        if capture_steps:
+            from scripts.fulfillment import targets
+            renderer = "wps"
+            plans = targets(copy, selected if attempt.build else None)
+            options["steps"] = list(map(len, plans))
         # 1.3 QA has a closed FM enum. Font findings live in validate and the native audit.
         warnings = [w for w in warnings if w["code"] not in {
             # Keep diversity diagnostics in validate. They have no QA slide_number.
@@ -181,7 +200,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             "REUSED_VECTOR_COMBINATION_ERROR",
             "MISSING_FONT_FACE_WARNING", "FONT_CONFLICT_SLIDE_WARNING"}]
         engine, paths, records = export_pages(copy, root, numbers, renderer, width, height, timeout,
-                                              on_engine=attempt.engine)
+                                              on_engine=attempt.engine, **options)
         if attempt.build:
             from scripts.contrast import render_targets
             for page in records:
@@ -189,8 +208,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(
-            schema_version=versions.project_version(attempt.deck, report=out / "qa_report.json",
-                                                    default=versions.CURRENT),
+            schema_version=version,
             pptx_path=_report_pptx_path(deck, out, copy), renderer=ENGINES[engine],
             fallback_warning=None if engine == "powerpoint" else
             f"Rendered by {ENGINES[engine]}. Recheck fonts and line breaks in PowerPoint.",
@@ -200,6 +218,15 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             static_warnings=warnings, **attempt.info, render_id=attempt.id,
             contact_sheet_sha256=file_digest(sheet),
         )
+        batch = out
+        if report["schema_version"] == versions.CANDIDATE:
+            batch = local(out / attempt.id)
+            batch.mkdir()
+            report["contact_sheet_path"] = f"{attempt.id}/{sheet.name}"
+            for page in records:
+                page["png_path"] = f"{attempt.id}/{page['png_path']}"
+        if capture_steps:
+            report["playback"] = _publish_steps(root, batch, numbers, plans, report["pptx_sha256"])
         manifest = root / "qa_report.json"
         manifest.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
         registered = attempt.path and (attempt.deck / "06_output/review/builds").is_dir()
@@ -209,24 +236,54 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
                 versions.require_current(attempt.deck)
                 require_organized(attempt.deck)
             attempt.recheck()
-            if (file_digest(sheet) != report["contact_sheet_sha256"] or read(manifest) != report
+            from scripts.playback import evidence_files
+            if (any(file_digest(local(out / name)) != sha for name, sha in evidence_files(report).items())
+                    or file_digest(sheet) != report["contact_sheet_sha256"] or read(manifest) != report
                     or any(file_digest(p) != row["png_sha256"]
                            for p, row in zip(paths, records, strict=True))):
                 raise ValueError("Render changed before publication")
-            target = out / "pages"
+            target = batch / "pages"
             target.mkdir(exist_ok=True)
             for path in paths:
                 path.replace(target / path.name)
             for old in target.glob("slide_*.png"):
                 if old.stem[6:].isdigit() and root / engine / old.name not in paths:
                     old.unlink()
-            sheet.replace(out / sheet.name)
+            sheet.replace(batch / sheet.name)
             manifest.replace(out / manifest.name)
             attempt.finish(report)
             if registered:
                 from scripts.project_artifacts import capture_round
                 capture_round(attempt.deck, "render")
         return report
+
+
+def _publish_steps(root, batch, numbers, plans, sha):
+    from scripts.fulfillment import check_steps
+
+    times = read(root / "times.json")
+    if (len(times) != sum(len(beats)+1 for beats in plans)
+            or any(a >= b for a, b in zip(times, times[1:]))):
+        raise ValueError("Invalid WPS playback clock")
+    frames, paths, labels = [], [], []
+    for n, beats in zip(numbers, plans, strict=True):
+        page = batch / f"slide_{n:02d}"
+        page.mkdir()
+        group = []
+        for k in range(len(beats)+1):
+            i = len(frames)
+            path = page / f"step_{k:02d}.png"
+            (root / f"frame_{i}.png").replace(path)
+            frames.append(dict(slide_number=n, step=k, monotonic_ns=times[i],
+                               path=path.relative_to(batch.parent).as_posix(), sha256=file_digest(path)))
+            paths.append(path)
+            labels.append(f"{n:02d}/{k:02d}")
+            group.append(path)
+        check_steps(group, beats)
+    sheet = batch / "allsteps.png"
+    make_contact_sheet(paths, sheet, "Slide / click", "WPS playback", labels)
+    return dict(path=f"{batch.name}/{sheet.name}", sha256=file_digest(sheet),
+                pptx_sha256=sha, frames=frames)
 
 
 def _resolve_report_path(source, out_dir=None):
@@ -517,6 +574,7 @@ def main(argv=None):
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--capture-steps", action="store_true")
     parser.add_argument("--record-review", action="store_true")
     parser.add_argument("--render-id")
     parser.add_argument("--review-file", type=Path)
@@ -538,6 +596,8 @@ def main(argv=None):
     summary = args.pop("summary")
     status = args.pop("status")
     try:
+        if record_review and args["capture_steps"]:
+            raise ValueError("--capture-steps cannot record review")
         if record_review:
             combined_issues = list(cli_issues)
             if issues_json is not None:
