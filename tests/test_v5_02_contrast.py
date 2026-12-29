@@ -321,4 +321,3 @@ def test_native_unequal_lines_do_not_borrow_neighboring_ink(tmp_path, break_type
     assert upper[0] == lower[0] == 120
     assert (upper[3], lower[1]) == (174, 173)
     assert 140 < upper[2] < 155 and 128 < lower[2] < 140
-

@@ -61,4 +61,3 @@ def _bake(image, path):
     output = BytesIO()
     rgba.save(output, format="PNG")
     image.set(key, "data:image/png;base64," + base64.b64encode(output.getvalue()).decode("ascii"))
-

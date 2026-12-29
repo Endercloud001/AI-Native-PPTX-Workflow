@@ -31,6 +31,15 @@ def test_replay(tmp_path):
             if label == "CI":
                 assert not any(r["code"] == "LAYOUT_SHARE" for r in rows)
                 continue
+            from scripts.contrast import audit_contrast
+            from scripts.native_text import audit_native_text
+            slides = json.loads((root / "03_spec.json").read_bytes())["slides"]
+            pages = [(s["slide_number"], root / "04_slides" / s["output_svg"]) for s in slides]
+            package = root / "06_output/deck.pptx"
+            audit = audit_contrast(package, pages, audit_native_text(package, pages))
+            assert not audit["errors"] and audit["manual_review"]
+            assert all(r["classification"] == "sampling_uncertain" for r in audit["manual_review"])
+            print(label, len(audit["checks"]), "resolved,", len(audit["manual_review"]), "pending")
             if label == "T2":
                 share, = [r for r in rows if r["code"] == "LAYOUT_SHARE"]
                 assert share["pages"] == [3, 7, 9, 12, 13] and share["total"] == 13
@@ -80,3 +89,40 @@ def test_auto_calibrate_and_probe(tmp_path):
             if key == "sample":
                 assert draft["layout"]["slots"][1]["rect"] == [620, 200, 400, 300]
 
+
+def test_entropy_threshold_and_declared_badge_pattern(tmp_path):
+    path = tmp_path / "03_spec.json"
+    kinds = ["bento_asymmetric", "curved_timeline", "branching_flow", "layered_architecture"]
+
+    def warnings(slides):
+        path.write_text(json.dumps({"schema_version": "1.3", "slides": slides}), "utf8")
+        return [w for w in collect_spec_warnings(path) if w["code"].startswith("LAYOUT_")]
+
+    four = [dict(layout_archetype=k) for k in kinds] * 3
+    row, = warnings(four)
+    assert row["code"] == "LAYOUT_ENTROPY" and row["entropy_bits"] == 2
+    assert warnings([dict(layout_archetype=k) for k in kinds + ["hero_metric_spotlight"]] * 2) == []
+    badges = warnings([dict(layout_pattern="three_column_badges")] * 2)
+    assert any(w["code"] == "LAYOUT_CAP" for w in badges)
+
+
+def test_unused_template_needs_each_reason(tmp_path):
+    from scripts.validate import collect_outline_warnings
+
+    folder = tmp_path / "01_sources/templates/t/layouts"
+    folder.mkdir(parents=True)
+    for key in ["a", "b", "c"]:
+        (folder / f"layout_{key}.svg").touch()
+    path = tmp_path / "02_outline.json"
+    strategy = dict(template_duties=[dict(source=dict(template_id="t", layout_id="a"), target_slides=[1])])
+
+    def missing():
+        path.write_text(json.dumps(dict(schema_version="1.3", slides=[dict(page_type="content")],
+                                        visual_strategy=strategy)), "utf8")
+        return [r["missing"] for r in collect_outline_warnings(path) if r["code"] == "LAYOUT_UNUSED"]
+
+    assert missing() == [["b", "c"]]
+    strategy["discarded_layouts"] = [dict(template_id="t", layout_id="b", reason="no diagram")]
+    assert missing() == [["c"]]
+    strategy["discarded_layouts"].append(dict(template_id="t", layout_id="c", reason="no timeline"))
+    assert missing() == []

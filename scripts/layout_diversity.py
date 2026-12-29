@@ -106,7 +106,9 @@ def layout_warnings(path, slides, outline):
         if kind in ("cover_hero", "toc_nav", "section_divider") or role in ("cover", "toc", "section_divider"):
             previous = None
             continue
-        if not kind:
+        if slide.get("layout_pattern") == "three_column_badges":
+            kind = "three_column_badges"
+        elif not kind:
             kind = _geometry(path.parent / "04_slides", slide.get("output_svg"))
         count += 1
         series = slide.get("series_id")
@@ -131,4 +133,3 @@ def layout_warnings(path, slides, outline):
             yield warning("LAYOUT_ENTROPY", sorted(n for ns in pages.values() for n in ns),
                           f"{len(pages)} archetypes, {entropy:.2f} bits across {known}/{count} pages. "
                           "Aim for five equally represented archetypes.", entropy_bits=entropy)
-

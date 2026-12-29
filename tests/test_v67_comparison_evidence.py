@@ -123,7 +123,11 @@ def test_blob_cache_only_coalesces_identical_bytes(tmp_path, monkeypatch, rounds
         evidence.reference_digest(tmp_path, report, prepare=True)
 
 
-def test_nested_crop_preserves_both_islands_before_host(tmp_path, monkeypatch):
+@pytest.mark.parametrize("contours", [
+    "M0 0 L0.25 0 L0.25 0.25 L0 0.25 Z M0.5 0.5 L1 0.5 L1 1 L0.5 1 Z",
+    "M0 0 L1 0 L1 1 L0 1 Z M0.25 0.25 L0.25 0.75 L0.75 0.75 L0.75 0.25 Z",
+])
+def test_nested_crop_preserves_islands_and_holes_before_host(tmp_path, monkeypatch, contours):
     from io import BytesIO
     from zipfile import ZipFile
     path = tmp_path / "islands.svg"
@@ -131,7 +135,7 @@ def test_nested_crop_preserves_both_islands_before_host(tmp_path, monkeypatch):
     path.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">'
         '<defs><clipPath id="clip1" clipPathUnits="userSpaceOnUse">'
-        '<path d="M0 0 L0.25 0 L0.25 0.25 L0 0.25 Z M0.5 0.5 L1 0.5 L1 1 L0.5 1 Z"/>'
+        f'<path d="{contours}"/>'
         '</clipPath></defs><svg x="0" y="40" width="300" height="200" viewBox="0 0 0.95 1" '
         'preserveAspectRatio="none" overflow="hidden"><image clip-path="url(#clip1)" href="logo.png" '
         'x="0" y="0" width="1" height="1" preserveAspectRatio="none"/></svg></svg>', encoding="utf8")
