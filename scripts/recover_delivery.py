@@ -11,6 +11,7 @@ from scripts.project_io import local, read
 from scripts.contract_versions import project_conflicts
 from scripts.render_evidence import FinalRender
 from scripts.release_evidence import ReleaseInspection
+from scripts.revision_directives import check_revisions
 from scripts.validate import _validate_qa
 from scripts.svg_media import reuse_inline_media
 
@@ -123,6 +124,7 @@ def _inspect_delivery(deck):
         _guide(deck, result, report, release.build)
         result["blockers"] = [e.message for e in _validate_qa(deck, rendered=rendered)]
         if not result["blockers"]:
+            check_revisions(deck, report)
             result["next_step"] = "deliver"
     except (KeyError, OSError, ValueError, TypeError, IndexError) as exc:
         result["blockers"].append(str(exc))

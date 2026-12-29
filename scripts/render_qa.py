@@ -176,6 +176,9 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             warnings = _collect_static_warnings(source, directory)
         # 1.3 QA has a closed FM enum. Font findings live in validate and the native audit.
         warnings = [w for w in warnings if w["code"] not in {
+            # Keep diversity diagnostics in validate. They have no QA slide_number.
+            "DUPLICATE_ICON_IN_SLIDE_WARNING", "IDENTICAL_SLIDE_SHELL_WARNING",
+            "REUSED_VECTOR_COMBINATION_ERROR",
             "MISSING_FONT_FACE_WARNING", "FONT_CONFLICT_SLIDE_WARNING"}]
         engine, paths, records = export_pages(copy, root, numbers, renderer, width, height, timeout,
                                               on_engine=attempt.engine)

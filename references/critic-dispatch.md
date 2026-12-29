@@ -2,6 +2,19 @@
 
 主控按构建、渲染和原始页序发包。同一份样稿的两张图可能对应第 3 页和第 1 页。示例中的整页 PNG、联系表、事实锚点、规格和检查表都与本轮包绑定。包内只填附件、原页、尺寸、锚点 ID、未决编号和分工，不预填观察、结论或评分。独审只读。
 
+## 返工的原始指令
+
+跨会话返工先建 `revision_NN` 台账。主控按原顺序逐条转录消息，独立核对总条数和末条，再运行以下命令。输入为非空 JSON 数组，元素示例为 `{"id":1,"verbatim_text":"保留图注","category":"layout","target_slides":[2],"acceptance_check":"对照原图核对图注全文","design_conflict_note":""}`。整稿范围用空页码数组。设计冲突填入备注，Gate 1 展示风险和替代方案。
+
+```powershell
+& $py scripts/revision_directives.py "$d/revision_01" $requests
+& $py scripts/recover_delivery.py $d --json
+```
+
+初始化按 1 起连续编号锁定六个字段。只在 `revision_directives.json` 更新状态和证据。逐项复核终稿后填 `"status":"verified","evidence":{"render_id":"本轮终稿编号","observation":"第 2 页图注第二行保留了单位和日期"}`。重渲染后各轮仍有效的要求都要复核。原文、编号或验收标准变化须回查原始输入，不能覆盖归档。独立摘要防止单改台账，不能证明首次转录完整或鉴别同时改写台账与归档。
+
+仅在用户明确回复后记录豁免。对编号 N 接受逐字的“同意豁免第N条”或“I waive request N”。本地使用 `scripts/revision_directives.py "$d/revision_01" --waive 1 --reply "$reply"`。签名项目改传 `--event <id>`，事件种类为 `revision_waiver`，actor 为 `user`，绑定 `revision` 目录名、整数 `id` 和 `directive_sha256`（归档中对应条目的摘要）。交付时重新核对事件。仅把状态改为 `user_waived` 无效。
+
 ## 默认本地派发
 
 作者和主控用实际上下文 ID。先取得全新只读看图会话的 ID，确认能打开图片，再执行派发。每个作者重复一次 --author。所有步骤由主控完成，不让用户准备文件。缺少独立会话或看图能力时保持待审。
@@ -14,6 +27,8 @@
 第一条准备原页参考图并保存完整派发包。只把 `viewer`、`instructions` 分类提示和对应的[只读附件](orca-parallel-guide.md)交给独审。联系表、锚点和 `page_facts[].png_path` 相对项目目录，检查表相对仓库根目录。首轮只给规格摘要，屏蔽原版和评分。独审自行打开联系表及每张原图，按下文 pages 格式回复 JSON，顶层原样带回 packet_id 和 context。
 
 主控保留 `coordinator`，按 `packet_path` 从项目内读取完整包用于评分，核对本轮 packet_id、render_id 及 pending_ids。省略 `--viewer-brief` 仍直接返回完整包。先保存第一条的完整返回和退出码。解析失败时运行 `--status --packet-id <id>` 核对是否已经派发，禁止因二次加工失败而申请新包。原样传递 `viewer.page_facts`，独审自行填入实际查看尺寸。逐页检查本轮返回的 pages、findings 和 errors，仅在状态 ready 时继续。把 event_id 填入主控 review.json 的 observation_id。若 `coordinator.reference_sha256` 非空，必须再执行[第二轮对照](template-comparison.md)。每次重建重新渲染，再派新的隔离上下文。改派在第一条追加 `--supersedes <原 packet_id> --reason "改派原因"`。本地记录只证明内容绑定，真实隔离由宿主负责。
+
+新派发包的 `viewer.attachments.design_checklist` 绑定[整稿设计与编排清单](design-review-checklist.md)及其摘要，和原检查表一起阅读。按 `contact_sheet` 及可用时的 `allsteps` 路径打开本轮图片，禁止从其他轮次补图。FM-09 至 FM-12 默认 P1，严重损害可读性或违反明确指令升 P0。
 
 ### 宿主来源与缺证
 
