@@ -49,6 +49,22 @@ def _font_paths(family):
             continue
 
 
+def font_faces():
+    """Resolve aliases from each face's own name table, not a guessed style suffix."""
+    for path in dict.fromkeys(_font_paths("")):
+        try:
+            blob = hb.Blob.from_file_path(str(path))
+            for index in range(hb.Face(blob).count):
+                face = hb.Face(blob, index)
+                aliases = {face.get_name(n.name_id, n.language) for n in face.list_names()
+                           if n.name_id in {1, 4, 6, 16}}
+                table = face.reference_table("OS/2").data
+                if len(table) >= 6:
+                    yield path, index, {a for a in aliases if a}, int.from_bytes(table[4:6], "big")
+        except (OSError, RuntimeError, ValueError):
+            continue
+
+
 def _face(style):
     family = style["family"]
     if not font_is_installed(family, get_installed_windows_fonts()):
@@ -249,6 +265,11 @@ def measure_layout(layout, slide):
     return _result(layout, slide["blocks"], style, body, _missing(body, style, slide["blocks"]))
 
 
+def role_font(fonts, role, text):
+    script = "cjk" if re.search(r"[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]", text) else "latin"
+    return fonts.get(f"{role}_{script}", fonts[role])
+
+
 def suggest_title(page, canvas, theme):
     """Measure the approved title at a fixed projection size, without modifying the page."""
     if theme["source_type"] == "user_template" or page["template_layout_ref"] or page.get("element_refs"):
@@ -259,7 +280,7 @@ def suggest_title(page, canvas, theme):
         return {"status": "manual", "code": "EXPLICIT_BREAK", "reason": "请作者保留已批准的标题换行。"}
     scale = canvas["width_px"] / 1280
     width = canvas["width_px"] - 2 * round(72 * scale)
-    families = _split_font_stack(theme["fonts"]["heading"])
+    families = _split_font_stack(role_font(theme["fonts"], "heading", text))
     if not families or not families[0]:
         return {"status": "manual", "code": "MISSING_FONT", "reason": "请作者核对主题的标题字体。"}
     style = _style({"typography": {"family": families[0], "size_px": round(36 * scale), "weight": 700}})

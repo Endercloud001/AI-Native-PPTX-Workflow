@@ -45,7 +45,14 @@ def test_same_page_icon_warning_ignores_brand(tmp_path):
 def test_replay_shells_and_stars(tmp_path):
     with replay(tmp_path) as rounds:
         for label, root in rounds.items():
-            hits = warnings(root / "04_slides")
+            # Font errors block the historical decks. Diversity diagnostics must survive that exit.
+            result = subprocess.run([sys.executable, "-B", "scripts/validate.py", "svg",
+                                     root / "04_slides", "--json"], capture_output=True, encoding="utf8")
+            assert result.returncode == (0 if label == "CI" else 1), result.stderr
+            report = json.loads(result.stdout)
+            assert {e["code"] for e in report["errors"]} <= {
+                "DISPLAY_FONT_IN_BODY_ERROR", "FAUX_BOLD_ON_LIGHT_FONT_ERROR"}
+            hits = report["warnings"]
             shells = {tuple(Path(f).stem for f in w["files"]) for w in hits
                       if w["code"] == "IDENTICAL_SLIDE_SHELL_WARNING"}
             if label == "CI":

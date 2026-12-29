@@ -468,6 +468,7 @@ class Styles:
         self.fills = Counter()
         self.fonts = Counter()
         self.sizes = Counter()
+        self.has_cjk = False
 
     def observe(self, nodes, root):
         for stop in root.iter(SVG + "stop"):
@@ -488,6 +489,8 @@ class Styles:
                     else:
                         self.fills[color] += 1
                 family = node.get("font-family", "").split(",")[0].strip(" '\"")
+                if _tag(node) in {"text", "tspan"} and re.search("[一-鿿]", node.text or ""):
+                    self.has_cjk = True
                 if family and not family.startswith("+"):
                     self.fonts[family] += 1
                     size = re.match(r"[\d.]+", node.get("font-size", "0"))
@@ -512,11 +515,11 @@ class Styles:
                        text_secondary=text[1] if len(text) > 1 else ("#CBD5E1" if dark else "#475569"),
                        accent_primary=accents[0], accent_secondary=accents[1])
         heading = max(self.sizes, key=self.sizes.get, default=theme["fonts"].get("majorLatin", "Microsoft YaHei"))
-        body = next((f for f, _ in self.fonts.most_common() if f != heading),
-                    next(iter(self.fonts), theme["fonts"].get("minorLatin", "Segoe UI")))
-        mono = next((f for f in self.fonts if re.search("mono|consolas|courier", f, re.I)), "Consolas")
-        fonts = dict(heading=heading, body=body, mono=mono)
+        from scripts.font_pairing import template_fonts
+        fonts, warnings = template_fonts([f for f, _ in self.fonts.most_common()], heading,
+                                         theme["fonts"].get("minorLatin", "Segoe UI"), self.has_cjk)
         return dict(palette=palette, fonts=fonts, detected_fonts=list(self.fonts),
+                    font_classification_warnings=warnings,
                     missing_font_warnings=_font_warnings(dict.fromkeys([*self.fonts, *fonts.values()])),
                     extracted_colors=[dict(color=c, count=n) for c, n in self.colors.most_common()])
 
@@ -661,7 +664,7 @@ def _catalog(out: Path, brand: dict, elements_index: dict) -> None:
         slides=[dict(template_layout_ref=layouts[0], element_refs=element_refs[:1])],
     )
     lines = [f"# {brand['template_name']}", "", "1280 × 720 · 16:9"]
-    for key in ("palette", "fonts", "missing_font_warnings", "small_font_warnings", "logos", "media"):
+    for key in ("palette", "fonts", "font_classification_warnings", "missing_font_warnings", "small_font_warnings", "logos", "media"):
         values = brand.get(key)
         lines.extend(["", f"## {key}", ""])
         if isinstance(values, dict):

@@ -3,6 +3,7 @@ from pathlib import Path
 import re
 
 from scripts import contract_versions as versions, media_evidence
+from scripts.choreography import compile_groups
 from scripts.contract_checks import CANVASES, Issue, _load, check_template_refs, style_digest
 from scripts.project_io import digest
 
@@ -125,6 +126,11 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
     data = _load(path, errors, "spec")
     if errors:
         return None, errors
+    if data.get("schema_version") == "1.3":
+        from scripts.font_pairing import theme_issues
+        for issue in theme_issues(data["theme"]["fonts"]):
+            if issue.code.endswith("_ERROR"):
+                errors.append(Issue(path, "$.theme.fonts." + issue.location, issue.code, str(issue)))
     if check_templates is None:
         check_templates = data["theme"]["source_type"] == "user_template"
     slides = data["slides"]
@@ -134,6 +140,11 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
         errors.append(Issue(path, "$.slides", "NUMERIC_EVIDENCE", message))
     names = set()
     for i, slide in enumerate(slides):
+        if "choreography" in slide:
+            try:
+                compile_groups(slide["choreography"])
+            except ValueError as exc:
+                errors.append(Issue(path, f"$.slides[{i}].choreography", "CHOREOGRAPHY", str(exc), i + 1))
         name = slide["output_svg"]
         if name in names:
             errors.append(Issue(path, f"$.slides[{i}].output_svg", "DUPLICATE_SVG", name, i + 1))

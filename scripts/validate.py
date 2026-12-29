@@ -148,6 +148,13 @@ def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[di
     if data.get("schema_version") == "1.3":
         warnings.extend(layout_warnings(path, slides, plan))
         warnings.extend(template_warnings(path, plan, templates_root))
+    if data.get("schema_version") == "1.3" and isinstance(data.get("theme"), dict):
+        from scripts.font_pairing import theme_issues
+        fonts = data["theme"].get("fonts")
+        if isinstance(fonts, dict):
+            warnings.extend(dict(file=str(path), path="$.theme.fonts." + i.location,
+                                 code=i.code, message=str(i)) for i in theme_issues(fonts)
+                            if i.code.endswith("_WARNING"))
     for i, slide in enumerate(slides):
         if is_structural_slide(slide):
             continue
@@ -392,7 +399,8 @@ def main(argv=None):
             warnings = collect_outline_warnings(args["path"], sources_dir=args.get("sources_dir"))
         elif handler is validate_spec:
             warnings = collect_spec_warnings(args["path"], outline=args.get("outline"))
-        elif handler is validate_svg and not errors:
+        elif handler is validate_svg and (not errors or any(
+                e.code in {"DISPLAY_FONT_IN_BODY_ERROR", "FAUX_BOLD_ON_LIGHT_FONT_ERROR"} for e in errors)):
             warnings = collect_svg_static_warnings(args["path"], spec=args.get("spec"))
     except ValueError as exc:
         errors = [Issue(Path("validate.py"), "$", "CLI", str(exc))]
