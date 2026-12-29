@@ -1,4 +1,6 @@
-# 新稿默认使用 V6（1.3）
+# V7.0 新稿与 1.3 数据契约
+
+V7.0 沿用工具中称作 V6 的 1.3 格式。新增字体分槽、版式标记、逐击编排和制作备注都是可选字段。
 
 主控将大纲草稿放进项目的 01_sources/draft.json，省略 schema_version、evidence_mode、approved_by_user，自动执行一次 `scripts/contract_versions.py init DECK --outline DECK/01_sources/draft.json`。命令写入未批准的 02_outline.json 和 .workflow.json。规格沿用大纲版本，QA、两份多槽清单必须同版。沿用 image_slots、具名槽和 --role coordinator。指定模板先[选原页](template-preselection.md)，无模板直接写草稿。
 

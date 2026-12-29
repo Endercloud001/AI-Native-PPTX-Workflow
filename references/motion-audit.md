@@ -1,12 +1,33 @@
-# T19　按原页复查原生动效
+# 原生动效编排与逐击核验
 
 动效提示只用来挑选复看页。答案是否抢在讲解前出现，要在同一场放映里量出画面和声音的时间差。
 
 ## 从计划到原生包
 
-1.3 每页可任选一种写法。按组指定顺序、多效果和后效时用 `group_animations`。讲解依赖逐击顺序时用 `choreography`，它覆盖默认动画。按[编排示例](../docs/V7-02.md)安排读题态和从 1 连续编号的 beats，每击选 groups 或 swap_in_place，同址替换须在 SVG 内对齐。检查同级首项静置、图文拆击、同击多答、空首帧和碎击。
+1.3 每页可沿用默认动效，或选择 `group_animations` 与 `choreography` 之一。前者按顶层 SVG ID 设置 `order`、触发、时间和后效，同组多动作放入 `effects`。后者覆盖默认动画，适合有读题态、逐答揭晓和原位替换的页面。以下为 `03_spec.json` 中单页的局部字段。
 
-样稿与全稿分别判断。含编排时执行对应的[WPS 抓帧命令](../docs/V7-06.md)，旧 1.3 可选。按本轮报告的 playback.frames 检查每页第 0 帧和第 1 至 K 击。静态图展示所有对象，无法判断答案提前出现。[预测题独审记录](fulfillment.md)仍需另交。
+```json
+{
+  "choreography": {
+    "stage_0_visible": ["prompt"],
+    "beats": [
+      {"beat": 1, "groups": ["photo", "caption"]},
+      {"beat": 2, "groups": ["answer-a"], "intent": "reveal_answer"},
+      {"beat": 3, "groups": ["answer-b"], "intent": "reveal_answer"}
+    ]
+  }
+}
+```
+
+每个对象都要对应唯一的顶层 SVG ID。这里首帧显示题目，第一击同时出现图片和图注，后两击各揭晓一项答案。`beat` 从 1 连续编号，禁止重复入场。每击只用 `groups` 或 `swap_in_place`。例如将第三击改成 `{"beat":3,"swap_in_place":{"out":"answer-a","in":"answer-b"}}`，前一项须已可见，两个对象由作者在 SVG 中对齐。原生包会复核点击、顺序、对象及进退场类别。检查首项静置、图文拆击、同击多答、空首帧和碎击。
+
+## WPS 抓帧
+
+样稿与全稿分别判断。所选页含编排时执行对应的 [WPS 抓帧命令](workflow-commands.md)，其他 1.3 页面可选。按 `05_qa/qa_report.json` 的 `playback.frames` 核对每页第 0 帧至第 K 击和 `allsteps.png`。图片位于本轮 `05_qa/<render_id>/`，以报告的相对路径为准。每次点击都要核对预期组的变化、未来区域是否提前揭晓以及其他区域的意外变化。保留同一批次的静态图和放映图。
+
+放映要求 Windows WPS、Qt5 窗口和 16:9 画布。完全重叠的变化难以独立归因，首帧起始终可见的答案也不会产生差分。独审必须看首帧及每次揭晓，[预测题独立观察](fulfillment.md)仍需另交。下方的声画测时用于排练，和逐击审批取证分别记录。
+
+## 计划与原生包的差异
 
 `validate.py spec --outline` 会把计划阶段的提示标为 `evidence=plan`。没有章节信息时只查单页入场。规格里的 `group_animations` 可以直接数出明确声明的自动入场组数，方向和继承全局动画的其他组要到构建后再查。
 

@@ -29,14 +29,14 @@ $d = "decks\〈项目名〉"
 
 ## 样稿和终稿分别写评
 
-本次渲染含 choreography 时，按阶段只运行对应的一行。逐击命令自行获取桌面锁。
+样稿和全稿分别检查所选页。有任一页使用 `choreography` 时，按阶段只运行对应的一行。逐击命令自行获取桌面锁。未编排的 1.3 可选抓帧，普通静态导出把 `--renderer wps --capture-steps` 换成 `--renderer auto`。1.1 和 1.2 只走静态路径。
 
 ```powershell
-& $py scripts/render_qa.py "$d/06_output/pilot.pptx" --renderer wps --capture-steps --json
+& $py scripts/render_qa.py "$d/06_output/pilot.pptx" --out-dir "$d/05_qa" --renderer wps --capture-steps --json
 & $py scripts/render_qa.py $d --renderer wps --capture-steps --json
 ```
 
-每次渲染后先检查当前图和包。下列本地命令使用真实会话 ID，须先确认独审能看图。收件、改派、旧版和签名路径见[独审派发](critic-dispatch.md)。主控在派审前绑定实际身份，每名作者分别提供一个 `--author`。隔离上下文逐张看图并返回可定位观察。主控另看原图后在项目内完成 [审查包字段](orca-parallel-guide.md) 和 [问题处置](issue-history.md)。
+按 `05_qa/qa_report.json` 的相对路径从 `05_qa` 打开本轮图，1.3 的新图片在 `<render_id>/` 下。联系表、每页原图和可用的逐击图都要查。下列本地命令使用真实会话 ID，须先确认独审能看图。收件、改派、旧版和签名路径见[独审派发](critic-dispatch.md)。主控在派审前绑定实际身份，每名作者分别提供一个 `--author`。隔离上下文逐张看图并返回可定位观察。主控另看原图后在项目内完成 [审查包字段](orca-parallel-guide.md) 和 [问题处置](issue-history.md)。
 
 ```powershell
 & $py scripts\validate.py qa $d --for-review --json
@@ -77,8 +77,8 @@ $d = "decks\〈项目名〉"
 自动结果仅说明命令能否找到、参数是否存在。真人首次操作耗时、翻查实现次数和返工成本需单独做配对观察。基线翻查次数为零时只检查是否新增翻查。
 
 
-## V6.9 execution
+## 执行与故障恢复
 
-Record raw output before parsing, immediately capture $LASTEXITCODE and inspect the business status. Stop dependent writes on failure. A nonzero --select-pilot can carry reselection instructions. A successful --inspect can still require same-render clarification. After a parse failure query --status and the original packet ID before any reassignment. Do not request a new packet just to recover a lost response. Forward viewer.page_facts without retyping hashes. Preserve nonblocking media and density warnings for visual review. Never fetch a photo just to silence a warning.
-
-Inherit LOCALAPPDATA in subprocesses. Time process launch, measurement and layout selection separately. Check missing body input before diagnosing fonts. Keep the first error. A nested slug is ineligible for clean.py. Never retry without --deck. Explicit --apply invalidates QA.
+- `--select-pilot` 非零时可能附重选指引。`--inspect` 成功仍可能要求在同一渲染中澄清。解析失败先用原包编号和 `--status` 查询，避免重复派发。原样传递 `viewer.page_facts`。
+- 子进程继承 `LOCALAPPDATA`，分别记录启动、测量和选版耗时。排查字体前先查正文输入。保留首次错误和非阻断的媒体、密度告警，按讲解需要选图。
+- `clean.py` 只处理单层项目名。遇到嵌套目录就停止，保留 `--deck` 限制。显式 `--apply` 会使 QA 失效。

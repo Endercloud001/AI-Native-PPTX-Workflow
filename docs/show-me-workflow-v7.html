@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Native PPTX Workflow · V7.0 工作流架构图</title>
+<style>
+:root{--ink:#132f40;--muted:#4e6671;--sea:#006d62;--tint:#ddf5ed;--line:#c8d7d9;--orange:#a1430e;--peach:#fff0df;--night:#102d40;--mono:Consolas,"SFMono-Regular",monospace}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:#f5f7f6;font:15px/1.65 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:var(--sea);text-underline-offset:4px}
+button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #e78032;outline-offset:4px}
+a:hover,summary:hover{color:var(--orange)}
+main{max-width:1520px;margin:auto;padding:0 clamp(18px,4vw,72px) 42px}
+.mono,code,.eyebrow{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-size:.93em;overflow-wrap:anywhere}
+.head,nav,.row,.legend,.tail,.links,.brand,.chooser{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.head,.row,.tail{justify-content:space-between}
+.head{padding:23px 0 20px;border-bottom:1px solid var(--line)}
+.brand{font-size:14px;font-weight:700;letter-spacing:.02em;gap:10px}
+.brand svg{width:32px;color:var(--sea)}
+.brand b,.eyebrow{font-size:12px;color:var(--sea);font-weight:700;letter-spacing:.065em}
+.brand b{padding:1px 7px;background:var(--tint);border-radius:5px}
+nav a{font-size:13px;text-decoration:none;color:var(--muted);font-weight:600}
+header{padding:32px 0 26px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(29px,3.25vw,52px);line-height:1.22;letter-spacing:-.035em}
+header p{margin-top:12px;color:var(--muted);font-size:clamp(14px,1.15vw,17px)}
+h2{font-size:clamp(20px,1.7vw,27px);line-height:1.35;letter-spacing:-.015em}
+h2 span{font:600 14px var(--mono);color:var(--sea);margin-right:12px;vertical-align:middle}
+h3{font-size:16px;line-height:1.45}
+.legend{font-size:13px;color:var(--muted);gap:20px}
+.legend span:before{display:inline-block;content:"";width:9px;height:9px;border-radius:2px;background:var(--sea);margin-right:7px}
+.legend .decision:before{background:#db6d29;transform:rotate(45deg)}
+.legend .return:before{border-top:2px dashed #9b6040;background:none;width:18px;height:0;vertical-align:middle}
+section{margin-bottom:34px;scroll-margin-top:18px}
+.diagram,.recovery{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:white;box-shadow:0 4px 14px #102d4004}
+.overview{background:radial-gradient(#d9e3e4 .8px,transparent .9px) 0 0/15px 15px,#f9fcfb;padding:24px clamp(15px,2vw,32px) 22px}
+.route{--gap:clamp(20px,2.45vw,40px);display:grid;grid-template-columns:1fr 1fr .62fr 1.1fr .62fr 1fr 1fr;gap:var(--gap);position:relative;margin:26px 0 0}
+.step{position:relative;display:flex;flex-direction:column;gap:8px;align-items:flex-start;justify-content:center;min-width:0;padding:17px 12px;border:1px solid #9db8bc;border-radius:10px;background:white;text-align:left;box-shadow:0 3px 0 #d9e4e5;transition:background .15s,border .15s}
+.step:hover{background:#eff9f6;border-color:var(--sea)}
+.step[aria-pressed=true]{color:white;background:var(--sea);border-color:var(--sea);box-shadow:0 3px 0 #00483f}
+.step[aria-pressed=true] :is(.num,small,strong,svg){color:white}
+.step strong{font-size:clamp(16px,1.3vw,21px);letter-spacing:-.025em;line-height:1.4}
+.step small{font-size:13px;color:var(--muted);line-height:1.5;text-wrap:balance}
+.step .num{display:flex;justify-content:space-between;align-items:center;width:100%;font:600 13px var(--mono);color:var(--sea)}
+.step svg{width:28px;height:28px}
+.step:not(:last-of-type):after,.step:not(:last-of-type):before{content:"";display:block;position:absolute;top:50%;left:calc(100% + 2px);height:2px;width:calc(var(--gap) - 4px);background:#4c827d;pointer-events:none}
+.step:not(:last-of-type):after{height:10px;width:9px;left:calc(100% + var(--gap) - 10px);top:calc(50% - 4px);clip-path:polygon(0 0,100% 50%,0 100%)}
+.gate{border-color:#dba980;background:var(--peach);box-shadow:0 3px 0 #f0dac4;color:var(--orange);align-items:center;text-align:center;padding:12px 4px}
+.gate small,.gate .num{color:var(--orange);justify-content:center}
+.gate strong{font-size:16px}
+.gate:hover{background:#ffe0bb;border-color:var(--orange)}
+.gate[aria-pressed=true]{background:var(--orange);border-color:var(--orange);box-shadow:0 3px 0 #74300e}
+.loops{display:grid;grid-template-columns:inherit;gap:0 var(--gap);grid-column:1/-1;margin-top:calc(-1 * var(--gap) + 3px);pointer-events:none}
+.loop{position:relative;border:1.5px dashed #ad7a56;border-top:0;height:25px;margin:0 12% 17px 20%;border-radius:0 0 8px 8px;color:#8d461c;text-align:center;font-size:12px}
+.loop:before{content:"";position:absolute;top:1px;left:-5px;border:4px solid transparent;border-top:0;border-bottom:7px solid #ad7a56}
+.loop span{position:relative;top:13px;background:#f9fcfb;padding:0 6px;white-space:nowrap}
+.loop:nth-child(1){grid-column:2/4}.loop:nth-child(2){grid-column:4/6}.loop:nth-child(3){grid-column:6/8}
+.caption{display:flex;gap:14px;align-items:center;justify-content:space-between;margin-top:18px;color:var(--muted);font-size:13px;flex-wrap:wrap}
+.caption strong{color:var(--sea)}
+.inspect{border-top:1px solid var(--line);padding:20px clamp(16px,2vw,32px) 22px}
+.inspect h3{font-size:19px}
+.chooser{gap:6px}
+.chooser button{border:1px solid var(--line);background:white;border-radius:6px;min-width:36px;padding:2px 8px;font-size:17px}
+.chooser button:hover{background:var(--tint)}
+.chooser output{font:13px var(--mono);margin:0 5px}
+.cols{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;margin-top:16px}
+.cols div+div{border-left:1px solid var(--line);padding-left:22px}
+.cols b{font-size:13px;color:var(--sea)}
+.cols p,.sub,.notes p,.tail{font-size:14px;color:var(--muted);margin-top:5px}
+.links{margin-top:16px;gap:7px 15px;font-size:13px;overflow-wrap:anywhere}
+.links a{font-family:var(--mono)}
+.links:before{content:"查阅实现";color:var(--muted)}
+.dark{background:var(--night);color:white;border-radius:16px;overflow:hidden;padding:26px clamp(18px,2.2vw,34px)}
+.dark h2 span,.dark .eyebrow{color:#83e4cb}
+.dark .sub{color:#c6d9e1;margin-top:9px}
+.pipe{display:grid;grid-template-columns:1fr 46px 1.24fr 46px 1.12fr 46px .92fr;align-items:center;margin-top:24px}
+.box{border:1px solid #537182;border-radius:8px;background:#193c51;padding:15px 16px;min-width:0}
+.box p{font-size:13px;color:#cee0e7;line-height:1.6;margin-top:5px}
+.box h3{font-size:16px}
+.box code{font-size:12px;color:#93e8d5}
+.box+.box{margin-top:12px}
+.box.cond{border-style:dashed;border-color:#7fcab9}
+.pipe svg{width:100%;height:100%;overflow:visible}
+.pipe svg path{stroke:#86dac6;stroke-width:1.6;fill:none;vector-effect:non-scaling-stroke}
+.pipe .edge{align-self:stretch}
+.pipe .edge:after{display:none}
+.dark .links{padding-top:15px;border-top:1px solid #375569}
+.dark .links a,.dark .links:before{color:#b3dbde}
+.note{color:#bdd5df;font-size:13px;margin-top:18px;padding-left:13px;border-left:3px solid #83e4cb}
+.recovery{padding:24px clamp(16px,2vw,32px)}
+.routes{margin-top:18px;border-top:1px solid var(--line)}
+.routes div{display:grid;grid-template-columns:1fr 115px 1.45fr;align-items:center;gap:20px;padding:12px 0;border-bottom:1px solid #dce4e6;font-size:14px}
+.routes div p{color:var(--muted)}
+.routes code{font-weight:700;color:var(--orange)}
+.routes div>code:before{content:"→ ";color:#899ca1}
+.routes div:last-child code{color:var(--sea)}
+.routes div:last-child strong{color:var(--sea)}
+.notes{display:grid;grid-template-columns:1fr 1fr;gap:12px 28px;margin-top:20px}
+details{border-left:3px solid #b4dad1;padding-left:14px}
+summary{font-size:15px;font-weight:600;cursor:pointer}
+.tail{align-items:flex-start;border-top:1px solid var(--line);padding-top:17px;font-size:13px}
+.tail div{display:flex;gap:14px;flex-wrap:wrap}
+.print{display:none}
+@media(max-width:1100px){
+ .step{padding:13px 8px}.step small{font-size:12px}.gate{padding:9px 1px}.gate strong{font-size:14px}.gate .num{font-size:11px}
+ .pipe{grid-template-columns:1fr 32px 1.2fr 32px 1.1fr 32px 1fr}.box{padding:12px}
+}
+@media(max-width:950px){
+ .route{grid-template-columns:1fr;gap:20px;margin-top:18px}
+ .step{display:grid;grid-template-columns:82px minmax(90px,.7fr) 1.6fr;align-items:center;justify-content:start;text-align:left;gap:16px;padding:12px 18px}
+ .step .num{justify-content:flex-start;gap:10px}.step small{font-size:14px}.step strong{font-size:17px}
+ .step:not(:last-of-type):before{width:2px;height:17px;left:49px;top:calc(100% + 3px)}
+ .step:not(:last-of-type):after{width:10px;height:8px;left:45px;top:calc(100% + 12px);clip-path:polygon(0 0,100% 0,50% 100%)}
+ .gate{grid-template-columns:82px minmax(90px,.7fr) 1.6fr}.gate .num{grid-column:1;grid-row:1;font-size:13px}.gate>svg{display:none}
+ .loops{display:flex;margin:1px 0 0;gap:6px 14px;flex-wrap:wrap}.loop{margin:0;height:auto;border:0}.loop:before{content:"↶";position:static;border:0}.loop span{top:0}
+ .cols,.notes{grid-template-columns:1fr;gap:14px}.cols div+div{border-left:0;padding:0}.pipe{display:flex;flex-direction:column;align-items:stretch}
+ .split{display:grid;grid-template-columns:1fr 1fr;gap:12px}.box+.box{margin:0}.pipe svg{display:none}
+ .pipe .edge:after{display:block;content:"↓";font-size:20px;text-align:center;color:#86dac6}
+ .routes div{grid-template-columns:1fr 98px 1.3fr;gap:10px}
+}
+@media(max-width:620px){
+ .head{padding:16px 0;gap:10px}nav a{font-size:12px}.head nav{gap:18px}header{padding:24px 0 20px}
+ .row{gap:12px}.legend{gap:12px;font-size:12px}.overview{padding:18px 13px}
+ .step{padding:10px 12px;grid-template-columns:54px 1fr;gap:3px 10px}.step small{grid-column:2;font-size:13px}.step .num{gap:4px;grid-row:1/3}.step svg{width:22px}
+ .step:not(:last-of-type):before{left:34px}.step:not(:last-of-type):after{left:30px}
+ .gate .num{font-size:12px}.inspect h3{font-size:17px}.split{grid-template-columns:1fr;gap:9px}
+ .routes div{grid-template-columns:1fr 80px}.routes div p{grid-column:1/-1}.routes code{justify-self:end}
+ section{margin-bottom:20px}.caption{gap:5px}.links{gap:6px 10px}
+}
+@media print{
+ body{font-size:10pt;background:white}main{max-width:none;padding:0}nav,.chooser,.caption,.inspect,.tail{display:none}.print{display:block}
+ .print article,.box,.routes div,details{break-inside:avoid}.print article{margin:12px 0}.print .cols{display:block;margin:3px 0}.print .cols div{padding:0;border:0}
+ .print .cols b,.print .cols p{display:inline}.print .cols b{padding-right:8px}.print .links{margin:3px 0}
+ .dark,.box,.dark *{color:var(--ink)!important;background:white}.dark{border:1px solid var(--line)}.step[aria-pressed=true],.step[aria-pressed=true] *{background:white;color:var(--ink)}
+ .diagram,.recovery{overflow:visible}.step{break-inside:avoid}details>p{display:block!important}
+}
+</style>
+</head>
+<body>
+<main>
+<div class="head">
+ <div class="brand"><svg viewBox="0 0 36 32" fill="none" stroke="currentColor" stroke-width="2.3" aria-hidden="true"><rect x="9" y="2" width="25" height="20" rx="3"/><path d="M5 8v18h24M1 12v18h24M15 16l5-5 4 3 5-6"/></svg>AI Native PPTX Workflow <b>V7.0</b></div>
+ <nav aria-label="页内目录"><a href="#flow">01　生产主线</a><a href="#proof">02　实机审查</a><a href="#resume">03　失败恢复</a></nav>
+</div>
+<header><h1>从原始材料到可编辑的 PPTX</h1><p>主控把资料整理成逐页主张。用户先确认讲什么，再确认样页长什么样。全稿要通过实机检查和独立审查才能交付。</p></header>
+<section id="flow" aria-labelledby="flowTitle">
+ <div class="diagram">
+  <div class="overview">
+   <div class="row"><h2 id="flowTitle"><span>01</span>五阶段生产主线</h2><div class="legend"><span>生产阶段</span><span class="decision">人工暂停</span><span class="return">需要返工</span></div></div>
+   <div class="route" id="route" role="group" aria-label="选择阶段或审批点查看详情"></div>
+   <div class="caption"><strong>选择节点，查看责任人、契约与失效条件 ↓</strong><span>每次展示审批快照后，所有任务暂停。用户明确答复后方可继续。</span></div>
+  </div>
+  <div class="inspect" id="inspect">
+   <div class="row"><h3 id="focusTitle"></h3><div class="chooser"><button type="button" id="prev" aria-label="上一个节点">←</button><output id="ordinal"></output><button type="button" id="next" aria-label="下一个节点">→</button></div></div>
+   <div id="focusBody" aria-live="polite"></div>
+  </div>
+ </div>
+ <div class="print" id="all"></div>
+</section>
+<section class="dark" id="proof" aria-labelledby="proofTitle">
+ <h2 id="proofTitle"><span>02</span>样页与全稿共用一套实机审查流程</h2>
+ <p class="sub">阶段 3 检查样页，结果交给用户确认。阶段 5 重新检查全部原页，结果交给交付核验程序。两轮分别生成证据。</p>
+ <div class="pipe">
+  <div class="box"><div class="eyebrow">A　原生构建</div><h3>SVG → DrawingML</h3><p>主控校验页面、字体和素材，再调用只读转换引擎，生成原生文本框、形状与动效。回读包内 XML 核对编排。</p><code>build_id · PPTX 摘要</code></div>
+  <div class="edge"><svg viewBox="0 0 44 200" preserveAspectRatio="none" aria-hidden="true"><path d="M0 100H19V49H41m-6 -4 6 4-6 4M19 100V153H41m-6 -4 6 4-6 4"/></svg></div>
+  <div class="split">
+   <div class="box"><div class="eyebrow">B1　每轮必查</div><h3>实机静态导出</h3><p>自动模式按 PowerPoint → WPS → LibreOffice + Poppler 选择。仅宿主不可用时顺延，导出失败须处理。</p><code>contact_sheet.png · pages/</code></div>
+   <div class="box cond"><div class="eyebrow">B2　有逐击编排时必查</div><h3>WPS 放映抓帧</h3><p>本批任一页使用 <code>choreography</code>，就由 WPS 导出静态页，再抓第 0 帧至第 K 击。逐组核对变化区域，拦截提前揭晓的答案。</p><code>step_00.png … · allsteps.png</code></div>
+  </div>
+  <div class="edge"><svg viewBox="0 0 44 200" preserveAspectRatio="none" aria-hidden="true"><path d="M0 49H21V153H0M21 100H41m-6 -4 6 4-6 4"/></svg></div>
+  <div class="box"><div class="eyebrow">C　独审与主控复看</div><h3>按原页号逐张看图</h3><p>新建只读独审会话，初读只给看图包。封存原话后，按需让同一人对照模板原图。主控另查整稿和警告，再逐项记录处置。</p><code>packet_id · observation_id</code></div>
+  <div class="edge"><svg viewBox="0 0 44 200" preserveAspectRatio="none" aria-hidden="true"><path d="M0 100H41m-6 -4 6 4-6 4"/></svg></div>
+  <div class="box"><div class="eyebrow">D　按批次分流</div><h3>样页 → Gate 2</h3><p>审查完成，归档样页、对照与放映证据。</p><h3 style="margin-top:13px">全稿 → 交付核验</h3><p>所有锚点在画面可见，复查模板承诺和返工要求。</p><code>qa_report.json</code></div>
+ </div>
+ <p class="note">↶　出现红线时退回制稿人，按内容、结构、装饰的顺序修复。重建后重新渲染，并换新会话独审。终稿最多自动修复两轮，仍有阻断就停止交付。</p>
+ <div class="links"><a href="../scripts/build_pptx.py">build_pptx.py</a><a href="../scripts/render_qa.py">render_qa.py</a><a href="../references/critic-dispatch.md">独审协议</a><a href="../references/design-review-checklist.md">设计清单</a><a href="../references/motion-audit.md">逐击取证</a></div>
+</section>
+<section class="recovery" id="resume" aria-labelledby="resumeTitle">
+ <h2 id="resumeTitle"><span>03</span>中断后，从哪一步继续？</h2>
+ <p class="sub"><code>recover_delivery.py</code> 只读检查当前项目，返回 <code>next_step</code> 和 <code>blockers</code>。有补证步骤时再读 <code>recovery_guide</code>。命令退出码为 0 只说明查询已执行。</p>
+ <div class="routes">
+ <div><strong>大纲未获批或内容已改变</strong><code>gate1</code><p>先查项目版本，再呈现最新逐页大纲，取得与快照匹配的用户回执。</p></div>
+ <div><strong>缺样页批准或共享依赖改变</strong><code>gate2</code><p>核对当前样稿与独审记录，按缺项补审、重做样页或再次展示。</p></div>
+ <div><strong>构建失效或本包仍有阻断</strong><code>build</code><p>检查输入摘要、本次构建与未结问题。修复后重新生成完整 PPTX。</p></div>
+ <div><strong>终稿实机图缺失或不匹配</strong><code>render</code><p>对当前包重新渲染，按报告中的 <code>render_id</code> 读取本批次证据。</p></div>
+ <div><strong>缺观察、评分、复验或返工证据</strong><code>review</code><p>按指引续收原话、做二读或复核指令。评分写入中断时重试同一份评分。</p></div>
+ <div><strong>全部交付条件满足</strong><code>deliver</code><p>交付已核验的 <code>06_output/deck.pptx</code>，保留工程和证据，并披露尚不能核实的事项。</p></div>
+ </div>
+ <div class="notes">
+  <details open><summary>谁有写权限？</summary><p>每份稿件独占 <code>decks/&lt;slug&gt;/</code>。研究员写来源，艺术指导写样页，制稿人写获分配的页。只有主控可联系用户、更新共享规格、构建、渲染和写评。任务可串行，独审必须隔离。</p></details>
+  <details open><summary>V7.0 为什么仍用 1.3？</summary><p>V7.0 是工作流版本。新稿沿用 1.3 数据契约，默认记录本地原话。历史稿保留原版本与证据策略。未标记的旧 1.3 和签名项目需外部可信事件，不能用本地回复替代。</p></details>
+  <details><summary>怎样防止把上一轮图当作本轮证据？</summary><p>由 <code>05_qa/qa_report.json</code> 解析相对路径。新 1.3 渲染按 <code>05_qa/&lt;render_id&gt;/</code> 隔离，绑定包摘要、原页号和图片摘要。样页若选 1、7、9 页，第二张图要按原第 7 页复核。</p></details>
+  <details><summary>跨会话返工如何防止漏项？</summary><p>先盘点手工修改，再把原话逐条归入 <code>revision_NN/revision_directives.json</code>，由主控对照原消息人工核对总数与末条。每项都须在当前终稿上验证或取得用户明确豁免。交付检查期间若增添轮次或改动证据，返回 <code>review</code>。</p></details>
+  <details><summary>哪些判断还需要人？</summary><p>像素差分难以区分完全重叠的对象，也看不出首帧已在、之后不变的答案。独审要看首帧、每击和原始大小的页面。预测题另交播放观察。缺少能看图的独立会话时保持待审。</p></details>
+  <details><summary>怎样处理警告和阻断？</summary><p>五条红线覆盖配图实指、颜色语义、单位与量级、卡片文字、模板残留与事实覆盖。FM-01 至 08 查基础视觉问题，09 至 12 查复用、节拍、版式与字体。P0 必须修复复验，P1 保留需有独审证据和理由。</p></details>
+ </div>
+ <div class="links"><a href="../scripts/recover_delivery.py">recover_delivery.py</a><a href="../references/issue-history.md">跨轮问题</a><a href="../references/fulfillment.md">模板履约</a><a href="../references/trusted-events.md">证据策略</a></div>
+</section>
+<footer class="tail"><span>AI Native PPTX Workflow　/　Windows 本地工作流　/　V7.0</span><div><a href="../skills/ppt-workflow/SKILL.md">工作流入口</a><a href="../references/orca-parallel-guide.md">角色与权限</a><a href="../contracts/v1.3/">1.3 契约</a><a href="#flow">回到主线 ↑</a></div></footer>
+</main>
+<script>
+const stages=[
+['01','来源与模板','原始材料 → 事实锚点','M5 3h10l4 4v14H5z M14 3v6h5 M8 12h7 M8 16h5',
+'把材料变成可追溯的事实',
+'研究员接收主题、网址、研究笔记或 00_raw/ 目录。只读取本稿和指定来源，记录术语、单位、限定条件与出处。',
+'ingest.py 登记来源。指定模板时，主控先看总览，按需校准原版几何，再做跨模板预选，记录每项模板职责与目标页。',
+'01_sources/manifest.json 给出来源编号，KEY_FACTS_ANCHOR.md 记录必须保留的事实。没有指定模板时直接进入大纲。',
+['scripts/ingest.py','references/source-research-contract.md','references/template-preselection.md']],
+['02','逐页大纲','事实锚点 → 页面主张','M4 4h5v5H4z M13 6h7 M4 12h5v5H4z M13 14h7 M4 21h16',
+'把事实、来源和模板承诺落到每页',
+'主控将锚点映射到页码与 source_refs，说明受众、篇幅假设、关键结论及删减。预测题把答案留到揭示时刻。',
+'新稿仅初始化一次。校验来源、密度、媒体计划和弃用原版的理由。连续四页高密度会阻断，零配图警告须说明。',
+'输出 02_outline.json，初始状态未获批。主控展示逐页内容、来源差异与样页策略，交给用户判断。',
+['scripts/contract_versions.py','contracts/v1.3/outline.schema.json','scripts/validate.py']],
+['GATE 1','锁定大纲','用户确认','M12 2 22 12 12 22 2 12z M8 12l3 3 5-6',
+'用户确认讲什么',
+'主控用 show-1 归档大纲，展示全部主张和来源差异、删减、模板职责及风险。高风险字体要附中英混排样条和替代方案。',
+'展示后立即结束本轮。下一轮 approve-1 核对原快照与用户原话或可信事件。含糊决定需澄清，字体风险须专项确认。',
+'回执导出 approved_by_user。主张、来源或大纲内容变化时重新展示，旧回执不能替新大纲放行。',
+['scripts/approvals.py','references/duties-gate1.md','references/typography-pairing.md']],
+['03','规格与样页','锁定规格 → 样页实图','M3 4h18v16H3z M3 9h18 M11 9v11 M14 16l2-3 2 3',
+'先用代表页验证整套设计',
+'艺术指导选 2–3 张代表页，单页稿选 1 张。主控在 03_spec.json 锁定画布、字体、颜色、文案、媒体槽、原版取舍和节拍。',
+'串行导入本地、网络或生成素材，由主控更新规格再校验。艺术指导只创作样页 SVG，主控构建 pilot.pptx，执行下方实机审查。',
+'每张样页都要独审。样页上的事实必须可见，其余事实要在规格中有落点。修复后重建、重渲染、重审，再进入 Gate 2。',
+['contracts/v1.3/spec.schema.json','references/author-ready.md','references/motion-audit.md']],
+['GATE 2','锁定样页','用户确认','M12 2 22 12 12 22 2 12z M8 12l3 3 5-6',
+'用户确认全稿应遵循的样式',
+'主控用 show-2 展示归档的总览图和每张原页 PNG。有逐击图、模板对照或延期履行的职责时，一并展示。',
+'展示后停下，下一轮 approve-2 绑定原快照和用户决定。主控核对回执派生的 pilot_approved_by_user，再分派剩余页面。',
+'改动样页输入或共享依赖时，重做样页并重获批准。仅重选非样页时，也须复核现有回执是否仍然有效。',
+['scripts/approvals.py','references/template-comparison.md','scripts/review_packet.py']],
+['04','分工制稿','按页并行 → 合并构建','M3 3h7v7H3z M14 3h7v7h-7z M6 10v4h12v-4 M12 14v3 M8 17h8v4H8z',
+'按页拆分任务，在原生构建前合流',
+'主控分配互不重叠的剩余页码。每位制稿人只读已批准的样页、锁定规格和素材，只写获分配的 04_slides/slide_NN.svg。',
+'各自校验并返回结果，可并行或串行。主控统一检查画布、越界、对比度、字体、图形重复和素材路径，核对全套 SVG。',
+'主控调用 build_pptx.py，合成 06_output/deck.pptx。此时仅有候验文件，仍须对整个原生包重新渲染和逐页审查。',
+['references/svg-authoring-guide.md','references/diagram-patterns.md','scripts/build_pptx.py']],
+['05','终审与交付','逐页复核 → 可编辑稿','M3 11V4h16v6 M3 11v8h8 M8 8h6 M8 12h3 M14 17l3 3 5-7',
+'只有当前证据能放行当前文件',
+'主控重新核对完整规格并渲染终稿。每轮新独审和主控分别查看联系表、每页 PNG 与可用的逐击图，核实屏幕上的全部关键事实。',
+'主控按 render_id 写评。核对模板职责、跨轮问题和逐条返工要求，严格重验大纲、规格、SVG 与 QA。报告须 passed 且 p0_count 为 0。',
+'执行 recover_delivery.py。只有 next_step 为 deliver 才交付这一版 deck.pptx。其他状态按下方恢复表处理，保留项目与审查历史。',
+['contracts/v1.3/qa_report.schema.json','scripts/fulfillment.py','scripts/recover_delivery.py']]
+];
+const id=name=>document.getElementById(name);
+function details(s){
+ return '<div class="cols">'+['主责与输入','执行与判定','交接与回退'].map((title,i)=>'<div><b>'+title+'</b><p>'+s[i+5]+'</p></div>').join('')+'</div><div class="links">'+s[8].map(path=>'<a href="../'+path+'">'+path.split('/').pop()+'</a>').join('')+'</div>';
+}
+id('route').innerHTML=stages.map((s,i)=>{const gate=s[0].startsWith('G');
+ const icon='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><path d="'+s[3]+'"/></svg>';
+ return '<button type="button" aria-controls="inspect" class="step '+(gate?'gate':'')+'"><span class="num">'+s[0]+(gate?'':icon)+'</span>'+(gate?icon:'')+'<strong>'+s[1]+'</strong><small>'+s[2]+'</small></button>';
+}).join('')+'<div class="loops"><div class="loop"><span>修改大纲再确认</span></div><div class="loop"><span>修改样页再确认</span></div><div class="loop"><span>修复后重建复审</span></div></div>';
+const buttons=[...document.querySelectorAll('.step')];
+let current=0;
+function select(index,scroll=false){
+ current=(index+stages.length)%stages.length;
+ const s=stages[current];
+ buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===current)));
+ id('focusTitle').textContent=s[0]+'　'+s[4];id('focusBody').innerHTML=details(s);
+ id('ordinal').textContent=(current+1)+' / '+stages.length;
+ if(scroll&&matchMedia('(max-width:950px)').matches)id('inspect').scrollIntoView({block:'start'});
+}
+buttons.forEach((b,i)=>b.addEventListener('click',()=>select(i,true)));
+id('prev').onclick=()=>select(current-1);id('next').onclick=()=>select(current+1);
+id('all').innerHTML=stages.map(s=>'<article><h3>'+s[0]+'　'+s[4]+'</h3>'+details(s)+'</article>').join('');
+select(3);
+</script>
+</body>
+</html>

@@ -48,4 +48,4 @@
 - `FONT_CONFLICT_SLIDE_WARNING` 标记同页衬线、无衬线与展示花体混杂，或同一分组的多个中文字族。等宽代码不计入三类。SVG 和原生形状以最近分组近似卡片，未分组的卡片只能判断整页。
 - `MISSING_FONT_FACE_WARNING` 提示本机缺字体或缺请求的粗体字面。无系统清单时不推断未安装。新警示见 validate 输出和原生包审计，旧 QA 报告的固定枚举保持不变。
 
-依照 [V7-00](../docs/V7-00.md) 设置回放目录和环境变量，将测试路径换为 `tests/test_v701_fonts.py`。独立真值为 T1 无 Ragnorth ExtLt 加粗，T2 的 72 段全部加粗。实测 SVG 和 PPTX 各检出 72 处，mono 阻断。P14、P16 都有整页三族冲突，P16 另有四个同卡中文双族警示。P14 分组中的英文与数字都用 Ragnorth ExtLt，Aa之云体位于组外标题，不能据此断言每张卡有三族。
+依照 [验收记录的回放说明](../docs/V70_ACCEPTANCE.md#只读回放) 设置回放目录和环境变量，将测试路径换为 `tests/test_v701_fonts.py`。独立真值为 T1 无 Ragnorth ExtLt 加粗，T2 的 72 段全部加粗。实测 SVG 和 PPTX 各检出 72 处，mono 阻断。P14、P16 都有整页三族冲突，P16 另有四个同卡中文双族警示。P14 分组中的英文与数字都用 Ragnorth ExtLt，Aa之云体位于组外标题，不能据此断言每张卡有三族。

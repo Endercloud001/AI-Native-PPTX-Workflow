@@ -1,4 +1,4 @@
-"""Independent expectations from V6.9 §6.3 and docs/V7-00.md."""
+"""Independent expectations from V6.9 §6.3 and docs/V70_ACCEPTANCE.md."""
 import json
 from pathlib import Path
 

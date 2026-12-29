@@ -1,4 +1,4 @@
-"""Read-only replay for V7 tests. See docs/V7-00.md."""
+"""Read-only replay for V7 tests. See docs/V70_ACCEPTANCE.md."""
 from contextlib import contextmanager
 from hashlib import sha256
 import json

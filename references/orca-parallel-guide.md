@@ -12,7 +12,7 @@ the repository's workflow files. Never inspect sibling decks.
 | **Coordinator** (main session) | User brief, role outputs and approval replies | Sole user contact and sole writer of `02_outline.json` and `03_spec.json`, including approval flags. Alone runs `build_pptx.py` and `render_qa.py`, including `--record-review`. Owns `05_qa/` and `06_output/`. |
 | **Researcher** (Stage 1) | Brief, local `00_raw/`, approved source scope | Runs `ingest.py` and writes `01_sources/KEY_FACTS_ANCHOR.md`. Returns source IDs, 5–10 essential findings, terminology and evidence gaps. |
 | **Art Director** (Stage 3) | Approved outline, anchors, template, Coordinator's spec | Stages assets and authors only the 2–3 representative `pilot_slides` SVGs (one for a one-slide deck). Returns semantic colors, font stack, template fragments, media records and pilot validation results. |
-| **Independent Critic** (before Gate 2 and at Stage 5) | Only the four inputs in the review brief below | **Read-only**. Reports findings to the Coordinator by message. Never edits files or runs build, render or review write-back. |
+| **Independent Critic** (before Gate 2 and at Stage 5) | Only the viewer brief and its authorized attachments | **Read-only**. Reports findings to the Coordinator by message. Never edits files or runs build, render or review write-back. |
 | **Slide Authors** (Stage 4) | Locked spec, approved pilots, assets, assigned page ranges | Each writes only its assigned `04_slides/slide_NN.svg` files. Returns changed files and validation output. |
 
 ### Stages 1–2 · Ground the outline
@@ -52,6 +52,8 @@ At both human gates, finish worker tasks before pausing. No polling or timers.
 4. The Art Director authors pilot SVGs per `references/svg-authoring-guide.md` and checks
    each with `validate.py svg`. The Coordinator builds and renders the pilot explicitly.
    Passing the deck directory to the renderer selects the full `deck.pptx`.
+   For any `choreography` in the current batch replace `--renderer auto` with
+   `--renderer wps --capture-steps`. Recheck this choice on the full deck.
    ```powershell
    .\.venv\Scripts\python.exe scripts\build_pptx.py "decks\<slug>" --pilot --json
    .\.venv\Scripts\python.exe scripts\render_qa.py "decks\<slug>\06_output\pilot.pptx" --out-dir "decks\<slug>\05_qa" --renderer auto --json
@@ -62,14 +64,15 @@ At both human gates, finish worker tasks before pausing. No polling or timers.
 Start a fresh, read-only context for **each pass**. Disable history inheritance.
 Share no draft discussion, author rationale, prior scores or chat transcript.
 For a recheck give the original issue ID, location, observation digest and affected pages.
-For V6 send only the `viewer` section and the files it identifies, following
+For 1.3 send only the `viewer` section and the files it identifies, following
 [the dispatch contract](critic-dispatch.md). The first pass uses the specification
 digest and per-page anchors. The Coordinator checks the full spec separately.
+For both pilot and final 1.3 packets, inspect the attached [design checklist](design-review-checklist.md) and any `allsteps` contact sheet alongside all original-numbered pages. Resolve QA report paths relative to `05_qa/` and viewer paths per the dispatch contract. New 1.3 exports live under `05_qa/<render_id>/`.
 For 1.1 and 1.2 include `03_spec.json` with the following inputs.
 
 > Read `01_sources/KEY_FACTS_ANCHOR.md`, the supplied specification evidence,
 > `references/failure-modes-checklist.md` and the current rendered PNGs
-> (`05_qa/contact_sheet.png` and `05_qa/pages/slide_NN.png`). Apply all five red lines.
+> (contact sheet and every supplied page). Apply all five red lines.
 > Return the reviewed pages, each check's result, anchor-to-page coverage and any
 > defects by slide, with visible evidence and a specific fix. Flag unreadable evidence.
 > Reply only to the Coordinator. Do not open other files or write anything.
@@ -87,7 +90,7 @@ For 1.1 and 1.2 include `03_spec.json` with the following inputs.
   `render_qa.py --record-review`. Use `--status needs_fix` while any red line remains.
   Repeat inspection on new renders. After at most two automated repair rounds, report
   unresolved issues instead of marking a defective deck passed. Delivery requires
-  `validate.py qa` to pass with `status == "passed"` and `p0_count == 0`.
+  `validate.py qa` to pass with `status == "passed"` and `p0_count == 0`. Verify applicable revision directives or explicit waivers and require `recover_delivery.py` to return `deliver`.
 
 #### Bind the independent review to the current export
 
@@ -148,8 +151,8 @@ read-only access and image viewing before assigning the Critic.
 
 **No Subagents** — Run Researcher, Coordinator, Art Director and author tasks sequentially,
 retaining the same files and gates. Open a clean read-only session for each Critic pass
-with just the review brief and four inputs. If isolation is unavailable, perform a separate
-checklist pass and disclose it as same-context self-review. If the session cannot view
+with the viewer brief and permitted attachments. Without isolation, keep the review pending.
+Same-context checks cannot close review. If the session cannot view
 PNGs, obtain visual review in an image-capable session before proceeding. Never substitute
 an exit code for image inspection or either human approval.
 
@@ -162,4 +165,4 @@ an exit code for image inspection or either human approval.
 - To switch Harnesses, finish pending writes and transfer the target deck at a stage
   boundary. For example, use a research session through Gate 1 and an image-capable
   session for Stages 3–5. Transfer Coordinator ownership once, verify the approval flags
-  and revalidate the inputs. Keep the Critic's four-input boundary across the handoff.
+  and revalidate the inputs. Keep the Critic's packet boundary across the handoff.
