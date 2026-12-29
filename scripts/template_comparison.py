@@ -68,11 +68,12 @@ def archive_pilot(deck, archive, report, hashes):
     comparisons = []
     for i, row in enumerate(rows, 1):
         n = row["slide_number"]
-        page = next(p for p in report["pages"] if p["slide_number"] == n)
+        index = next(j for j, p in enumerate(report["pages"], 1) if p["slide_number"] == n)
+        pilot = archive / f"pages/slide_{index:02d}.png"
         name = f"comparisons/{i:02d}.png"
         target = local(archive / name)
         target.parent.mkdir(parents=True, exist_ok=True)
-        with Image.open(archive / f"originals/{i:02d}.png") as left, Image.open(archive / page["png_path"]) as right:
+        with Image.open(archive / f"originals/{i:02d}.png") as left, Image.open(pilot) as right:
             pair = Image.new("RGB", (1936, 540), "#24374C")
             for x, image in [(0, left), (976, right)]:
                 pair.paste(image.convert("RGB").resize((960, 540), Image.Resampling.LANCZOS), (x, 0))
@@ -80,5 +81,5 @@ def archive_pilot(deck, archive, report, hashes):
         hashes[name] = file_digest(target)
         comparisons.append(dict(duty_id=row["duty_id"], slide_number=n, source=row["source"],
                                 features=row["features"], path=str(target),
-                                original=str(archive / f"originals/{i:02d}.png"), pilot=str(archive / page["png_path"])))
+                                original=str(archive / f"originals/{i:02d}.png"), pilot=str(pilot)))
     return comparisons

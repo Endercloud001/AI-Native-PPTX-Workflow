@@ -9,6 +9,7 @@ if not __package__:
 
 from scripts.outline_approval import gate1_record
 from scripts.project_io import read
+from scripts.playback import check_steps, evidence_files
 from scripts.template_duties import duties, measure_duties as measure
 from scripts.template_contribution import audit_contributions
 
@@ -38,6 +39,46 @@ def require_timing(deck, package, number, proof):
         raise ValueError(f"slide {number}: missing playback frames")
 
 
+def targets(package, slides=None):
+    from pptx import Presentation
+    from scripts.choreography import expected_events
+    from scripts.motion_audit import native_motion
+
+    presentation = Presentation(package)
+    w, h = presentation.slide_width, presentation.slide_height
+    plans = []
+    for i, slide in enumerate(presentation.slides):
+        observed = native_motion(slide.element)
+        events = observed["units"].get("events", [])
+        declared = slides[i].get("choreography") if slides else None
+        if declared and expected_events(declared) != events:
+            raise ValueError("CHOREOGRAPHY_MISMATCH")
+        beats = [{} for _ in range(observed["clicks"])]
+        for k, name, _ in events:
+            if k:
+                shape, = [s for s in slide.shapes if s.name == name]
+                beats[k-1][name] = (shape.left/w, shape.top/h, (shape.left+shape.width)/w,
+                                     (shape.top+shape.height)/h)
+        plans.append(beats)
+    return plans
+
+
+def require_steps(deck, report):
+    from scripts.project_io import file_digest, local
+    package = deck / "06_output/deck.pptx"
+    if file_digest(package) != report["pptx_sha256"]:
+        raise ValueError("Playback package changed")
+    out = deck / "05_qa"
+    for name, sha in evidence_files(report).items():
+        if file_digest(local(out / name)) != sha:
+            raise ValueError(f"Changed playback file: {name}")
+    slides = read(deck / "03_spec.json")["slides"]
+    for n, beats in enumerate(targets(package, slides), 1):
+        paths = [out / row["path"] for row in report["playback"]["frames"]
+                 if row["slide_number"] == n]
+        check_steps(paths, beats)
+
+
 def coverage(deck, report):
     gate = gate1_record(deck, read(deck / "02_outline.json"))
     return _coverage(deck, report, gate)
@@ -46,6 +87,10 @@ def coverage(deck, report):
 def _coverage(deck, report, gate, *, packet=None, comparisons=None, contributions=None):
     from scripts import template_comparison
     from scripts.critic_packets import current_packet
+    if report.get("playback"):
+        require_steps(deck, report)
+    elif any(s.get("choreography") for s in read(deck / "03_spec.json")["slides"]):
+        raise ValueError("missing playback evidence for choreography")
     root = deck / "06_output/review/gate1"
     shown = read(root / gate["snapshot"] / "shown.json")
     rows = duties(shown["content"]["outline"])
