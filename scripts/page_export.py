@@ -22,14 +22,46 @@ class _OfficeError(RuntimeError):
     """Only fixed operation names, known indices and numeric codes cross the pipe."""
 
 
+class _PrintWindowFailed(RuntimeError):
+    """PrintWindow returned zero for the requested frame."""
+
+
+def _signed_long(value):
+    return type(value) is int and -(2**31) <= value < 2**31
+
+
+def _com_codes(exc):
+    import pythoncom
+
+    if isinstance(exc, pythoncom.com_error):
+        info = exc.excepinfo
+        return exc.hresult, info[5] if type(info) is tuple and len(info) == 6 else None
+
+    # A plain RuntimeError has no COM attributes. Accept only the complete
+    # (HRESULT, message, EXCEPINFO, argerror) layout from the discovery case.
+    if type(exc) is not RuntimeError or len(exc.args) != 4:
+        return None, None
+    code, message, info, arg = exc.args
+    if (type(message) is not str
+            or (arg is not None and (type(arg) is not int or not 0 <= arg < 2**32))
+            or type(info) is not tuple or len(info) != 6
+            or type(info[0]) is not int or not 0 <= info[0] < 2**16
+            or type(info[4]) is not int or not 0 <= info[4] < 2**32
+            or any(value is not None and type(value) is not str for value in info[1:4])
+            or not _signed_long(info[5])):
+        return None, None
+    return code, info[5]
+
+
 def _diagnostic(operation, exc):
-    code = getattr(exc, "hresult", None)
-    info = getattr(exc, "excepinfo", None)
-    if not isinstance(code, int):
+    if isinstance(exc, _PrintWindowFailed):
+        return f"{operation} WPS PrintWindow failed"
+    code, inner = _com_codes(exc)
+    if not _signed_long(code):
         return f"{operation} {type(exc).__name__}"
     message = f"{operation} HRESULT={code}"
-    if isinstance(info, tuple) and len(info) > 5 and isinstance(info[5], int):
-        message += f" scode={info[5]}"
+    if _signed_long(inner):
+        message += f" scode={inner}"
     return message
 
 
@@ -85,7 +117,7 @@ def _office_worker(pipe, engine, source, pages, width, height, steps=None):
         import win32com.client
         import win32process
     except ImportError as exc:
-        pipe.send(("unavailable", _diagnostic("Import", exc)))
+        pipe.send(("unavailable", f"Import {type(exc).__name__}"))
         return
 
     pythoncom.CoInitialize()
@@ -352,7 +384,7 @@ def _window_image(hwnd):
         bitmap.CreateCompatibleBitmap(src, w, h)
         dest.SelectObject(bitmap)
         if not ctypes.windll.user32.PrintWindow(hwnd, dest.GetSafeHdc(), 2):
-            raise RuntimeError("WPS PrintWindow failed")
+            raise _PrintWindowFailed()
         return Image.frombytes("RGB", (w, h), bitmap.GetBitmapBits(True), "raw", "BGRX")
     finally:
         dest.DeleteDC()
