@@ -88,6 +88,15 @@ def test_c03_stale_conversion_cannot_replace_success(candidate, monkeypatch):
     assert read(root / (newer["build_id"] + ".json"))["status"] == "success"
 
 
+def test_runner_can_keep_shards_outside_shared_cache(tmp_path, monkeypatch):
+    monkeypatch.setattr(verify_v6, "ROOT", tmp_path / "worktree")
+    monkeypatch.setenv("PPT_VERIFY_CACHE", str(tmp_path / "short"))
+    first, second = verify_v6.new_run(), verify_v6.new_run()
+    assert first.parent == second.parent == tmp_path / "short"
+    assert first.is_dir() and second.is_dir() and first != second
+    assert not (tmp_path / "worktree").exists()
+
+
 def test_c07_runner_isolates_two_copies(tmp_path, monkeypatch):
     commands = []
     def run(cmd, **kwargs):

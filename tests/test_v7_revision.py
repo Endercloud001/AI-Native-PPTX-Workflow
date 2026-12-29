@@ -105,3 +105,54 @@ def test_pass_alone_is_not_a_verification(tmp_path):
     atomic(path, rows)
     with pytest.raises(ValueError, match="#1"):
         revisions.check_revisions(tmp_path, dict(render_id="current", pages=[dict(slide_number=1)]))
+
+
+@pytest.mark.parametrize("change", ["new", "ledger", "receipt", "missing", "removed"])
+def test_delivery_rejects_late_revision_change(released, monkeypatch, change):
+    from scripts import recover_delivery, revision_directives as revisions
+    deck, report = released
+    folder = deck / "revision_01"
+    ledger = revisions.initialize(folder, requests(["Align caption"]))
+    receipt = deck / "06_output/review/revisions/revision_01.json"
+    pending = read(ledger)
+    atomic(ledger, [dict(pending[0], status="verified", evidence=dict(
+        render_id=report["render_id"], observation="Caption aligned to the left panel"))])
+
+    def race(deck, report):
+        revisions.check_revisions(deck, report)
+        if change == "new":
+            revisions.initialize(deck / "revision_02", requests(["Change caption"]))
+        elif change == "ledger":
+            atomic(ledger, pending)
+        elif change == "receipt":
+            atomic(receipt, [])
+        else:
+            ledger.unlink()
+            if change == "removed":
+                folder.rmdir()
+                receipt.unlink()
+
+    monkeypatch.setattr(recover_delivery, "check_revisions", race)
+    assert inspect_delivery(deck)["next_step"] != "deliver"
+
+
+def test_resume_only_matching_interrupted_initialization(tmp_path, monkeypatch):
+    from scripts import revision_directives as revisions
+    folder = tmp_path / "revision_01"
+    rows = requests(["Align caption"])
+
+    def interrupt(path, data):
+        if path.name == revisions.LEDGER:
+            raise OSError("interrupted")
+        atomic(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(revisions, "atomic", interrupt)
+        with pytest.raises(OSError, match="interrupted"):
+            revisions.initialize(folder, rows)
+    with pytest.raises(ValueError):
+        revisions.initialize(folder, requests(["Move caption"]))
+    ledger = revisions.initialize(folder, rows)
+    assert read(ledger) == [dict(rows[0], status="pending")]
+    with pytest.raises(ValueError):
+        revisions.initialize(folder, rows)

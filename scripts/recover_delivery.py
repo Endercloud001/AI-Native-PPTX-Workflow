@@ -11,7 +11,7 @@ from scripts.project_io import local, read
 from scripts.contract_versions import project_conflicts
 from scripts.render_evidence import FinalRender
 from scripts.release_evidence import ReleaseInspection
-from scripts.revision_directives import check_revisions
+from scripts.revision_directives import check_revisions, revision_heads
 from scripts.validate import _validate_qa
 from scripts.svg_media import reuse_inline_media
 
@@ -66,8 +66,12 @@ def inspect_delivery(deck):
     try:
         for _ in range(2):
             before = heads(deck)
+            revisions = revision_heads(deck)
             result = _inspect_delivery(deck)
-            if result["blockers"] or heads(deck) == before:
+            stable = result["blockers"] or heads(deck) == before
+            if result["next_step"] == "deliver" and revisions != revision_heads(deck):
+                raise ValueError("Revision evidence changed during inspection")
+            if stable:
                 return result
         raise ValueError("Conflicting delivery evidence changed during inspection")
     except (ValueError, OSError) as exc:

@@ -1,12 +1,20 @@
 """Bind click targets to native slide geometry and compare settled WPS frames."""
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageChops
+
+
+class Beat(dict):
+    """Primary targets must change. A previous effect may also settle here."""
+
+    def __init__(self):
+        super().__init__()
+        self.deferred = {}
 
 
 def check_steps(paths, beats):
     """Require each target to change and reject changes outside the current beat."""
     if len(paths) != len(beats) + 1:
         raise ValueError("missing or extra playback frames")
-    previous = None
+    previous = previous_change = None
     for k, path in enumerate(paths):
         with Image.open(path) as image:
             if image.format != "PNG" or (previous and image.size != previous.size):
@@ -24,23 +32,35 @@ def check_steps(paths, beats):
                 return (round((w-sw)/2+x*sw), round((h-sh)/2+y*sh),
                         round((w-sw)/2+right*sw), round((h-sh)/2+bottom*sh))
 
-            allowed = Image.new("L", current.size)
-            for name, box in beats[k-1].items():
+            # Use the same half-open bounds for cropping and clearing pixels.
+            extra = mask.copy()
+            beat = beats[k-1]
+            deferred = beat.deferred if isinstance(beat, Beat) else {}
+            for name, box in beat.items():
                 if not mask.crop(rect(box)).getbbox():
                     raise ValueError(f"step {k}: missing change in {name}")
-                ImageDraw.Draw(allowed).rectangle(rect(box), fill=255)
-            extra = ImageChops.subtract(mask, allowed)
+                extra.paste(0, rect(box))
             for future in beats[k:]:
                 for name, box in future.items():
                     if extra.crop(rect(box)).getbbox():
                         raise ValueError(f"step {k}: EARLY_REVEAL {name}")
             # Allow a narrow antialiasing fringe around native bounds.
             pad = max(2, round(sw*.005))
-            for box in beats[k-1].values():
+            def padded(box):
                 x, y, right, bottom = rect(box)
-                ImageDraw.Draw(extra).rectangle((x-pad,y-pad,right+pad,bottom+pad), fill=0)
+                return (max(0, x-pad), max(0, y-pad), min(w, right+pad), min(h, bottom+pad))
+
+            for box in beat.values():
+                extra.paste(0, padded(box))
+            # A deferred group may contain large gaps. Even in the fringe only
+            # pixels changed on the preceding click can settle as hide/dim.
+            if previous_change is not None:
+                for box in deferred.values():
+                    region = padded(box)
+                    extra.paste(0, region, previous_change.crop(region))
             if not beats[k-1] or extra.getbbox():
                 raise ValueError(f"step {k}: unexpected change {extra.getbbox()}")
+            previous_change = mask.point(lambda value: 255 if value else 0)
         previous = current
 
 
@@ -71,3 +91,11 @@ def evidence_files(report):
     if order != [p["slide_number"] for p in report["pages"]]:
         raise ValueError("Missing playback pages")
     return files
+
+
+def check_files(out, report):
+    """Check current bytes at publication and again during final coverage."""
+    from scripts.project_io import file_digest
+    for name, sha in evidence_files(report).items():
+        if file_digest(out / name) != sha:
+            raise ValueError(f"Changed playback file: {name}")
