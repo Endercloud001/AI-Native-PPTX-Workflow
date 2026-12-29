@@ -56,16 +56,32 @@ def gate1(deck, args, *, checked=None):
                     pairs=prior["pairs"][1] if prior["pairs"] else None,
                     duties=prior["duties"][1] if prior["duties"] else None)
             changes = shown["changes"] = diff(previous, content["outline"])
+        risk = {}
+        if outline["schema_version"] == "1.3":
+            from scripts.font_pairing import RISK_REPLY, risk_sample
+            request = getattr(args, "font_request", None) or ""
+            principles = outline.get("visual_strategy", {}).get("principles", "")
+            directions = principles if isinstance(principles, str) else " ".join(principles)
+            sample = risk_sample(request) or risk_sample(directions) or risk_sample(outline["topic"])
+            if sample:
+                target = root / token / "font-sample.svg"
+                risk["font_risk"] = dict(sample=target.relative_to(deck).as_posix(),
+                    message="展示字体可能把 T 读成 C。请展示样条，仅在封面或章首使用，正文用 Segoe UI，命令用 Cascadia Mono。",
+                    confirmation=RISK_REPLY, sample_digest=digest(sample))
+                shown.update(risk)
         with commit_lock(deck, "display Gate 1"):
             if read(path) != outline or gate1_content(deck, outline) != content:
                 raise ValueError("Gate 1 inputs changed before display")
+            if risk:
+                local(target).parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(sample.encode("utf8"))
             atomic(root / token / "shown.json", shown)
             if outline["schema_version"] == "1.3":
                 atomic(root / "display.json", {"snapshot": token, "sha256": digest(shown)})
             atomic(root / "current.json", {"snapshot": token})
             outline["approved_by_user"] = False
             atomic(path, outline)
-        return {"snapshot": token, "outline": outline, **({"changes": changes} if changes else {}), "source_audit": {
+        return {"snapshot": token, "outline": outline, **risk, **({"changes": changes} if changes else {}), "source_audit": {
             k: v for k, v in content.items() if k != "outline"}, "status": "awaiting_user"}
     if outline["schema_version"] == "1.3":
         raise ValueError("Use the 1.3 decision publisher")
@@ -240,6 +256,10 @@ def submit(deck, args, gate):
             if receipt.exists() or "decision" in state or doc.get(flag):
                 raise ValueError("Missing original decision. Do not reconstruct approval.")
             verdict = interpret(event["text"], gate)
+            if gate == 1 and "font_risk" in shown and verdict == "approve":
+                from scripts.font_pairing import RISK_REPLY
+                if event["text"].strip() != RISK_REPLY:
+                    raise ValueError("字体风险需要二次确认。请展示混排样条并记录用户原话。")
             record = dict(snapshot=token, digest=shown["digest"] if gate == 1 else digest(shown),
                           event=event, reply=event["text"], parser="1.3", decision=verdict,
                           requested_change=event["text"] if verdict == "modify" else None, approved_at=now())
@@ -290,7 +310,7 @@ def present(deck, args, gate):
         mode = contract_versions.evidence_mode(deck)
         result = gate1(deck, args, checked=checked) if gate == 1 else gate2(deck, args)
         result["evidence_mode"] = mode
-        result["buttons"] = ["同意", "要求修改", "不通过"]
+        result["buttons"] = [result.get("font_risk", {}).get("confirmation", "同意"), "要求修改", "不通过"]
         result["binding"] = presentation(deck, gate, read(root / result["snapshot"] / "shown.json"))
         return result
 
@@ -302,6 +322,8 @@ def main(argv=None):
     for action in ("show-1", "approve-1", "show-2", "approve-2"):
         cmd = commands.add_parser(action)
         cmd.add_argument("deck", type=Path)
+        if action == "show-1":
+            cmd.add_argument("--font-request", help="Verbatim font direction for the Gate 1 comparison")
         if action.startswith("approve"):
             cmd.add_argument("--snapshot", required=True)
             source = cmd.add_mutually_exclusive_group(required=True)

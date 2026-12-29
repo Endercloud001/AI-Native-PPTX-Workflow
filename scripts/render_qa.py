@@ -187,6 +187,9 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             renderer = "wps"
             plans = targets(copy, selected if attempt.build else None)
             options["steps"] = list(map(len, plans))
+        # 1.3 QA has a closed FM enum. Font findings live in validate and the native audit.
+        warnings = [w for w in warnings if w["code"] not in {
+            "MISSING_FONT_FACE_WARNING", "FONT_CONFLICT_SLIDE_WARNING"}]
         engine, paths, records = export_pages(copy, root, numbers, renderer, width, height, timeout,
                                               on_engine=attempt.engine, **options)
         if attempt.build:
