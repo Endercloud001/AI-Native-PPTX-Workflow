@@ -150,6 +150,8 @@ def audit(deck, packet, reads, complete):
     files = packet["attachments"]
     allowed = {(deck / pair[0]).resolve() for pair in [*files["images"], files["anchor"], files.get("allsteps")] if pair}
     allowed.add((Path(__file__).resolve().parents[1] / files["checklist"][0]).resolve())
+    if "design_checklist" in packet:
+        allowed.add((Path(__file__).resolve().parents[1] / packet["design_checklist"][0]).resolve())
     violations = []
     for n, raw in reads:
         path = (deck / raw).resolve()
