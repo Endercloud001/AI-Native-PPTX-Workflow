@@ -8,6 +8,14 @@
 
 主控根据原页 SVG、实图和可用容量表制作以下输入，存到本项目的 01_sources，校准与试排均由代理完成。用户只需指出模板。
 
+缺几何记录时，可先按原页 ID 在库外生成草稿。指定尚不存在的输出文件。
+
+```powershell
+& $py scripts/template_onboard.py auto-calibrate 03 --template $name --output "$d/01_sources/03-cal.json" --json
+```
+
+对照原图复核标题、各槽宽高、基线、行数和保留区。确认后将草稿作为下文的 `--calibration` 输入。遇到复杂变换、遗漏槽位或错误标题时，按下面的几何格式手工校准。大纲提示 LAYOUT_UNUSED 时用 `visual_strategy.discarded_layouts` 逐项说明 template_id、layout_id 和 reason。
+
 从已入库的 `brand.json` 读取模板 ID 和画布。校准输入沿用
 `layout_capacity.json` 中的一条版式记录。只给本次使用的原页增加
 `title_slot`。槽位 `rect` 按左、上、宽、高记录，`padding` 按上、右、下、左记录，

@@ -2,7 +2,7 @@
 
 先在[门 1](duties-gate1.md)确认结构职责和原页校准。将 Spec 的
 `duty_refs` 指向该职责，每个正文块用唯一的 `block_id`，正文写入 `content.text`。
-目录正文块按批准的 `key_points` 顺序逐项放入，页标题用 `action_title` 单独测量。
+目录正文块按批准的 `key_points` 顺序逐项放入，页标题用 `action_title` 单独测量。选版后按[目录和章节页骨架](template-skeleton.md)核对分隔线和左框中轴。
 
 ```powershell
 $deck = "decks\demo"

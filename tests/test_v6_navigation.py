@@ -24,6 +24,9 @@ TOPICS = {
     "references/trusted-events.md": ("approvals.py approve-1", "--snapshot", "--reply", "--event"),
     "references/critic-dispatch.md": ("review_packet.py", "--can-view", "--observe-file"),
     "references/template-comparison.md": ("--comparison-binding", "--compare-file"),
+    "references/typography-pairing.md": ("--font-request", "font_risk.sample"),
+    "references/diagram-patterns.md": ("icon_catalog.py search", "icon_catalog.py embed"),
+    "references/design-review-checklist.md": ("FM-09", "FM-12"),
 }
 COMMAND = re.compile(r"scripts[\\/]([\w-]+\.py)([^`\n]*)")
 OPTION = re.compile(r"--[\w-]+")
@@ -73,9 +76,13 @@ def help_options(command):
 def command_options(text):
     commands = {}
     for script, tail in COMMAND.findall(text):
+        if script == "run_logged.py" and tail.strip():
+            commands.setdefault(script, set())
+            _, wrapped, tail = tail.split(maxsplit=2)
+            script = wrapped + ".py"
         head = tail.strip().split(maxsplit=1)
         command = script
-        if head and script in {"approvals.py", "template_onboard.py", "validate.py"}:
+        if head and script in {"approvals.py", "template_onboard.py", "validate.py", "icon_catalog.py"}:
             if re.fullmatch(r"[a-z][\w-]*", head[0]):
                 command += " " + head[0]
         commands.setdefault(command, set()).update(OPTION.findall(tail))
@@ -111,7 +118,11 @@ def test_documented_routes_reach_real_cli_help():
         "build_pptx.py": {"--pilot", "--auto-repair"},
         "review_packet.py": {"--author", "--critic", "--coordinator", "--isolation", "--can-view",
                              "--observe-file", "--inspect", "--comparison-binding", "--compare-file"},
-        "render_qa.py": {"--record-review", "--render-id", "--review-file", "--status"},
+        "render_qa.py": {"--record-review", "--render-id", "--review-file", "--status", "--capture-steps"},
+        "template_onboard.py auto-calibrate": {"--template", "--output"},
+        "approvals.py show-1": {"--font-request"},
+        "icon_catalog.py search": {"--limit"},
+        "icon_catalog.py embed": {"--color", "--size"},
         "recover_delivery.py": {"--json"},
         "history.py": set(),
     }.items():
@@ -138,6 +149,17 @@ def test_navigation_rejects_damage_without_editing_skill(change, reason):
         copies = [before + marker + after.replace(b"WAIT for explicit user approval", b"", 1)] * 3
     with pytest.raises(AssertionError, match=reason):
         navigation(copies)
+
+
+def test_registered_render_and_revision_routes():
+    entry = read_document(ENTRY)
+    assert "revision_directives.json" in entry
+    assert "05_qa/<render_id>/" in entry
+    pilot, final = entry.split("## Stage 3")[1].split("## Stage 5")
+    for stage in (pilot, final):
+        before_review = stage.split("Pre-Gate Critic Pass")[0]
+        assert "choreography" in before_review and "--capture-steps" in before_review
+    assert "allsteps" in pilot.split("GATE 2 — MANDATORY PAUSE")[1]
 
 
 def test_cold_start_baseline_and_current_routes():

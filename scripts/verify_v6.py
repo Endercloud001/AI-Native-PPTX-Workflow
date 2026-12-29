@@ -51,8 +51,9 @@ def jobs():
 
 def new_run():
     # Registered historical tools still use MAX_PATH-limited Windows calls.
+    cache = Path(os.environ.get("PPT_VERIFY_CACHE") or ROOT / ".cache").resolve()
     while True:
-        root = ROOT / ".cache" / token_hex(3)
+        root = cache / token_hex(3)
         try:
             root.mkdir(parents=True)
         except FileExistsError:
