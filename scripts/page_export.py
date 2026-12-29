@@ -46,7 +46,7 @@ def _owned_pid(app, engine, before):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _office_worker(pipe, engine, source, pages, width, height, steps):
+def _office_worker(pipe, engine, source, pages, width, height, steps=None):
     """Keep all COM proxies inside a disposable STA process."""
     try:
         import pythoncom
@@ -126,7 +126,8 @@ def _office_exports(engine, source, pages, width, height, timeout, *, reuse, ste
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe()
     process = ctx.Process(target=_office_worker,
-                          args=(child, engine, source, pages, width, height, steps))
+                          args=(child, engine, source, pages, width, height),
+                          kwargs={"steps": steps} if steps else {})
     deadline = time.monotonic() + timeout
     handle = None
     failure = None

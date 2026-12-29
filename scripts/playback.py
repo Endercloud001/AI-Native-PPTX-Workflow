@@ -15,7 +15,7 @@ def check_steps(paths, beats):
         if previous is not None:
             diff = ImageChops.difference(previous, current)
             r, g, b = diff.split()
-            mask = ImageChops.lighter(r, ImageChops.lighter(g, b)).point(lambda v: 255 if v > 24 else 0)
+            mask = ImageChops.lighter(r, ImageChops.lighter(g, b))
             w, h = current.size
             # The window may include black bars (e.g. 2560x1600 on a 16:9 deck).
             sw, sh = min(w, h*16/9), min(h, w*9/16)
@@ -42,30 +42,6 @@ def check_steps(paths, beats):
             if not beats[k-1] or extra.getbbox():
                 raise ValueError(f"step {k}: unexpected change {extra.getbbox()}")
         previous = current
-
-
-def targets(package, slides=None):
-    from pptx import Presentation
-    from scripts.choreography import expected_events
-    from scripts.motion_audit import native_motion
-
-    presentation = Presentation(package)
-    w, h = presentation.slide_width, presentation.slide_height
-    plans = []
-    for i, slide in enumerate(presentation.slides):
-        observed = native_motion(slide.element)
-        events = observed["units"].get("events", [])
-        declared = slides[i].get("choreography") if slides else None
-        if declared and expected_events(declared) != events:
-            raise ValueError("CHOREOGRAPHY_MISMATCH")
-        beats = [{} for _ in range(observed["clicks"])]
-        for k, name, _ in events:
-            if k:
-                shape, = [s for s in slide.shapes if s.name == name]
-                beats[k-1][name] = (shape.left/w, shape.top/h, (shape.left+shape.width)/w,
-                                     (shape.top+shape.height)/h)
-        plans.append(beats)
-    return plans
 
 
 def evidence_files(report):

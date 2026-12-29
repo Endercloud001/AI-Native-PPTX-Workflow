@@ -48,7 +48,8 @@ def make_contact_sheet(paths, output, name, renderer, numbers=None):
     draw = ImageDraw.Draw(sheet)
     draw.rectangle((0, 0, width, 63), fill="#101e32")
     heading, label = _font(22), _font(16)
-    meta = f"{count} slides  /  {renderer}"
+    sequence = bool(numbers and isinstance(numbers[0], str))
+    meta = f"{count} {'frames' if sequence else 'slides'}  /  {renderer}"
     right = width - 16 - draw.textlength(meta, font=label)
     while name and draw.textlength(name, font=heading) > right - 40:
         name = name[:-1]
@@ -58,9 +59,10 @@ def make_contact_sheet(paths, output, name, renderer, numbers=None):
         x, y = 16 + i % columns * 496, 80 + i // columns * 318
         with Image.open(path) as image:
             sheet.paste(image.convert("RGB").resize((480, 270), Image.Resampling.LANCZOS), (x, y))
-        draw.rounded_rectangle((x, y+272, x+54, y+300), radius=5,
+        half = 38 if sequence else 27
+        draw.rounded_rectangle((x, y+272, x+2*half, y+300), radius=5,
                                fill="#101e32", outline="white", width=2)
-        draw.text((x+27, y+286), str(numbers[i] if numbers else i+1).zfill(2), fill="white", font=label, anchor="mm")
+        draw.text((x+half, y+286), str(numbers[i] if numbers else i+1).zfill(2), fill="white", font=label, anchor="mm")
     sheet.save(output)
 
 
@@ -183,7 +185,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             warnings = _collect_static_warnings(source, directory)
         options = {}
         if capture_steps:
-            from scripts.playback import targets
+            from scripts.fulfillment import targets
             renderer = "wps"
             plans = targets(copy, selected if attempt.build else None)
             options["steps"] = list(map(len, plans))
@@ -211,7 +213,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             contact_sheet_sha256=file_digest(sheet),
         )
         batch = out
-        if capture_steps and not attempt.build:
+        if capture_steps and not attempt.deck:
             report["schema_version"] = versions.CANDIDATE
         if report["schema_version"] == versions.CANDIDATE:
             batch = local(out / attempt.id)
@@ -232,7 +234,9 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
                 versions.require_current(attempt.deck)
                 require_organized(attempt.deck)
             attempt.recheck()
-            if (file_digest(sheet) != report["contact_sheet_sha256"] or read(manifest) != report
+            from scripts.playback import evidence_files
+            if (any(file_digest(local(out / name)) != sha for name, sha in evidence_files(report).items())
+                    or file_digest(sheet) != report["contact_sheet_sha256"] or read(manifest) != report
                     or any(file_digest(p) != row["png_sha256"]
                            for p, row in zip(paths, records, strict=True))):
                 raise ValueError("Render changed before publication")
@@ -256,6 +260,9 @@ def _publish_steps(root, batch, numbers, plans, sha):
     from scripts.fulfillment import check_steps
 
     times = read(root / "times.json")
+    if (len(times) != sum(len(beats)+1 for beats in plans)
+            or any(a >= b for a, b in zip(times, times[1:]))):
+        raise ValueError("Invalid WPS playback clock")
     frames, paths, labels = [], [], []
     for n, beats in zip(numbers, plans, strict=True):
         page = batch / f"slide_{n:02d}"
@@ -271,8 +278,6 @@ def _publish_steps(root, batch, numbers, plans, sha):
             labels.append(f"{n:02d}/{k:02d}")
             group.append(path)
         check_steps(group, beats)
-    if len(times) != len(paths) or any(a >= b for a, b in zip(times, times[1:])):
-        raise ValueError("Invalid WPS playback clock")
     sheet = batch / "allsteps.png"
     make_contact_sheet(paths, sheet, "Slide / click", "WPS playback", labels)
     return dict(path=f"{batch.name}/{sheet.name}", sha256=file_digest(sheet),

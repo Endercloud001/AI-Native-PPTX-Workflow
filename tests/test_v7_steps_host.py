@@ -24,8 +24,12 @@ def test_wps_capture_twice(animated):
         assert result.returncode == 0, (result.stderr, result.stdout)
         report = json.loads(result.stdout)
         assert report["pptx_sha256"] == file_digest(package)
+        (package.parent / (report["render_id"] + ".json")).write_text(result.stdout, encoding="utf8")
         frames = report["playback"]["frames"]
         assert [(f["slide_number"], f["step"]) for f in frames] == [(1,0),(1,1),(1,2),(2,0)]
+        assert all(file_digest(out / row["path"]) == row["sha256"] for row in frames)
+        assert all(a["monotonic_ns"] < b["monotonic_ns"] for a, b in zip(frames, frames[1:]))
+        assert file_digest(out / report["playback"]["path"]) == report["playback"]["sha256"]
         colors = []
         for row in frames[:3]:
             with Image.open(out / row["path"]) as image:

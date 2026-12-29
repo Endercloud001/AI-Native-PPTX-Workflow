@@ -3,7 +3,8 @@ import json
 import pytest
 from PIL import Image, ImageDraw
 
-from scripts import fulfillment
+from scripts import fulfillment, render_qa, build_pptx
+from test_v6_release import candidate, upstream, fake_export, review
 from v7_replay import replay
 
 
@@ -22,7 +23,7 @@ def test_future_region_blocks_even_when_current_target_changes(tmp_path):
     with pytest.raises(ValueError, match="missing"):
         fulfillment.check_steps(paths[:-1], beats)
     with Image.open(paths[1]) as frame:
-        ImageDraw.Draw(frame).rectangle((201, 42, 208, 50), fill="blue")
+        ImageDraw.Draw(frame).rectangle((201, 42, 208, 50), fill="#F0F0F0")
         frame.save(paths[1])
     with pytest.raises(ValueError, match="EARLY_REVEAL.*later"):
         fulfillment.check_steps(paths, beats)
@@ -30,7 +31,7 @@ def test_future_region_blocks_even_when_current_target_changes(tmp_path):
 
 def test_archived_clicks(tmp_path):
     from scripts.project_io import file_digest
-    from scripts.playback import targets
+    from scripts.fulfillment import targets
     with replay(tmp_path) as rounds:
         totals = {}
         for label, deck in rounds.items():
@@ -56,9 +57,6 @@ def test_archived_clicks(tmp_path):
         print(totals)
         assert totals in ({"CI": 0}, {"T1": 17, "T2": 38})
 
-
-from scripts import render_qa, build_pptx
-from test_v6_release import candidate, upstream, fake_export, review
 
 
 def test_independent_render_paths(candidate, monkeypatch):
@@ -98,15 +96,15 @@ def test_missing_frames_block_choreography(animated, monkeypatch):
                             width=320, height=180)
 
 
-def test_gate2_archives_and_rechecks_steps(animated, upstream, monkeypatch):
-    from types import SimpleNamespace
-    from scripts import approvals, render_evidence
-    from pathlib import Path
+@pytest.fixture
+def simulated(monkeypatch):
+    from test_v5_01_signoff import export_three
 
     def simulate(engine, source, pages, width, height, timeout, **kwargs):
-        fake_export(source, pages, width, height, timeout)
-        (pages.parent / "times.json").write_text("[1,2,3,4]")
-        for i in range(4):
+        count = len(kwargs["steps"])
+        (fake_export if count == 2 else export_three)(source, pages, width, height, timeout)
+        (pages.parent / "times.json").write_text(json.dumps(list(range(1, count+3))))
+        for i in range(count+2):
             image = Image.new("RGB", (320, 180), "white")
             if i in (1, 2):
                 ImageDraw.Draw(image).rectangle((26,101,74,124), fill="red")
@@ -119,6 +117,13 @@ def test_gate2_archives_and_rechecks_steps(animated, upstream, monkeypatch):
     original = render_qa.exclusive
     monkeypatch.setattr(render_qa, "exclusive", lambda path, **kw:
                         nullcontext() if path.name == "desktop.lock" else original(path, **kw))
+
+
+def test_gate2_archives_and_rechecks_steps(animated, upstream, simulated):
+    from types import SimpleNamespace
+    from scripts import approvals, render_evidence
+    from pathlib import Path
+
     package = animated / "06_output/pilot.pptx"
     report = render_qa.render_qa(package, renderer="wps", capture_steps=True, width=320, height=180)
     assert len(report["playback"]["frames"]) == 4
@@ -133,3 +138,31 @@ def test_gate2_archives_and_rechecks_steps(animated, upstream, monkeypatch):
     Path(shown["steps"][0]["path"]).write_bytes(b"tampered")
     with pytest.raises(ValueError, match="Damaged"):
         approvals.gate2_record(animated, pending=shown["snapshot"])
+
+
+def test_final_coverage_rejects_removed_or_rehashed_leak(animated, upstream, simulated):
+    from scripts.project_io import file_digest
+    from test_v6_build import approve
+    from scripts.recover_delivery import inspect_delivery
+
+    def render(source):
+        return render_qa.render_qa(source, renderer="wps", capture_steps=True, width=320, height=180)
+
+    review(animated, render(animated / "06_output/pilot.pptx"), upstream)
+    approve(animated, upstream, 2, "second")
+    build_pptx.build_deck(animated)
+    report = review(animated, render(animated), upstream, finalize=True)
+    assert inspect_delivery(animated)["next_step"] == "deliver"
+    stripped = report.copy()
+    stripped.pop("playback")
+    with pytest.raises(ValueError, match="missing playback"):
+        fulfillment.coverage(animated, stripped)
+    frame = report["playback"]["frames"][1]
+    path = animated / "05_qa" / frame["path"]
+    with Image.open(path) as image:
+        ImageDraw.Draw(image).rectangle((222, 110, 230, 120), fill="blue")
+        image.save(path)
+    frame["sha256"] = file_digest(path)
+    with pytest.raises(ValueError, match="EARLY_REVEAL"):
+        fulfillment.coverage(animated, report)
+    assert inspect_delivery(animated)["next_step"] != "deliver"
