@@ -16,7 +16,8 @@ from pptx.exc import PackageNotFoundError
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import contract_versions
+from scripts import contract_versions, motion_units
+from scripts.choreography import expected_events
 from scripts.project_io import local, read
 from scripts.render_evidence import current_build
 from scripts.slide_selection import parse_slide_selection
@@ -71,7 +72,10 @@ def _automatic_entrances(root):
 def native_motion(root):
     """Extract one slide's effects from its presentation-order XML element."""
     transition, direction = _transition(root)
-    return {"transition": transition, "direction": direction,
+    timing = _motion_branch(root, "timing")
+    observed = motion_units.observe(root, timing)
+    return {"transition": transition, "direction": direction, "units": observed,
+            "clicks": observed.get("clicks", 0),
             "automatic_entrances": _automatic_entrances(root)}
 
 
@@ -107,9 +111,16 @@ def _plan(slide, motion, chapter):
     groups = slide.get("group_animations", {})
     # A global animation can affect undeclared SVG groups. Only count explicit groups here.
     declared = groups.values() if isinstance(groups, dict) else ()
-    auto = sum(1 for group in declared
-               if isinstance(group, dict) and group.get("effect", animation) != "none"
-               and group.get("trigger", trigger) in ("after-previous", "with-previous"))
+    auto = 0
+    for group in declared:
+        rows = group.get("effects", [group]) if isinstance(group, dict) else []
+        for row in rows if isinstance(rows, list) else ():
+            if not isinstance(row, dict):
+                continue
+            effect = row.get("effect", animation)
+            if (effect == "auto" or str(effect).startswith("entrance_")) and row.get(
+                    "trigger", trigger) in ("after-previous", "with-previous"):
+                auto += 1
     return {"slide_number": slide["slide_number"], "section": chapter.get("section"),
             "page_type": chapter.get("page_type"), "transition": slide.get("transition", default),
             "automatic_entrances": auto, "direction": None}
@@ -130,18 +141,35 @@ def native_summary(spec, outline, numbers, effects):
     planned = {p["slide_number"]: p for p in spec["slides"]}
     chapters = {p["slide_number"]: p for p in outline.get("slides", [])}
     pages = []
+    issues = []
+    errors = []
     for n, actual in zip(numbers, effects, strict=True):
+        actual = dict(actual)
+        observed = actual.pop("units", {})
+        declared = planned[n].get("choreography")
+        if declared and expected_events(declared) != observed.get("events", []):
+            errors.append(dict(code="CHOREOGRAPHY_MISMATCH", pages=[n],
+                               detail="native click targets or order differ from beats"))
+        for finding in motion_units.lint(planned[n], chapters.get(n, {}), observed):
+            strict = declared and declared.get("policy") == "all_units_on_click"
+            if ((strict and finding["code"] == "ASYMMETRIC_CLICK0_PEER_WARNING")
+                    or (declared and finding["code"] == "BULK_QUIZ_REVEAL_ERROR")):
+                errors.append(finding)
+            else:
+                issues.append(finding)
         plan = _plan(planned[n], spec.get("motion"), chapters.get(n, {}))
         pages.append({"slide_number": n, "section": plan["section"], "page_type": plan["page_type"],
                       "planned_transition": plan["transition"],
                       "planned_automatic_entrances": plan["automatic_entrances"], **actual})
     return {"pages": pages, "transition_count": sum(p["transition"] != "none" for p in pages),
-            "warnings": list(_warnings(pages))}
+            "warnings": list(_warnings(pages)) + issues, "errors": errors}
 
 
 def warning_message(warning):
     numbers = ", ".join(map(str, warning["pages"]))
-    if "groups" in warning:
+    if "detail" in warning:
+        detail = warning["detail"]
+    elif "groups" in warning:
         detail = f"{warning['groups']} automatic entrance groups"
     elif "changes" in warning:
         detail = f"{warning['changes']} consecutive changes of transition type"
@@ -264,7 +292,7 @@ def main():
         print(json.dumps({"errors": [str(exc)]}, ensure_ascii=False))
         return 1
     print(json.dumps(report, indent=None if args.json else 2, ensure_ascii=False))
-    return 0
+    return int(bool(report["errors"]))
 
 
 if __name__ == "__main__":
