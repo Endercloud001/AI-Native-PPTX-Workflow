@@ -175,15 +175,17 @@ def _run(args):
             raise ValueError(" | ".join(errors))
         author = {k: page[k] for k in ("slide_number", "output_svg", "action_title", "blocks", "layout_pattern",
                                       "template_layout_ref", "layout_decision")}
+        if candidate and "author_notes" in page:
+            author["author_notes"] = page["author_notes"]
         if candidate and page["layout_decision"]["mode"] == "selected":
             author["measurement"] = template_measure.selected_measurement(deck, page)
             author["source"] = duty["source"]
-            if approved["page_type"] == "toc":
+            if approved["page_type"] in ("toc", "section_divider"):
                 from scripts.template_layout import directory_kind, standalone_svg
                 from scripts.template_duties import verify_source
                 calibration = read(deck / duty["calibration"])
                 author["skeleton_kind"] = directory_kind(standalone_svg(verify_source(deck, duty)), calibration)
-            if approved["page_type"] == "toc" and (deck / "04_slides" / page["output_svg"]).is_file():
+            if author.get("skeleton_kind") and (deck / "04_slides" / page["output_svg"]).is_file():
                 from scripts.template_skeleton import check_svg
                 if issues := check_svg(deck, args.slide):
                     raise ValueError(" | ".join(issues))
@@ -234,7 +236,9 @@ def _run(args):
         page["layout_decision"] = {"mode": "manual", "layout_id": args.manual, "reason": args.reason}
     if errors := check_layout_plan({"slides": [page]}):
         raise ValueError(" | ".join(errors))
-    spec["pilot_approved_by_user"] = False
+    # gate2_record separately binds shared style, pilot plans and their files.
+    if args.slide in spec["pilot_slides"]:
+        spec["pilot_approved_by_user"] = False
     atomic(path, spec)
     return {"status": "selected", "slide_number": args.slide, "layout_decision": page["layout_decision"]}
 

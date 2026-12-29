@@ -336,6 +336,12 @@ def main(argv=None):
     except (ValueError, OSError, KeyError, TypeError, ParseError) as exc:
         print(json.dumps({"ok": False, "errors": [str(exc)]}, ensure_ascii=False))
         return 1
+    if result.get("decision") == "clarify":
+        target = "大纲" if gate == 1 else "样页"
+        result["guidance"] = {
+            "supplement": "本次未批准。请单独发送补充说明，待修改后重新展示。",
+            "approval": f"核对重新展示的{target}后，请单独回复「同意{target}」或展示时要求的确认语。",
+        }
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

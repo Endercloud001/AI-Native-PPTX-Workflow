@@ -108,6 +108,32 @@ def _dsh(session, deadline):
                     yield "reply", row["seq"], at, block["text"]
 
 
+def _codex_child(conn, session, deadline, parent, size):
+    # Orca can publish the child result solely on a parent roster item. Project
+    # only the named child's public block, never sibling text or private detail.
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='journal_item_subagent_names'").fetchone():
+        return
+    sql = """SELECT i.session_id, i.ordinal, json_extract(i.payload_json,'$.observedAt'),
+                    json_extract(b.value,'$.lastMessage')
+             FROM journal_item_subagent_names AS n
+             JOIN journal_items AS i USING(session_id, epoch, item_id)
+             JOIN json_each(i.payload_json,'$.body.blocks') AS b
+             WHERE n.subagent_id=? AND n.hidden=0 AND i.hidden=0 AND i.kind='message'
+               AND json_extract(b.value,'$.type')='subagent'
+               AND json_extract(b.value,'$.id')=n.subagent_id
+               AND json_extract(b.value,'$.state')='completed'
+               AND json_type(b.value,'$.lastMessage')='text'
+             ORDER BY i.ordinal"""
+    for owner, ordinal, observed, text in conn.execute(sql, (session,)):
+        size += len(text.encode())
+        _bounded(deadline, size)
+        if parent is not None and parent != owner:
+            raise ValueError("Ambiguous Orca task identity")
+        parent = owner
+        yield "reply", ordinal, observed, text
+
+
 def _orca(session, deadline):
     # A child task can be embedded in the parent journal. Never read other agents' text.
     sql = """SELECT session_id, ordinal, payload_json FROM journal_items
@@ -119,7 +145,9 @@ def _orca(session, deadline):
             conn.set_progress_handler(lambda: int(monotonic() > deadline), 1000)
             if hasattr(conn, "setlimit"):
                 conn.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, MAX_BYTES)
-            size, parent = 0, None
+            size, parent, direct = 0, None, False
+            if any(row[1] == "hidden" for row in conn.execute("PRAGMA table_info(journal_items)")):
+                sql = sql.replace("ORDER BY ordinal", "AND hidden=0 ORDER BY ordinal")
             for owner, n, raw in conn.execute(sql, (session, session)):
                 size += len(raw.encode())
                 _bounded(deadline, size)
@@ -133,15 +161,19 @@ def _orca(session, deadline):
                 if body["kind"] == "message" and body.get("role") == "assistant":
                     for block in body["blocks"]:
                         if block.get("type") == "text":
+                            direct = True
                             yield "reply", n, at, block["text"]
                 elif body.get("state") == "completed":
                     name, args = body["name"], body["input"]
                     if name == "send_message":
+                        direct = True
                         yield "reply", n, at, args["Message"]
                     else:
                         yield "tool", n, at, (name, args)
                 elif body.get("state") not in ("failed", "denied"):
                     yield "unknown", n, at, None
+            if not direct:
+                yield from _codex_child(conn, session, deadline, parent, size)
     except sqlite3.Error as exc:
         raise ValueError(f"Orca read-only journal unavailable: {exc}") from exc
 
