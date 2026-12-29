@@ -211,6 +211,19 @@
             }
           }
         },
+        "discarded_layouts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["template_id", "layout_id", "reason"],
+            "properties": {
+              "template_id": {"type": "string", "pattern": "\\S"},
+              "layout_id": {"type": "string", "pattern": "\\S"},
+              "reason": {"type": "string", "pattern": "\\S"}
+            }
+          }
+        },
         "discarded_templates": {
           "type": "array",
           "uniqueItems": true,

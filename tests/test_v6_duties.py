@@ -279,3 +279,21 @@ def test_show_rejects_failed_probe_or_changed_input_before_display(project, caps
         assert message in capsys.readouterr().out
         for f, previous in initial.items():
             assert ((root/f).read_bytes() if (root/f).exists() else None) == previous
+
+def test_gate_displays_unused_layouts_and_tracks_reasons(project, capsys):
+    deck, op, sp, data = project
+    setup_duties(deck, data, a.read(sp))
+    layouts = deck / "01_sources/templates/试点/layouts"
+    for name in ("alpha", "beta"):
+        (layouts / f"layout_{name}.svg").touch()
+    assert a.main(["show-1", str(deck)]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["layout_warnings"][0]["missing"] == ["99", "alpha", "beta"]
+    reasons = [dict(template_id="试点", layout_id=k, reason="No applicable content")
+               for k in ("99", "alpha", "beta")]
+    data["visual_strategy"]["discarded_layouts"] = reasons
+    write(op, data)
+    assert a.main(["show-1", str(deck)]) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert not shown.get("layout_warnings")
+    assert shown["changes"]["duties"] == [dict(field="discarded_layouts", before=None, after=reasons)]

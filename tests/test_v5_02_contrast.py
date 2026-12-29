@@ -242,3 +242,82 @@ def test_live_ridge_on_first_digit_requires_current_image_and_preserves_fm04(tmp
         assert result["p0_count"] == int(bright)
     ledger = json.loads((deck / "06_output/review/issue_history.json").read_bytes())
     assert [(e["issue_id"], e["action"]) for e in ledger["events"]] == [(key, "open"), (key, "resolve")]
+
+def test_texture_classification_and_real_low_pair(tmp_path):
+    Image.new("RGB", (300, 100), "#132435").save(tmp_path / "texture.png")
+    package, pages = _package(tmp_path, """
+      <image href="texture.png" x="0" y="0" width="300" height="100"/>
+      <text x="30" y="50" font-size="16" fill="#FFFFFF">texture</text>
+      <rect x="0" y="150" width="300" height="100" fill="#FFFFFF"/>
+      <text x="30" y="200" font-size="16" fill="#777777">risk</text>""")
+    audit = _audit(package, pages)
+    pending, = audit["manual_review"]
+    assert pending["classification"] == "sampling_uncertain" and "scrim" in pending["advice"]
+    error, = audit["errors"]
+    assert "FM-04" in error and "real_low_contrast" in error and "risk" in error
+
+
+def test_glyph_local_antialias_texture_and_narrow_band(tmp_path):
+    from scripts.contrast import validate_contrast_review
+    from scripts.project_io import file_digest
+
+    path = tmp_path / "05_qa/page.png"
+    path.parent.mkdir()
+    image = Image.new("RGB", (40, 20), "#112233")
+    draw = ImageDraw.Draw(image)
+    for x in [5, 25]:
+        draw.rectangle((x, 2, x+3, 17), fill="white")
+        draw.line((x+4, 2, x+4, 17), fill="#bbbbbb")
+    draw.rectangle((14, 1, 17, 18), fill="#cccccc")  # texture away from strokes
+    samples = [{"fg": [5, 5], "bg": [4, 5]}, {"fg": [25, 5], "bg": [24, 5]}]
+
+    def check(pairs):
+        image.save(path)
+        sha = file_digest(path)
+        target = dict(issue_id="pair", slide_number=1, text="II", png_sha256=sha,
+                      foreground=[255]*3, minimum=4.5, glyph_boxes=[[0, 0, 20, 20], [20, 0, 40, 20]])
+        page = dict(slide_number=1, png_path="page.png", png_sha256=sha, contrast_review=[target])
+        finding = dict(issue_id="pair", text="II", png_sha256=sha, risk="band",
+                       recheck="local", result="pass", samples=pairs)
+        validate_contrast_review(tmp_path, dict(render_id="r", pages=[page]),
+                                 dict(render_id="r", pages=[dict(slide_number=1, contrast=[finding])]))
+
+    check(samples)
+    with pytest.raises(ValueError, match="outside glyph"):
+        check([samples[1], samples[1]])
+    draw.rectangle((10, 2, 11, 17), fill="#dddddd")
+    with pytest.raises(ValueError, match="FM-04.*real_low_contrast"):
+        check(samples)
+
+
+@pytest.mark.parametrize("break_type", ["paragraph", "line"])
+def test_native_unequal_lines_do_not_borrow_neighboring_ink(tmp_path, break_type):
+    from scripts.contrast import audit_contrast, render_targets
+    from pptx.util import Pt
+
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Pt(1440), Pt(810)
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    frame = slide.shapes.add_textbox(Pt(90), Pt(90), Pt(180), Pt(60))
+    para = frame.text_frame.paragraphs[0]
+    for i, size in enumerate((30, 15)):
+        if i and break_type == "line":
+            para.add_line_break()
+        elif i:
+            para = frame.text_frame.add_paragraph()
+        run = para.add_run()
+        run.text = "A"
+        run.font.name, run.font.size = "Arial", Pt(size)
+    package = tmp_path / "lines.pptx"
+    prs.save(package)
+    svg = tmp_path / "lines.svg"
+    svg.write_text(_svg("<style>text{fill:var(--ink)}</style>"), "utf8")
+    runs = [dict(slide_number=1, shape_id=frame.shape_id, run_index=i, block_id="test",
+                 text="A", bold=False, font_pt=size) for i, size in enumerate((30, 15), 1)]
+    audit = audit_contrast(package, [(1, svg)], {"runs": runs})
+    targets = render_targets({"contrast_review": audit["manual_review"]},
+                             dict(slide_number=1, width=1920, height=1080, png_sha256="x"))
+    upper, lower = [t["glyph_boxes"][0] for t in targets]
+    assert upper[0] == lower[0] == 120
+    assert (upper[3], lower[1]) == (174, 173)
+    assert 140 < upper[2] < 155 and 128 < lower[2] < 140
