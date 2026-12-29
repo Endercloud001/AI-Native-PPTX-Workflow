@@ -110,7 +110,7 @@ Use standard vector primitives that map 1:1 to editable PowerPoint shapes:
     ```
   - **Full-canvas background textures**: When a slide places a full-canvas background `<image>` with `>= 2` native editable textboxes on top, `scripts/build_pptx.py` classifies it as `background_images` (`is_native_editable = True`). Never delete clean template background textures only to hand-draw hundreds of decorative gridlines!
   - When validating template SVGs directly (which reference sibling `../assets/`), pass `--asset-root templates\<name>` to `scripts\validate.py svg`.
-- Vector icons are available under `templates/icons/chunk-filled/*.svg` (compact, single-color vector paths that scale cleanly at any size).
+- Search the 641 bilingual `chunk-filled` icons with `scripts/icon_catalog.py search`, then use `embed` to preserve semantic identity. See [diagram patterns](diagram-patterns.md) for eight visual structures, brand exclusions and directory-wide reuse checks.
 
 ### Background and footer layers
 
