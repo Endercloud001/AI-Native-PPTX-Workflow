@@ -433,6 +433,10 @@
               }
             }
           },
+          "author_notes": {
+            "type": "string",
+            "description": "Production instructions for the page author only. Never export as speaker notes."
+          },
           "speaker_notes": {
             "type": "string"
           },

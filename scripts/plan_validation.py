@@ -140,6 +140,10 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
         errors.append(Issue(path, "$.slides", "NUMERIC_EVIDENCE", message))
     names = set()
     for i, slide in enumerate(slides):
+        instruction = slide.get("author_notes", "").strip()
+        if instruction and instruction in slide.get("speaker_notes", ""):
+            errors.append(Issue(path, f"$.slides[{i}].speaker_notes", "AUTHOR_NOTES_LEAK",
+                                "Remove the production instruction from speaker notes", i + 1))
         if "choreography" in slide:
             try:
                 compile_groups(slide["choreography"])

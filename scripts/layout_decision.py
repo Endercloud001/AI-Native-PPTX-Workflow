@@ -51,7 +51,8 @@ def check_layout_svg(page: dict, svg_path: Path) -> list[str]:
         deck = svg_path.parent.parent
         outline = read(deck / "02_outline.json")
         number = page["slide_number"]
-        if outline.get("schema_version") == "1.3" and outline["slides"][number - 1]["page_type"] == "toc":
+        from scripts.template_measure import directory_page
+        if outline.get("schema_version") == "1.3" and directory_page(deck, outline, page):
             from scripts.template_skeleton import check_svg
             errors.extend(check_svg(deck, number))
     blocks = page["blocks"]
@@ -175,15 +176,17 @@ def _run(args):
             raise ValueError(" | ".join(errors))
         author = {k: page[k] for k in ("slide_number", "output_svg", "action_title", "blocks", "layout_pattern",
                                       "template_layout_ref", "layout_decision")}
+        if candidate and "author_notes" in page:
+            author["author_notes"] = page["author_notes"]
         if candidate and page["layout_decision"]["mode"] == "selected":
             author["measurement"] = template_measure.selected_measurement(deck, page)
             author["source"] = duty["source"]
-            if approved["page_type"] == "toc":
+            if template_measure.directory_page(deck, outline, page):
                 from scripts.template_layout import directory_kind, standalone_svg
                 from scripts.template_duties import verify_source
                 calibration = read(deck / duty["calibration"])
                 author["skeleton_kind"] = directory_kind(standalone_svg(verify_source(deck, duty)), calibration)
-            if approved["page_type"] == "toc" and (deck / "04_slides" / page["output_svg"]).is_file():
+            if author.get("skeleton_kind") and (deck / "04_slides" / page["output_svg"]).is_file():
                 from scripts.template_skeleton import check_svg
                 if issues := check_svg(deck, args.slide):
                     raise ValueError(" | ".join(issues))
@@ -225,18 +228,31 @@ def _run(args):
             return record
         if candidate:
             template_measure.verify_report(deck, args.slide, report)
-        _choose(page, report, args.select, args.reason)
-        page["layout_decision"]["style_sha256"] = style_digest(spec)
+        apply_selection(spec, args.slide, args.select, args.reason, report)
         if candidate:
             atomic(template_measure.archive_path(deck, digest(report)), report)
     else:
-        page.setdefault("template_layout_ref", "")
-        page["layout_decision"] = {"mode": "manual", "layout_id": args.manual, "reason": args.reason}
-    if errors := check_layout_plan({"slides": [page]}):
-        raise ValueError(" | ".join(errors))
-    spec["pilot_approved_by_user"] = False
+        apply_selection(spec, args.slide, args.manual, args.reason)
     atomic(path, spec)
     return {"status": "selected", "slide_number": args.slide, "layout_decision": page["layout_decision"]}
+
+
+def apply_selection(spec, number, layout_id, reason, report=None):
+    """Apply a verified report or manual choice to an in-memory plan."""
+    page = spec["slides"][number-1]
+    if number < 1 or page["slide_number"] != number:
+        raise ValueError("Unexpected slide number")
+    if report is not None:
+        _choose(page, report, layout_id, reason)
+        page["layout_decision"]["style_sha256"] = style_digest(spec)
+    else:
+        page.setdefault("template_layout_ref", "")
+        page["layout_decision"] = {"mode": "manual", "layout_id": layout_id, "reason": reason}
+    if errors := check_layout_plan({"slides": [page]}):
+        raise ValueError(" | ".join(errors))
+    # gate2_record separately binds shared style, pilot plans and their files.
+    if number in spec["pilot_slides"]:
+        spec["pilot_approved_by_user"] = False
 
 
 def main(argv=None):

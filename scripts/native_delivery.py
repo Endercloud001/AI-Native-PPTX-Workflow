@@ -212,8 +212,9 @@ def inspect_package(deck, package, numbers, *, native_text=None, legacy=False):
                    notes_sha256=digest(notes), timing=slide._element.find(qn("p:timing")) is not None)
         if plan.get("group_animations") and not row["timing"]:
             raise ValueError(f"slide {number}: missing action")
-        if source["page_type"] == "toc" and plan.get("duty_refs") and plan["layout_decision"]["mode"] == "selected":
-            from scripts.template_measure import structure
+        from scripts.template_measure import directory_page, structure
+        if (plan.get("duty_refs") and plan["layout_decision"]["mode"] == "selected"
+                and directory_page(deck, outline, plan)):
             duty = structure(outline, plan)
             kind = directory_kind(standalone_svg(verify_source(deck, duty)), read(deck / duty["calibration"]))
             row["toc"] = audit_directory(doc, position, source, dict(measurement, skeleton_kind=kind))
