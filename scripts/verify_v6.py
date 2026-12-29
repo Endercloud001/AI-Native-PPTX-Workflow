@@ -14,7 +14,7 @@ if not __package__:
     sys.path.insert(0, str(ROOT))
 from scripts.project_lock import exclusive
 DESKTOP_TESTS = {f"tests/test_{name}.py" for name in (
-    "build_pptx", "render_qa", "e2e_workflow", "v6_defaults", "v5_01_render",
+    "v7_steps_host", "build_pptx", "render_qa", "e2e_workflow", "v6_defaults", "v5_01_render",
     "v5_02_numeric", "v5_02_contrast", "v5_04_generated_main", "v5_04_migrate_slots",
 )}
 
@@ -30,6 +30,7 @@ GROUPS = [
     "v5_05_handoff", "v5_05_composition v5_05_density* v5_05_motion*",
     "v6_coverage", "v6_story v6_pilot v6_template_comparison v6_release",
     "v6_critic* v6_events v6_history v6_read* v6_receipts v6_ready",
+    "v7_steps_host",
     "validate clean ingest template_onboard", "fetch_media generate_assets",
 ]
 

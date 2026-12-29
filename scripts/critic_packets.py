@@ -69,6 +69,8 @@ def viewer_brief(deck, packet):
                   attachments=dict(anchor=files["anchor"], checklist=files["checklist"],
                                    spec_sha256=files["spec"][1], contact_sheet=files["images"][0]),
                   page_facts=pages)
+    if "allsteps" in files:
+        viewer["attachments"]["allsteps"] = files["allsteps"]
     path, _ = _paths(deck, packet)
     return dict(viewer=viewer, instructions=classification_prompt(), coordinator=dict(
         packet_path=path.relative_to(deck).as_posix(), render_id=packet["render_id"],

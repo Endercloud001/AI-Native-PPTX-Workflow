@@ -9,6 +9,7 @@ if not __package__:
 
 from scripts.outline_approval import gate1_record
 from scripts.project_io import read
+from scripts.playback import check_steps, targets, evidence_files
 from scripts.template_duties import duties, measure_duties as measure
 from scripts.template_contribution import audit_contributions
 
@@ -38,6 +39,22 @@ def require_timing(deck, package, number, proof):
         raise ValueError(f"slide {number}: missing playback frames")
 
 
+def require_steps(deck, report):
+    from scripts.project_io import file_digest, local
+    package = deck / "06_output/deck.pptx"
+    if file_digest(package) != report["pptx_sha256"]:
+        raise ValueError("Playback package changed")
+    out = deck / "05_qa"
+    for name, sha in evidence_files(report).items():
+        if file_digest(local(out / name)) != sha:
+            raise ValueError(f"Changed playback file: {name}")
+    slides = read(deck / "03_spec.json")["slides"]
+    for n, beats in enumerate(targets(package, slides), 1):
+        paths = [out / row["path"] for row in report["playback"]["frames"]
+                 if row["slide_number"] == n]
+        check_steps(paths, beats)
+
+
 def coverage(deck, report):
     gate = gate1_record(deck, read(deck / "02_outline.json"))
     return _coverage(deck, report, gate)
@@ -46,6 +63,8 @@ def coverage(deck, report):
 def _coverage(deck, report, gate, *, packet=None, comparisons=None, contributions=None):
     from scripts import template_comparison
     from scripts.critic_packets import current_packet
+    if report.get("playback"):
+        require_steps(deck, report)
     root = deck / "06_output/review/gate1"
     shown = read(root / gate["snapshot"] / "shown.json")
     rows = duties(shown["content"]["outline"])

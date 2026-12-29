@@ -114,8 +114,12 @@ def gate2(deck, args):
         archive = root / token
         files = {"pilot.pptx": deck / build["pptx_path"], "qa_report.json": out / "qa_report.json",
                  "packet.json": deck / "06_output/review/packets" / (report["render_id"] + ".json"),
-                 "contact_sheet.png": out / "contact_sheet.png"}
-        files.update({page["png_path"]: out / page["png_path"] for page in report["pages"]})
+                 "contact_sheet.png": out / report["contact_sheet_path"]}
+        pages = {f"pages/slide_{i:02d}.png": page for i, page in enumerate(report["pages"], 1)}
+        files.update({name: out / page["png_path"] for name, page in pages.items()})
+        from scripts.playback import evidence_files
+        playback = evidence_files(report)
+        files.update({name: out / name for name in playback})
         hashes = {}
         for name, source in files.items():
             target = local(archive / name)
@@ -124,11 +128,16 @@ def gate2(deck, args):
             hashes[name] = file_digest(target)
         if (hashes["pilot.pptx"] != report["pptx_sha256"]
                 or hashes["contact_sheet.png"] != report["contact_sheet_sha256"]
-                or any(hashes[p["png_path"]] != p["png_sha256"] for p in report["pages"])
+                or any(hashes[name] != p["png_sha256"] for name, p in pages.items())
+                or any(hashes[name] != sha for name, sha in playback.items())
                 or read(archive / "qa_report.json") != report):
             raise ValueError("Pilot changed during archival")
         comparisons = []
         disclosure = {}
+        if playback:
+            proof = report["playback"]
+            disclosure.update(allsteps=str(archive / proof["path"]),
+                              steps=[dict(f, path=str(archive / f["path"])) for f in proof["frames"]])
         if spec["schema_version"] == contract_versions.CANDIDATE:
             from scripts.template_comparison import archive_pilot
             from scripts.critic_packets import evidence_summary
@@ -149,8 +158,8 @@ def gate2(deck, args):
                     **disclosure,
                     **({"pilot_coverage": content["pilot_coverage"]} if "pilot_coverage" in content else {}),
                     **({"comparisons": comparisons} if comparisons else {}),
-                    pages=[dict(slide_number=p["slide_number"], path=str(archive / p["png_path"]))
-                           for p in report["pages"]])
+                    pages=[dict(slide_number=p["slide_number"], path=str(archive / name))
+                           for name, p in pages.items()])
     if spec["schema_version"] == "1.3":
         raise ValueError("Use the 1.3 decision publisher")
     if not approved_reply(args.reply, 2):

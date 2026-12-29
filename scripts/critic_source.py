@@ -148,7 +148,7 @@ def _orca(session, deadline):
 
 def audit(deck, packet, reads, complete):
     files = packet["attachments"]
-    allowed = {(deck / pair[0]).resolve() for pair in [*files["images"], files["anchor"]] if pair}
+    allowed = {(deck / pair[0]).resolve() for pair in [*files["images"], files["anchor"], files.get("allsteps")] if pair}
     allowed.add((Path(__file__).resolve().parents[1] / files["checklist"][0]).resolve())
     violations = []
     for n, raw in reads:

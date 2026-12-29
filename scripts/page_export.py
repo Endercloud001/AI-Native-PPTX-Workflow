@@ -46,7 +46,7 @@ def _owned_pid(app, engine, before):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _office_worker(pipe, engine, source, pages, width, height):
+def _office_worker(pipe, engine, source, pages, width, height, steps):
     """Keep all COM proxies inside a disposable STA process."""
     try:
         import pythoncom
@@ -80,6 +80,8 @@ def _office_worker(pipe, engine, source, pages, width, height):
                     for n in range(1, deck.Slides.Count + 1):
                         deck.Slides.Item(n).Export(str(pages / f"slide_{n:02d}.png"),
                                                    "PNG", width, height)
+                    if steps:
+                        _capture_show(deck, source, pages.parent, steps)
                 finally:
                     deck.Close()
                     deck = None
@@ -110,7 +112,7 @@ def _office_worker(pipe, engine, source, pages, width, height):
     pipe.send(("done", None))
 
 
-def _office_exports(engine, source, pages, width, height, timeout, *, reuse):
+def _office_exports(engine, source, pages, width, height, timeout, *, reuse, steps=None):
     """Suspend only after an owned host has closed the previous presentation."""
     if sys.platform != "win32":
         raise RendererUnavailable(f"{engine} requires Windows")
@@ -124,7 +126,7 @@ def _office_exports(engine, source, pages, width, height, timeout, *, reuse):
     ctx = multiprocessing.get_context("spawn")
     parent, child = ctx.Pipe()
     process = ctx.Process(target=_office_worker,
-                          args=(child, engine, source, pages, width, height))
+                          args=(child, engine, source, pages, width, height, steps))
     deadline = time.monotonic() + timeout
     handle = None
     failure = None
@@ -189,8 +191,8 @@ def _office_exports(engine, source, pages, width, height, timeout, *, reuse):
                 handle.Close()
 
 
-def render_com(engine, source, pages, width, height, timeout):
-    next(_office_exports(engine, source, pages, width, height, timeout, reuse=False), None)
+def render_com(engine, source, pages, width, height, timeout, *, steps=None):
+    next(_office_exports(engine, source, pages, width, height, timeout, reuse=False, steps=steps), None)
 
 
 @contextmanager
@@ -244,7 +246,7 @@ def render_libreoffice(source, pages, width, height, timeout):
 
 
 def export_pages(copy, root, numbers, renderer, width, height, timeout, *, on_engine=None,
-                 wps_export=None):
+                 wps_export=None, steps=None):
     """Export a staged package and validate every original page before publication."""
     from PIL import Image
 
@@ -265,7 +267,7 @@ def export_pages(copy, root, numbers, renderer, width, height, timeout, *, on_en
             elif engine == "wps" and wps_export is not None:
                 wps_export(copy, pages, width, height, timeout)
             else:
-                render_com(engine, copy, pages, width, height, timeout)
+                render_com(engine, copy, pages, width, height, timeout, **({'steps': steps} if steps else {}))
             break
         except RendererUnavailable as exc:
             errors.append(str(exc))
@@ -286,3 +288,71 @@ def export_pages(copy, root, numbers, renderer, width, height, timeout, *, on_en
                             png_sha256=file_digest(path),
                             width=width, height=height, non_blank=True, issues=[]))
     return engine, paths, records
+
+
+def _window_image(hwnd):
+    """Print only this window, including its letterbox. Never sample the desktop."""
+    import ctypes
+    import win32gui
+    import win32ui
+    from PIL import Image
+
+    x, y, right, bottom = win32gui.GetWindowRect(hwnd)
+    w, h = right-x, bottom-y
+    handle = win32gui.GetWindowDC(hwnd)
+    src = win32ui.CreateDCFromHandle(handle)
+    dest = src.CreateCompatibleDC()
+    bitmap = win32ui.CreateBitmap()
+    try:
+        bitmap.CreateCompatibleBitmap(src, w, h)
+        dest.SelectObject(bitmap)
+        if not ctypes.windll.user32.PrintWindow(hwnd, dest.GetSafeHdc(), 2):
+            raise RuntimeError("WPS PrintWindow failed")
+        return Image.frombytes("RGB", (w, h), bitmap.GetBitmapBits(True), "raw", "BGRX")
+    finally:
+        dest.DeleteDC()
+        src.DeleteDC()
+        win32gui.ReleaseDC(hwnd, handle)
+        win32gui.DeleteObject(bitmap.GetHandle())
+
+
+def _capture_show(deck, source, root, steps):
+    import ctypes
+    import win32gui as gui
+    from scripts.project_io import atomic
+
+    ctypes.windll.user32.SetProcessDPIAware()
+
+    def windows():
+        found = set()
+        def collect(hwnd, _):
+            if (gui.IsWindowVisible(hwnd) and gui.GetClassName(hwnd) == "Qt5QWindowIcon"
+                    and source.stem.casefold() in gui.GetWindowText(hwnd).casefold()):
+                found.add(hwnd)
+        gui.EnumWindows(collect, None)
+        return found
+
+    before = windows()
+    settings = deck.SlideShowSettings
+    settings.AdvanceMode = 1
+    settings.ShowWithAnimation = True
+    show = settings.Run()
+    times = []
+    try:
+        time.sleep(2.5)
+        view = show.View
+        hwnd, = windows() - before
+        for index, count in enumerate(steps, 1):
+            for k in range(count+1):
+                if times:
+                    view.Next()
+                    time.sleep(1.25)
+                if (view.Slide.SlideIndex != index or windows() - before != {hwnd}
+                        or source.stem.casefold() not in show.Presentation.Name.casefold()):
+                    raise ValueError("Unexpected WPS slideshow window or slide")
+                image = _window_image(hwnd)
+                times.append(time.monotonic_ns())
+                image.save(root / f"frame_{len(times)-1}.png")
+        atomic(root / "times.json", times)
+    finally:
+        show.View.Exit()
