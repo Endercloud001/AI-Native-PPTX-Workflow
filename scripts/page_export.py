@@ -397,13 +397,15 @@ def _stable_frame(capture):
     """Wait for toolbar fade, retaining every pixel of the latest full frame."""
     deadline = time.monotonic() + 1.5
     previous = capture()
-    roi = (0, max(0, previous.height-90), min(240, previous.width), previous.height)
     for _ in range(3):
         if time.monotonic() + .25 > deadline:
             break
         time.sleep(.25)
         current = capture()
-        if current.crop(roi).tobytes() == previous.crop(roi).tobytes():
+        if current is previous:
+            return current
+        roi = (0, max(0, current.height-90), min(240, current.width), current.height)
+        if current.size == previous.size and current.crop(roi).tobytes() == previous.crop(roi).tobytes():
             return current
         previous = current
     return previous
