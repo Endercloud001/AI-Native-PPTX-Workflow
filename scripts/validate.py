@@ -154,7 +154,8 @@ def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[di
         warnings.extend(dict(w, file=str(path), path="$.slides")
                         for w in deck_homogeneity_warnings({"slides": pages}, path.parent / "04_slides"))
         from scripts.plan_validation import check_cross_slide_spoilers
-        warnings.extend(dict(w, file=str(path), path="$.slides") for w in check_cross_slide_spoilers(plan, data))
+        spoilers = check_cross_slide_spoilers(plan, data, slides_dir=path.parent / "04_slides")
+        warnings.extend(dict(w, file=str(path), path="$.slides") for w in spoilers)
         warnings.extend(layout_warnings(path, slides, plan))
         warnings.extend(template_warnings(path, plan, templates_root))
     if data.get("schema_version") == "1.3" and isinstance(data.get("theme"), dict):

@@ -65,7 +65,7 @@ def _matches(term, text):
 def _leaves(value):
     if isinstance(value, dict):
         for key, child in value.items():
-            if key not in {"notes", "speaker_notes", "evidence", "category_tags", "visible_conditions", "limitations"}:
+            if key not in {"notes", "speaker_notes", "evidence", "category_tags", "visible_conditions"}:
                 yield from _leaves(child)
     elif isinstance(value, list):
         for child in value:
@@ -78,7 +78,7 @@ def _basis(claim, item):
     for field in ("category_tags", "visible_conditions", "condition_scope"):
         if field in item and field not in claim:
             yield f"unapproved {field}"
-    if "visible_conditions" in claim and not any(x.strip() for x in _conditions(claim)):
+    if "visible_conditions" in claim and not all(x.strip() for x in (_conditions(claim) or [""])):
         yield "empty visible_conditions"
     for field, value in claim.items():
         if item.get(field) != value:
@@ -130,19 +130,27 @@ def _shared(claim, number, sections, spec, proof=None):
     conditions = _conditions(claim)
     if scope == "slide" or not conditions:
         return None
+    if any(not c.strip() for c in conditions):
+        return []
     for page in spec["slides"]:
         n = page["slide_number"]
         if scope != "deck_once" and sections.get(n) != sections[number]:
             continue
+        remaining = set(conditions)
+        objects = []
         for block in page["blocks"]:
             content = list(_leaves(block["content"]))
-            if not all(any(next(_matches(c, text), None) for text in content) for c in conditions):
-                continue
-            if proof is None:
-                return None
-            objects = proof(n, block["block_id"], conditions)
-            if objects:
-                return objects
+            for term in conditions:
+                if term not in remaining or not any(next(_matches(term, text), None) for text in content):
+                    continue
+                if proof is not None:
+                    runs = proof(n, block["block_id"], [term])
+                    if not runs:
+                        continue
+                    objects.extend(run for run in runs if run not in objects)
+                remaining.remove(term)
+            if not remaining:
+                return objects if proof is not None else None
     return []
 
 

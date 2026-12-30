@@ -246,7 +246,37 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
     return (None if errors else data), errors
 
 
-def check_cross_slide_spoilers(outline, spec):
+def _spoiler_match(phrases, visible):
+    from difflib import SequenceMatcher
+
+    for phrase in phrases:
+        if not re.fullmatch(r"[\u3400-\u9fff]+", phrase):
+            if re.search(r"(?<![\d.])" + re.escape(phrase), visible):
+                return phrase
+            continue
+        for text in re.findall(r"[\u3400-\u9fff]{4,}", visible):
+            overlap = SequenceMatcher(None, phrase, text, autojunk=False).find_longest_match()
+            if overlap.size >= max(4, .6 * min(len(phrase), len(text))):
+                return phrase[overlap.a:overlap.a+overlap.size]
+
+
+def _reveal_text(slides_dir, slide, groups):
+    from scripts.project_io import local
+    from scripts.slide_inputs import _painted_text
+    from scripts.svg_media import read_svg
+
+    number, name = slide["slide_number"], slide.get("output_svg")
+    if slides_dir is None or name not in (f"slide_{number:02}.svg", f"slide_{number:03}.svg"):
+        return {}
+    try:
+        root = read_svg(local(slides_dir / name))
+        return {node.get("id"): list(_painted_text(node)) for node in root
+                if isinstance(node.tag, str) and node.get("id") in groups}
+    except (OSError, ValueError, SyntaxError):
+        return {}  # SVG may not exist yet or be mid-edit. Remain advisory.
+
+
+def check_cross_slide_spoilers(outline, spec, *, slides_dir=None):
     """Advisory only. Look back across at most five pages in the same chapter."""
     from scripts.claim_evidence import _leaves, _sections
     chapters = outline.get("slides")
@@ -263,17 +293,35 @@ def check_cross_slide_spoilers(outline, spec):
         answers = list(_leaves(page.get("prediction_answers")))
         motion = slide.get("choreography")
         beats = motion.get("beats") if isinstance(motion, dict) else []
-        groups = [g for b in beats or [] if isinstance(b, dict) and b.get("intent") == "reveal_answer"
-                  for g in b.get("groups", [])]
-        if answers or groups or page.get("page_type") in ("prediction", "quiz") or slide.get("layout_pattern") == "prediction":
+        quiz = (page.get("page_type") in ("prediction", "quiz")
+                or slide.get("layout_pattern") in ("prediction", "quiz"))
+        groups = []
+        for beat in beats if isinstance(beats, list) else ():
+            if not isinstance(beat, dict):
+                continue
+            swap = beat.get("swap_in_place")
+            if beat.get("intent") == "reveal_answer" or (quiz and isinstance(swap, dict)):
+                if isinstance(swap, dict) and swap.get("in"):
+                    groups.append(swap["in"])
+                elif isinstance(beat.get("groups"), list):
+                    groups.extend(beat["groups"])
+        if answers or groups or quiz:
             answers.extend(_leaves([page.get("reveal"), slide.get("reveal"),
-                *[b.get("content") if b.get("block_id") in groups else b.get("content", {}).get("reveal")
-                  for b in blocks if isinstance(b.get("content"), dict)]]))
+                *[b["content"].get("reveal") for b in blocks if isinstance(b.get("content"), dict)]]))
+            # Before SVG authoring a beat can name a drawing group unrelated
+            # to any block ID. Use possible answers only as an advisory signal.
+            if groups:
+                rendered = _reveal_text(slides_dir, slide, groups)
+                pending = [g for g in groups if isinstance(g, str) and not rendered.get(g)]
+                mapped = [b for b in blocks if b.get("block_id") in pending]
+                candidates = mapped if answers or len(mapped) == len(pending) else blocks
+                answers.extend(_leaves(list(rendered.values())))
+                answers.extend(_leaves([b.get("content") for b in candidates]))
             phrases = [p for a in answers for p in re.findall(r"[\u3400-\u9fff]{4,}|[+-]?\d+(?:\.\d+)?(?:%|个百分点|倍|人|次)", a)]
             for prior, visible in history[-5:]:
                 if sections[prior] != sections[n]:
                     continue
-                match = next((p for p in phrases if re.search(r"(?<![\d.])"+re.escape(p), visible)), None)
+                match = _spoiler_match(phrases, visible)
                 if match:
                     warnings.append(dict(code="CROSS_SLIDE_SPOILER_WARNING", quiz_slide=n,
                                          spoiler_slide=prior, matched_phrase=match,
