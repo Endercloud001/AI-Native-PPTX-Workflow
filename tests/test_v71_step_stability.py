@@ -29,3 +29,38 @@ def test_lower_left_leak_still_blocks(tmp_path):
         image.save(paths[-1])
     with pytest.raises(ValueError, match="EARLY_REVEAL"):
         check_steps(paths, [{"a": (.6,.1,.8,.4)}, {"b": (0,.8,.15,1)}])
+
+
+@pytest.mark.parametrize("values", [(100, 150, 255, 255), (100, 100, 255, 255)])
+def test_toolbar_inside_letterboxed_slide_can_pause_before_fading(monkeypatch, values):
+    # 2560x1600 WPS window, 80px bars. Entire toolbar is above window H-90.
+    images = []
+    for value in values:
+        im = Image.new("RGB", (2560, 1600), "black")
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((0, 80, 2559, 1519), fill="white")
+        draw.rectangle((0, 1417, 388, 1489), fill=(value,)*3)
+        images.append(im)
+    sleeps = []
+    monkeypatch.setattr("scripts.page_export.time.sleep", sleeps.append)
+    assert _stable_frame(iter(images).__next__) is images[-1]
+    assert sum(sleeps) <= 1.5
+
+
+def test_initially_stationary_toolbar_stays_on_watch_until_last_probe(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("scripts.page_export.time.sleep", sleeps.append)
+    images = [frame(v) for v in (130, 130, 130, 255)]
+    assert _stable_frame(iter(images).__next__) is images[-1]
+    assert sum(sleeps) <= 1.5
+
+
+def test_previous_frame_only_shortens_wait_and_never_replaces_new_content(monkeypatch):
+    sleeps = []
+    monkeypatch.setattr("scripts.page_export.time.sleep", sleeps.append)
+    previous = frame(255)
+    clean = [frame(255), frame(255)]
+    assert _stable_frame(iter(clean).__next__, previous) is clean[-1]
+    images = [frame(0) for _ in range(4)]
+    assert _stable_frame(iter(images).__next__, previous) is images[-1]
+    assert images[-1].getpixel((5, 155)) == (0, 0, 0)
