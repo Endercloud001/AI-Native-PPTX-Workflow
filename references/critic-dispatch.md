@@ -136,3 +136,5 @@ $people = @('--author','Maker','--critic','Reader','--coordinator','Owner','--is
 2. 新独审先独立看图、报告全部发现并封存初读。此时才向该独审提供更正或待复验清单。补充答复带新包 `packet_id`、`context`、新初读 `first_sha256`，另附 `clarifies` 或按原页号分组的 `rechecks` 对象。使用 `--supplement-session $newId --host orca --packet-id $newPacket` 收取。保留两个原文，任何不符都不能用重写原话修补。
 3. 旧渲染已覆盖时，先确定旧派发、原答和所有原图可核。用 `--historical-viewer $newId --packet-id $oldPacket` 取得专供澄清的原图清单，随后用 `--historical-observe-session $newId --host orca --packet-id $historicalPacket` 和上一项的补充入口。此路径不会变更当前批准和渲染，缺件时必须恢复原件，重画不能冒充原图。
 4. 每轮派审前主控先对照联系表、原页和警告，集中检查箭头压字、孤字换行、低对比、重复讲解与原模板承托。导航标记按含义判断。独审每轮仍按完整原页检查，包括与上一轮摘要相同的页面。未批准的视觉偏好不作必需职责。
+
+Orca / dsh 优先通过 scripts/review_packet.py 的 --observe-session 和 --host 提取原答，保留 host_extracted 来源。主控转录使用 transcribed，向用户明确标注“主控转录，未经宿主核验”。原答顶层可选 overall_visual_friction 只记录整体观感，不计入问题数。
