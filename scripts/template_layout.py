@@ -433,7 +433,10 @@ def require_cross(original, reserved):
 
 def vertical_slot(layout):
     x, _, w, h = layout["title_slot"]["rect"]
-    return h > w and x+w <= min(slot["rect"][0] for slot in layout["slots"])
+    # V7.0 also allowed tall horizontal title slots. Only the calibrated
+    # vertical kind opts into a different measurement and writing mode.
+    return (layout.get("skeleton_kind") == "vertical_columns" and h > w
+            and x+w <= min(slot["rect"][0] for slot in layout["slots"]))
 
 
 def title_capacity(slot, size, vertical):
@@ -443,6 +446,14 @@ def title_capacity(slot, size, vertical):
     if vertical:
         return int(w/(size*1.5)), int(h/(size*1.15))
     return 1, int(w/size)
+
+
+def vertical_title_problem(text, columns, rows):
+    if not isinstance(text, str) or not re.fullmatch(r"[㐀-鿿]+", text):
+        return "竖排标题仅支持汉字，需调整标题或改用横排。"
+    if len(text) > rows * columns:
+        return "竖排标题超出容量，需调整槽位或字号。"
+    return None
 
 
 def directory_kind(original, calibration):

@@ -168,6 +168,19 @@ def _assemble(deck, number):
                    intersection=[640, 360] if kind == "cross_quadrant" else None,
                    reference=f"06_output/review/template-originals/{source['revision_sha256']}.svg",
                    reserved=geo["reserved"], slots=slots, title_slot=measurement["title_slot"])
+    # Replay the complete V7.0 serialization only. Never accept a mixture
+    # of baselines, arbitrary y offsets or edits to the approved geometry.
+    path = local(deck / receipt["svg"])
+    if kind != "vertical_columns" and path.is_file():
+        from copy import deepcopy
+        legacy = deepcopy(root)
+        legacy.find("./" + SVG + "text[@id='toc-title']").set("y", str(receipt["title_slot"]["baseline"]))
+        if kind == "cross_quadrant":
+            for i, slot in enumerate(slots, 1):
+                numeral = legacy.find("./" + SVG + f"text[@id='number-{i}']")
+                numeral.set("y", str(slot["baseline"] - 68))
+        if path.read_text("utf8") == ET.tostring(legacy, encoding="unicode") + "\n":
+            root = legacy
     return root, reference, receipt
 
 

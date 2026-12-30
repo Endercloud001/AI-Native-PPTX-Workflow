@@ -11,7 +11,7 @@ from lxml import etree as ET
 from scripts.ppt_master_runtime import REPO_ROOT
 from scripts.project_io import write_text
 from scripts.template_layout import (
-    title_capacity, directory_kind, standalone_svg, _page, _read, _template, _text, _validate, calibrate, layout_canvas, rank_layouts, verify_calibration,
+    title_capacity, vertical_title_problem, directory_kind, standalone_svg, _page, _read, _template, _text, _validate, calibrate, layout_canvas, rank_layouts, verify_calibration,
 )
 
 
@@ -142,11 +142,16 @@ def preselect(templates_root: Path, request: dict, calibration_paths=(), *, prob
                                                         kind == "vertical_columns")
                         capacity = columns * chars
                         title = request.get("action_title", "")
-                        if title and len(title) > capacity and "code" not in row:
-                            row.update(code="TITLE_CAPACITY", reason="目录标题超过预计容量，需调整槽位或字号。")
+                        if title and "code" not in row:
+                            if kind == "vertical_columns":
+                                if problem := vertical_title_problem(title, columns, chars):
+                                    row.update(code="TITLE_CAPACITY", reason=problem)
+                            elif len(title) > capacity:
+                                row.update(code="TITLE_CAPACITY", reason="目录标题超过预计容量，需调整槽位或字号。")
                         directories.append(dict(source=source, kind="custom" if kind == "generic" else kind,
                                                 slots=len(layout["slots"]), title_columns=columns,
-                                                title_capacity=capacity, compatible="code" not in row))
+                                                title_capacity=capacity, compatible="code" not in row,
+                                                reason=row.get("reason", "")))
                     except ValueError as exc:
                         directories.append(dict(source=source, kind="custom", compatible=False, reason=str(exc)))
                         row.update(code="TOC_GEOMETRY", reason=str(exc))

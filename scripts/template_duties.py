@@ -58,7 +58,7 @@ def _best_sample(pages, targets, risk):
     return best, score[0]
 
 
-def select_pilot(outline, selected=None):
+def select_pilot(outline, selected=None, *, deck=None):
     """Maximize distinct duties, then prefer high-density content, claims, fewer and earlier pages. Manual ties are valid."""
     pages = sorted(s["slide_number"] for s in outline["slides"])
     rows = duties(outline)
@@ -70,9 +70,25 @@ def select_pilot(outline, selected=None):
             if s.get("density") == "high" and s.get("page_type", "content") in
             {"content", "comparison", "data_chart", "timeline", "summary"} else (0, 0)
             for s in outline["slides"]}
+    vertical = {n for duty in rows for feature in duty.get("required_features", [])
+                if "竖排" in feature or "vertical_columns" in feature or "vertical-rl" in feature
+                for n in duty["target_slides"]}
+    if deck is not None and selected is None:
+        from scripts.project_io import read
+        from scripts.template_layout import vertical_slot
+        for duty in rows:
+            if duty.get("role") != "structure" or not duty.get("calibration"):
+                continue
+            try:
+                verify_source(deck, duty)
+                layout = read(deck / duty["calibration"])["layout"]
+                if layout.get("skeleton_kind") == "vertical_columns" and vertical_slot(layout):
+                    vertical.update(duty["target_slides"])
+            except (KeyError, OSError, TypeError, ValueError):
+                continue  # Source validation reports stale or missing calibration separately.
     for page in outline["slides"]:
         n = page["slide_number"]
-        if page.get("page_type") == "toc" or "竖排" in str(page.get("visual_intent", "")):
+        if page.get("page_type") == "toc" or n in vertical:
             risk[n] = (2, len(page.get("required_claims", [])))
         elif risk[n][0] and page.get("page_type") in {"data_chart", "comparison", "timeline"}:
             risk[n] = (2, risk[n][1])

@@ -345,26 +345,96 @@ def _page(originals, page, index, native, known, brand):
     return dict(slide_number=number, duties=rows), list(dict.fromkeys(errors))
 
 
-def _override_style(root, theme, canvas):
-    from scripts.layout_geometry import _properties
-    from scripts.typeset import role_font
+def _override_text(node, props, chain, fonts, canvas, title):
+    from scripts.layout_geometry import _transform
+    from scripts.native_runs import MIN_PT
     from scripts.ppt_master_runtime import _split_font_stack
+    from scripts.svg_validation import _length
+    from scripts.typeset import _face, role_font
+
+    text = "".join(node.itertext()).strip()
+    width, height = layout_canvas(canvas)
+    role = props.get("data-text-role", "body").strip().lower().replace("-", "_")
+    frame = next((p for p in node.iterancestors() if etree.QName(p).localname == "text"), node)
+    if title and "".join("".join(frame.itertext()).split()) == "".join(title.split()):
+        role = "title"
+    key = "heading" if role == "title" else "body"
+    families = _split_font_stack(role_font(fonts, key, text))
+    actual = _split_font_stack(props.get("font-family", ""))
+    if not actual or actual[0].casefold() not in {f.casefold() for f in families}:
+        yield f"semantic_override: changed {key} font"
+        return
+    size = _length(props.get("font-size", "16"))
+    if not size or not 0 < size <= height:
+        yield "semantic_override: invalid font size"
+        return
+    weight = props.get("font-weight", "400")
+    weight = {"normal": 400, "bold": 700}.get(weight, weight)
+    font = _face(dict(family=actual[0], size_px=size, weight=int(weight)))
+    if not font:
+        yield "semantic_override: cannot measure font"
+        return
+    x = _length(props.get("x", "0"))
+    y = _length(props.get("y", "0"))
+    dx, dy = (_length(props.get(k, "0")) for k in ("dx", "dy"))
+    if None in (x, y, dx, dy):
+        yield "semantic_override: unresolved text margins"
+        return
+    anchor = {"start": "ls", "middle": "ms", "end": "rs"}.get(props.get("text-anchor", "start"))
+    if anchor is None:
+        yield "semantic_override: invalid text anchor"
+        return
+    l, t, r, b = font.getbbox(text, anchor=anchor)
+    box = (x+dx+l, y+dy+t, r-l, b-t)
+    for attrs in chain:
+        transform = attrs.get("transform")
+        if transform and "transform-origin" in attrs:
+            raise ValueError("semantic_override: unsupported transform origin")
+        box = _transform(box, transform)
+        size = _transform((0, 0, size, size), transform)[3]
+    if size * .75 < MIN_PT.get(role, 12):
+        yield f"semantic_override: {role} font size below native minimum"
+    left, top, w, h = box
+    scale = width / 1280
+    if not (64*scale <= left < left+w <= width-64*scale
+            and 48*scale <= top < top+h <= height-24*scale):
+        yield "semantic_override: text outside safe margins"
+
+
+def _override_style(root, theme, canvas, title=None):
+    from scripts.layout_geometry import _properties
+
+    from scripts.template_contribution_visible import _solid
 
     palette = {v.lower() for v in theme["palette"].values() if isinstance(v, str)}
-    for node in root.iter("{*}text", "{*}tspan"):
+    for style in root.iter("{*}style"):
+        if re.search(r"(?i)\b(?:fill|stroke|stop-color|font(?:-family|-size|-weight)?|transform|text-anchor)\s*:",
+                     "".join(style.itertext())):
+            yield "semantic_override: cannot verify stylesheet overrides of palette, fonts or geometry"
+    gradients = {f"url(#{n.get('id')})" for n in root.iter("{*}linearGradient")
+                 if n.get("id") and n.find("{*}stop") is not None}
+    tags = ("text", "tspan", "rect", "circle", "ellipse", "line", "path", "polyline", "polygon", "stop")
+    for node in root.iter(*(f"{{*}}{tag}" for tag in tags)):
+        chain = [_properties(n) for n in (node, *node.iterancestors())]
         props = {}
-        for element in reversed([node, *node.iterancestors()]):
-            props.update(_properties(element))
-        role = "heading" if props.get("data-text-role") == "title" else "body"
-        families = _split_font_stack(role_font(theme["fonts"], role, "".join(node.itertext())))
-        actual = _split_font_stack(props.get("font-family", ""))
-        if not actual or actual[0].casefold() not in {f.casefold() for f in families}:
-            yield f"semantic_override: changed {role} font"
-        if props.get("fill", "").lower() not in palette:
-            yield "semantic_override: text outside approved palette"
-        for axis, limit in zip(("x", "y"), layout_canvas(canvas)):
-            if axis in node.attrib and not 0 <= float(node.get(axis).removesuffix("px")) <= limit:
-                yield "semantic_override: text outside canvas"
+        for attrs in reversed(chain):
+            props.update((k, v) for k, v in attrs.items() if v != "inherit")
+        tag = etree.QName(node).localname
+        # Positioned lines have their own origins. The empty parent frame
+        # does not paint a second copy of every line at (0, 0).
+        if (tag == "text" and len(node) and not (node.text or "").strip()
+                and all(c.get("x") is not None and not (c.tail or "").strip() for c in node)):
+            continue
+        paints = [props.get("stroke", "none")]
+        if tag == "stop":
+            paints = [props.get("stop-color", "#000000")]
+        elif tag != "line":
+            paints.append(props.get("fill", "#000000"))
+        for paint in paints:
+            if paint not in gradients and paint.lower() not in {"none", "transparent"} and _solid(paint) not in palette:
+                yield f"semantic_override: {tag} outside approved palette"
+        if tag in {"text", "tspan"} and "".join(node.itertext()).strip():
+            yield from _override_text(node, props, chain, theme["fonts"], canvas, title)
 
 
 def audit_contributions(deck, *, package=None, numbers=None):
@@ -403,7 +473,7 @@ def audit_contributions(deck, *, package=None, numbers=None):
             page, issues = _page(originals, pages[n], index, native.get(n), known, brand)
             if pages[n].get("layout_decision", {}).get("semantic_override"):
                 svg = _svg(local(deck / "04_slides" / pages[n]["output_svg"]))
-                issues.extend(_override_style(svg, spec["theme"], spec["canvas"]))
+                issues.extend(_override_style(svg, spec["theme"], spec["canvas"], pages[n]["action_title"]))
             output.append(page)
             errors.extend(f"slide {n} {message}" for message in issues)
         except (OSError, ValueError, etree.XMLSyntaxError) as exc:

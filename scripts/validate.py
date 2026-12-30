@@ -87,7 +87,7 @@ def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
     if outline_data and outline_data.get("schema_version") == versions.CANDIDATE:
         from scripts.template_duties import duties, select_pilot
         try:
-            pilot = select_pilot(outline_data) if duties(outline_data) else None
+            pilot = select_pilot(outline_data, deck=path.parent) if duties(outline_data) else None
         except (KeyError, TypeError, AttributeError, ValueError):
             pilot = None  # validate_outline reports malformed input separately.
         if pilot and pilot["next_step"] != "prepare_pilot":

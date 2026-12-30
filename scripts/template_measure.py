@@ -191,15 +191,14 @@ def _measure(batch, number, request):
         geometry = {**layout, "slots": [layout["title_slot"]]} if role == "title" else layout
         measurements[role] = typeset._assess(geometry, group, font, style[role]["line_height_px"])
     title_slot = measurements["title"]["slots"][0]
-    from scripts.template_layout import vertical_slot, title_capacity
+    from scripts.template_layout import vertical_slot, title_capacity, vertical_title_problem
     if layout["reading_task"] in {"toc", "directory"} and vertical_slot(layout):
-        import re
         from math import ceil
         slot = layout["title_slot"]
         text = title["content"]["text"]
         columns, rows = title_capacity(slot, style["title"]["size_px"], True)
-        if not re.fullmatch(r"[㐀-鿿]+", text) or len(text) > rows*columns:
-            return reject(dict(code="TYPESET", reason="竖排标题超出容量或含非汉字。", conflict_blocks=["title"]))
+        if problem := vertical_title_problem(text, columns, rows):
+            return reject(dict(code="TYPESET", reason=problem, conflict_blocks=["title"]))
         title_slot = dict(slot, block_id="title", text=text, required_lines=ceil(len(text)/rows),
                           writing_mode="vertical-rl", issues=[], overflow_lines=0, lines=[])
     row.update(measurements["body"], title_slot=title_slot, typography=style)

@@ -260,7 +260,7 @@ def main():
             result = verify_raw(deck, args.packet_id, args.kind, args.verify_raw)
         elif args.select_pilot:
             from scripts.template_duties import select_pilot
-            result = select_pilot(read(deck / "02_outline.json"))
+            result = select_pilot(read(deck / "02_outline.json"), deck=deck)
         elif args.status:
             from scripts.critic_observations import status
             result = status(deck)
