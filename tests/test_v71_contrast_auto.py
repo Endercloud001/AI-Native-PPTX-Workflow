@@ -1,5 +1,6 @@
 from PIL import Image, ImageDraw
 import pytest
+from test_v6_build import candidate, upstream
 from pptx.oxml import parse_xml
 from pptx.oxml.ns import nsdecls
 from scripts.contrast import _paint, _background, _safe_ratio, auto_verify_contrast, verify_auto_page
@@ -47,3 +48,30 @@ def test_drift_and_replay(tmp_path, gray, status):
                 verify_auto_page(path, page, [target])
     target["glyph_boxes"].append([35,8,45,26])
     assert auto_verify_contrast(path, [target])[0]["status"] != "auto_verified"
+
+
+@pytest.mark.parametrize("gray", [255, 70])
+def test_staged_host_png_and_registered_replay(candidate, monkeypatch, gray):
+    from scripts.build_pptx import build_deck
+    from scripts.render_qa import render_qa
+    from scripts.render_evidence import check_render
+
+    svg = candidate / "04_slides/slide_01.svg"
+    svg.write_text(svg.read_text("utf8").replace("</svg>",
+        '<rect x="80" y="310" width="220" height="145" fill="#FFFFFF" opacity="0.8"/>'
+        '<text x="100" y="400" font-size="40" fill="#000000">X</text></svg>'), "utf8")
+    pilot = build_deck(candidate, pilot=True)
+    def export(source, pages, width, height, timeout):
+        for n in (1, 2):
+            im = Image.new("RGB", (width,height), (gray,)*3)
+            ImageDraw.Draw(im).rectangle((110,380,115,396), fill="black")
+            im.save(pages / f"slide_{n:02}.png")
+    monkeypatch.setattr("scripts.page_export.render_libreoffice", export)
+    report = render_qa(pilot["pptx_path"], renderer="libreoffice", width=1280, height=720)
+    result, = report["pages"][0]["auto_contrast_checks"]
+    assert result["text"] == "X"
+    if gray == 70:
+        with pytest.raises(ValueError, match="FM-04"):
+            check_render(candidate, report)
+    else:
+        check_render(candidate, report)
