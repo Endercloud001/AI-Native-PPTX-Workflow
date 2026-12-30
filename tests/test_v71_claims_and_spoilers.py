@@ -1,5 +1,6 @@
 from copy import deepcopy
 import pytest
+from test_v6_build import candidate, upstream
 from scripts.claim_evidence import audit_claims, check_claim_plan
 from scripts.plan_validation import check_cross_slide_spoilers
 
@@ -75,8 +76,14 @@ def test_legacy_limitations_in_visible_block_content(tmp_path):
         (tmp_path / "04_slides" / slide["output_svg"]).write_text(
             '<svg><text data-block-id="body">得分56%仅限实验一</text></svg>', "utf8")
     assert not audit_claims(tmp_path, o, s, [1,2], r)["errors"]
+    block["content"] = dict(text="得分56%", visible_conditions=["仅限实验一"])
+    assert not audit_claims(tmp_path, o, s, [1,2], r)["errors"]
     block["content"] = dict(text="得分56%", category_tags=["仅限实验一"])
     assert check_claim_plan(o, s)
+    for version in ("1.1", "1.2", "1.3"):
+        o["schema_version"] = s["schema_version"] = version
+        errors = audit_claims(tmp_path, o, s, [1,2], r)["errors"]
+        assert bool(errors) == (version == "1.3")
 
 
 @pytest.mark.parametrize("scope", ["section_once", "deck_once"])
@@ -143,3 +150,159 @@ def test_reveal_group_uses_visible_svg_text_not_unrelated_question(tmp_path):
         '<text data-block-id="a">不推断新题迁移</text></g></svg>', "utf8")
     warnings = check_cross_slide_spoilers(o, s, slides_dir=tmp_path)
     assert [w["spoiler_slide"] for w in warnings] == [2]
+
+
+@pytest.mark.parametrize("intent", ["reveal_answer", "reveal_conclusion"])
+def test_only_associated_answers_are_spoilers_before_drawing(intent):
+    o = dict(slides=[dict(slide_number=i, section="A", page_type="content") for i in (1,2,3)])
+    o["slides"][0]["key_points"] = ["哪组先变色"]
+    o["slides"][1]["key_points"] = ["受光组先变色"]
+    s = deepcopy(o)
+    beat = dict(beat=1, intent=intent, groups=["drawing-group"])
+    s["slides"][2].update(layout_pattern="quiz", blocks=[
+        dict(block_id="q", content=dict(text="哪组先变色")),
+        dict(block_id="a", content=dict(text="受光组先变色"))],
+        choreography=dict(stage_0_visible=["q"], beats=[beat]))
+    assert not check_cross_slide_spoilers(o,s)
+    beat["groups"] = ["a"]
+    assert [w["spoiler_slide"] for w in check_cross_slide_spoilers(o,s)] == [2]
+
+
+def test_spec_cli_handles_comments_and_tails_in_answer_group(candidate, capsys):
+    import json
+    from scripts import validate
+    from scripts.project_io import read, atomic
+
+    path = candidate / "03_spec.json"
+    data = read(path)
+    data["slides"][0]["blocks"][0]["content"]["footer"] = "受光组先变色"
+    slide = data["slides"][1]
+    slide["choreography"] = dict(stage_0_visible=[], beats=[
+        dict(beat=1, groups=["drawing-group"], intent="reveal_answer")])
+    atomic(path, data)
+    (candidate / "04_slides" / slide["output_svg"]).write_text(
+        '<svg><g id="drawing-group"><!--说明--><text>受光<!--注释-->组先变色</text></g></svg>', "utf8")
+    capsys.readouterr()
+    assert validate.main(["spec",str(path),"--json"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"]
+    assert any(w["code"] == "CROSS_SLIDE_SPOILER_WARNING" and w["matched_phrase"] == "受光组先变色"
+               for w in report["warnings"])
+
+
+@pytest.mark.parametrize("invalid", ["slides", "blocks"])
+def test_invalid_container_keeps_cli_schema_diagnostics(tmp_path, capsys, invalid):
+    import json
+    from scripts import validate
+    data = dict(schema_version="1.3", slides=[dict(slide_number=1, blocks=1 if invalid=="blocks" else [])])
+    path = tmp_path / "03_spec.json"
+    path.write_text(json.dumps(data), "utf8")
+    outline = dict(slides=1 if invalid=="slides" else [dict(slide_number=1,section="A")])
+    (tmp_path / "02_outline.json").write_text(json.dumps(outline), "utf8")
+    assert validate.main(["spec", str(path), "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    assert not payload["ok"] and payload["errors"]
+
+
+@pytest.mark.parametrize("value", ["98.6℃", "300毫秒", "75 mg", "120公里", "42%"])
+def test_spoiler_numeric_assertions_keep_value_and_unit(value):
+    o = dict(slides=[dict(slide_number=i, section="A", page_type="content") for i in (1,2)])
+    s = deepcopy(o)
+    o["slides"][1]["prediction_answers"] = [value]
+    footer = dict(footer=value)
+    s["slides"][0]["blocks"] = [dict(content=footer)]
+    assert check_cross_slide_spoilers(o,s)
+    footer["footer"] = "1" + value
+    assert not check_cross_slide_spoilers(o,s)
+    import re
+    footer["footer"] = re.match(r"[0-9.]+", value)[0] + "千克"
+    assert not check_cross_slide_spoilers(o,s)
+
+
+def test_missing_shared_proof_is_never_recorded_as_mapped(tmp_path):
+    outline, spec, native = sample(tmp_path)
+    result = audit_claims(tmp_path, outline, spec, [1], native)
+    assert result["errors"]
+    assert [row["status"] for row in result["landings"]] == ["missing", "planned"]
+
+
+@pytest.mark.parametrize("answer", ["用时300毫秒左右", "答案为300毫秒", "300毫秒后完成"])
+def test_numeric_spoiler_phrase_ends_at_the_unit(answer):
+    o = dict(slides=[dict(slide_number=i, section="A", page_type="content") for i in (1,2)])
+    o["slides"][1]["prediction_answers"] = [answer]
+    s = deepcopy(o)
+    for footer, expected in [("用时300毫秒", True), ("300毫秒内", True), ("300毫克", False),
+                             ("1300毫秒", False), ("-300毫秒", False)]:
+        s["slides"][0]["blocks"] = [dict(content=dict(footer=footer))]
+        warnings = check_cross_slide_spoilers(o,s)
+        assert bool(warnings) == expected
+        if expected:
+            assert warnings[0]["matched_phrase"] == "300毫秒"
+
+
+@pytest.mark.parametrize("unit", ["米","秒","克","天","毫秒","平方米","个百分点","km","°C"])
+def test_units_match_across_different_following_prose(unit):
+    o = dict(slides=[dict(slide_number=i, section="A", page_type="content") for i in (1,2)])
+    s = deepcopy(o)
+    o["slides"][1]["prediction_answers"] = [f"300{unit}后完成"]
+    for tail in ("", "左右"):
+        s["slides"][0]["blocks"] = [dict(content=dict(footer=f"约300{unit}{tail}"))]
+        warning, = check_cross_slide_spoilers(o,s)
+        assert warning["matched_phrase"] == "300"+unit
+
+
+@pytest.mark.parametrize("answer", ["0.125", "-0.125", "42"])
+def test_dimensionless_answer_preserves_number_boundaries_and_units(answer):
+    o = dict(slides=[dict(slide_number=i, section="A", page_type="content") for i in (1,2)])
+    s = deepcopy(o)
+    o["slides"][1]["prediction_answers"] = [answer]
+    for value, expected in ((answer,True), (answer+"%",False), (answer+"米",False),
+                            (answer+"5",False), ("1"+answer,False)):
+        s["slides"][0]["blocks"] = [dict(content=dict(footer="命中率="+value))]
+        assert bool(check_cross_slide_spoilers(o,s)) == expected
+
+
+@pytest.mark.parametrize("answer", ["0.125","42","-3.5"])
+def test_dimensionless_spoiler_survives_surrounding_prose(answer):
+    o = dict(slides=[dict(slide_number=i, section="A", page_type="content") for i in (1,2)])
+    s = deepcopy(o)
+    for ending in ("左右","才正确","，符合预期",""):
+        for planned, visible in ((answer,"系数为"+answer+ending), (answer+ending,answer)):
+            o["slides"][1]["prediction_answers"] = [planned]
+            s["slides"][0]["blocks"] = [dict(content=dict(footer=visible))]
+            warning, = check_cross_slide_spoilers(o,s)
+            assert warning["matched_phrase"] == answer
+        for unit in ("%","米","毫秒","kg","人"):
+            o["slides"][1]["prediction_answers"] = [answer]
+            s["slides"][0]["blocks"] = [dict(content=dict(footer=answer+unit+ending))]
+            assert not check_cross_slide_spoilers(o,s)
+
+
+@pytest.mark.parametrize("version", ["1.1", "1.2", "1.3"])
+def test_numeric_plan_observes_the_same_metadata_boundary_as_claims(version):
+    from scripts.numeric_evidence import audit_numeric_evidence, check_numeric_plan
+    claim = dict(claim_id="K01", source_id="S01", statement="得分", locator="表一",
+                 numbers=["12%","17%"], unit="%", time_range="", limitations=[])
+    content = dict(text="得分从12%到17%", group=dict(category_tags=["涨幅+5pp"]))
+    block = dict(block_id="a", kind="text_card", content=content, evidence=[claim])
+    spec = dict(schema_version=version, slides=[dict(slide_number=1, blocks=[block])])
+    outline = dict(schema_version=version, slides=[dict(slide_number=1, required_claims=[claim])])
+    assert not check_claim_plan(outline,spec)
+    assert bool(check_numeric_plan(spec)) == (version != "1.3")
+    assert bool(audit_numeric_evidence(None,spec,[],{},None)["errors"]) == (version != "1.3")
+    content["text"] += "，涨幅+5pp"
+    assert check_numeric_plan(spec)
+
+
+@pytest.mark.parametrize("answer", ["受光组先变色", "0.125"])
+def test_reveal_field_in_prompt_block_does_not_cancel_the_answer(answer):
+    o = dict(slides=[dict(slide_number=i, section="A", page_type="content") for i in (1,2,3)])
+    s = deepcopy(o)
+    prompt = "哪组先变色"
+    s["slides"][0]["blocks"] = [dict(content=dict(footer=answer))]
+    s["slides"][1]["blocks"] = [dict(content=dict(footer=prompt))]
+    s["slides"][2].update(layout_pattern="quiz", blocks=[
+        dict(block_id="q",content=dict(text=prompt, reveal=answer)),
+        dict(block_id="a",content=dict(text=answer))],
+        choreography=dict(stage_0_visible=["q"], beats=[dict(beat=1,groups=["a"],intent="reveal_answer")]))
+    assert [w["spoiler_slide"] for w in check_cross_slide_spoilers(o,s)] == [1]

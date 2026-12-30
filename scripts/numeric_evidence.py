@@ -13,18 +13,6 @@ def _compact(value):
     return re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", text)
 
 
-def _leaves(value):
-    if isinstance(value, dict):
-        for key, field in value.items():
-            if key not in {"notes", "speaker_notes", "evidence"}:
-                yield from _leaves(field)
-    elif isinstance(value, list):
-        for field in value:
-            yield from _leaves(field)
-    elif isinstance(value, (str, int, float)):
-        yield _compact(value)
-
-
 def _where(page, block, item):
     return (f"slide {page['slide_number']} block {block['block_id']} "
             f"claim {item['claim_id']} [{item['source_id']}]")
@@ -150,11 +138,13 @@ def _problems(block, item, text):
 
 def check_numeric_plan(spec: dict) -> list[str]:
     """Check every planned original page, including pages outside the pilot."""
+    from scripts.claim_evidence import _leaves
+    legacy = spec.get("schema_version") != "1.3"
     errors = []
     for page in spec["slides"]:
         axes = {}
         for block in page["blocks"]:
-            text = "\n".join(_leaves(block["content"]))
+            text = "\n".join(_leaves(block["content"], legacy=legacy, compact=_compact))
             for item in block.get("evidence", []):
                 where = _where(page, block, item)
                 errors.extend(f"{where}: {e}" for e in _problems(block, item, text))

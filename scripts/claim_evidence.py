@@ -62,16 +62,19 @@ def _matches(term, text):
     return re.finditer(left + pattern + right, text)
 
 
-def _leaves(value):
+def _leaves(value, *, legacy=False, omit=(), compact=_compact):
+    """Read planned content with one metadata boundary across audits."""
     if isinstance(value, dict):
         for key, child in value.items():
-            if key not in {"notes", "speaker_notes", "evidence", "category_tags", "visible_conditions"}:
-                yield from _leaves(child)
+            if (key in {"notes", "speaker_notes", "evidence"} or key in omit
+                    or (key == "category_tags" and not legacy)):
+                continue
+            yield from _leaves(child, legacy=legacy, omit=omit, compact=compact)
     elif isinstance(value, list):
         for child in value:
-            yield from _leaves(child)
+            yield from _leaves(child, legacy=legacy, omit=omit, compact=compact)
     elif isinstance(value, (str, int, float)):
-        yield _compact(value)
+        yield compact(value)
 
 
 def _basis(claim, item):
@@ -126,12 +129,13 @@ def _sections(outline):
 
 
 def _shared(claim, number, sections, spec, proof=None):
+    """Return contributing runs (possibly empty). None marks missing proof."""
     scope = claim.get("condition_scope", "slide")
     conditions = _conditions(claim)
     if scope == "slide" or not conditions:
-        return None
-    if any(not c.strip() for c in conditions):
         return []
+    if any(not c.strip() for c in conditions):
+        return None
     for page in spec["slides"]:
         n = page["slide_number"]
         if scope != "deck_once" and sections.get(n) != sections[number]:
@@ -150,8 +154,8 @@ def _shared(claim, number, sections, spec, proof=None):
                     objects.extend(run for run in runs if run not in objects)
                 remaining.remove(term)
             if not remaining:
-                return objects if proof is not None else None
-    return []
+                return objects
+    return None
 
 
 def check_claim_plan(outline: dict, spec: dict) -> list[str]:
@@ -173,8 +177,10 @@ def check_claim_plan(outline: dict, spec: dict) -> list[str]:
         if not bid.strip() or sum(row["block_id"] == bid for row in page["blocks"]) != 1:
             errors.append(f"{_where(number, bid, claim)}: missing or duplicate block_id")
         errors.extend(f"{_where(number, bid, claim)}: {problem}" for problem in _basis(claim, item))
-        content = list(_leaves(block["content"]))
-        if _shared(claim, number, sections, spec) == []:
+        # In 1.1/1.2 block content was open and had no reserved tag metadata.
+        legacy = outline.get("schema_version") == spec.get("schema_version") in ("1.1", "1.2")
+        content = list(_leaves(block["content"], legacy=legacy))
+        if _shared(claim, number, sections, spec) is None:
             errors.append(f"{_where(number, bid, claim)}: missing shared conditions {_conditions(claim)}")
         for term in _terms(claim, local=True):
             if not any(next(_matches(term, text), None) for text in content):
@@ -281,7 +287,7 @@ def audit_claims(deck, outline, spec, original_numbers, native_text):
         groups = pages[n]
         terms = _terms(item, local=True)
         shared = _shared(item, n, sections, spec, proof)
-        if shared == []:
+        if shared is None:
             result["errors"].append(f"{_where(n, bid, item)}: missing rendered conditions {_conditions(item)}")
         elif shared:
             landing["condition_objects"] = shared
@@ -304,7 +310,8 @@ def audit_claims(deck, outline, spec, original_numbers, native_text):
         if missing:
             result["errors"].append(f"{_where(n, bid, item)}: native text missing {missing}")
             result["manual_review"].append({**context, "reason": "unmapped_native_text", "terms": missing})
-        landing["status"] = "missing" if missing or absent else "manual_review" if unmarked else "mapped"
+        landing["status"] = ("missing" if missing or absent or shared is None else
+                             "manual_review" if unmarked else "mapped")
         for obj in landing["objects"]:
             ambiguous = (n, obj["shape_id"], obj["run_index"]) in uncertain
             if ambiguous or obj["font_pt"] is None:

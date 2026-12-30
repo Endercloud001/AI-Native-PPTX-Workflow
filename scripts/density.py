@@ -140,7 +140,7 @@ def _vectors(path):
         return _tag(node), attrs, [signature(c) for c in node if _tag(c)]
 
     for group in root.iter("{*}g"):
-        if any(excluded(n) for n in group.iterancestors()) or any(excluded(n) for n in group.iter()):
+        if any(excluded(n) for n in group.iterancestors()) or any(excluded(n) for n in group.iter(etree.Element)):
             continue
         if any(_tag(n) in {"text", "image"} for n in group.iter()):
             continue
@@ -149,8 +149,27 @@ def _vectors(path):
             yield hashlib.sha256(json.dumps(signature(group)).encode()).hexdigest()
 
 
+def _page_grid(page, path):
+    """Prefer transformed visible block geometry over authoring labels."""
+    from scripts.layout_geometry import _read_svg
+    if path is not None:
+        try:
+            boxes = _read_svg(path, infer_grid=True)
+            marked = [b for key, b in boxes.items() if isinstance(key, str)]
+            grid = sorted(tuple(round(b[k], 4) for k in ("x", "y", "width", "height"))
+                          for b in (marked or boxes.values()) if b["area"] < 1)
+            if grid:
+                return grid
+        except (OSError, ValueError, etree.XMLSyntaxError):
+            pass  # Plan diagnostics also run before the SVG exists.
+    decision = page.get("layout_decision")
+    return (page.get("layout_archetype"), page.get("template_layout_ref"),
+            decision.get("layout_id") if isinstance(decision, dict) else None)
+
+
 def deck_homogeneity_warnings(spec, slides_dir):
     from scripts.contract_checks import is_structural_slide
+    from scripts.project_io import local
     seen, warnings, streak = {}, [], []
     previous = None
     for page in spec["slides"]:
@@ -159,10 +178,14 @@ def deck_homogeneity_warnings(spec, slides_dir):
                 "cover_hero", "toc_nav", "section_divider", "closing_action"):
             previous, streak = None, []
             continue
-        decision = page.get("layout_decision") or {}
-        key = (page.get("layout_pattern"), page.get("layout_archetype"),
-               page.get("template_layout_ref"), decision.get("layout_id") if isinstance(decision, dict) else None,
-               page.get("main_grid"), [b.get("kind") for b in page.get("blocks") or [] if isinstance(b, dict)])
+        name = page.get("output_svg")
+        path = None
+        if isinstance(name, str) and re.fullmatch(r"slide_\d+\.svg", name):
+            try:
+                path = local(Path(slides_dir) / name)
+            except (OSError, ValueError):
+                pass
+        key = page.get("layout_pattern"), _page_grid(page, path)
         if key != previous or not streak or n != streak[-1]+1:
             streak = []
         streak.append(n)
@@ -170,13 +193,9 @@ def deck_homogeneity_warnings(spec, slides_dir):
         if key[0] and len(streak) == 3:
             warnings.append(dict(code="CONSECUTIVE_LAYOUT_WARNING", pages=streak,
                                  message=f"Repeated {key[0]} grid from slide {streak[0]}"))
-        name = page.get("output_svg")
-        if not isinstance(name, str) or not re.fullmatch(r"slide_\d+\.svg", name):
+        if path is None:
             continue
         try:
-            path = Path(slides_dir) / name
-            if not path.resolve().is_relative_to(Path(slides_dir).resolve()):
-                continue
             for sha in sorted(set(_vectors(path))):
                 first = seen.setdefault(sha, n)
                 if first != n:

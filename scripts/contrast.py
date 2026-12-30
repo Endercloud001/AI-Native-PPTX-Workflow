@@ -260,10 +260,13 @@ def render_targets(build, page):
     return targets
 
 
+_DIRECTIONS = ((1, 0), (-1, 0), (0, 1), (0, -1))
+
+
 def _patches(pixels, bounds, x, y):
     """Stable 2x2 patches two pixels beyond a stroke, inside the supplied bounds."""
     left, top, right, bottom = bounds
-    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+    for dx, dy in _DIRECTIONS:
         u, v = x + 2*dx, y + 2*dy
         if not (left <= u < right and top <= v < bottom
                 and left <= u + dx + dy < right and top <= v + dx + dy < bottom):
@@ -357,30 +360,164 @@ def validate_contrast_review(deck, report, review):
                 _validate_target(image, target, findings[target["issue_id"]], row, decisions)
 
 
-def _ink_core(pixels, ink, region):
-    """Find the closest foreground colour separately for each connected stroke."""
-    x0, y0, x1, y1 = region
-    distances = {(x, y): d for y in range(y0, y1) for x in range(x0, x1)
-                 if (d := math.dist(pixels[x, y], ink)) <= 24}
-    core = set()
-    while distances:
-        seed, best = distances.popitem()
-        stack, nearest = [seed], [seed]
+def _components(points):
+    """Four-connected regions. Isolated noise cannot pool into a stroke."""
+    while points:
+        stack = [points.pop()]
+        component = set(stack)
         while stack:
             x, y = stack.pop()
             for point in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
-                distance = distances.pop(point, None)
-                if distance is None:
+                if point in points:
+                    points.remove(point)
+                    stack.append(point)
+                    component.add(point)
+        yield component
+
+
+def _ink_masks(pixels, ink, region):
+    """Return the tolerant mask and, if ambiguous, its exact-colour subset.
+
+    Only a one-pixel fringe can be attributed to antialiasing. Farther
+    near-colours may be a background or a connected weaker stroke. Check
+    both interpretations for failures, never certify either as safe.
+    """
+    x0, y0, x1, y1 = region
+    candidates = {(x, y) for y in range(y0, y1) for x in range(x0, x1)
+                  if math.dist(pixels[x, y], ink) <= 24}
+    strokes = [s for s in _components(candidates) if len(s) >= 3]
+    color = tuple(ink)
+    exact = {p for stroke in strokes for p in stroke if pixels[p] == color}
+    adjacent = (-1, 0, 1)
+    ambiguous = any(not any((x+dx, y+dy) in exact for dx in adjacent for dy in adjacent)
+                    for stroke in strokes for x, y in stroke if (x, y) not in exact)
+    # A field wide enough to contain both sampling probes can only
+    # serve as background. Its outer perimeter proves nothing about ink.
+    def field(points):
+        return any(all((x+dx, y+dy) in points for dx in range(-4, 5) for dy in range(-4, 5))
+                   for x, y in points)
+
+    if any(field(stroke) for stroke in strokes):
+        return [], [] if field(exact) else [s for s in _components(exact) if len(s) >= 3]
+    if ambiguous:
+        return strokes, [s for s in _components(exact) if len(s) >= 3]
+    return strokes, None
+
+
+def _on_separate_strip(pixels, stroke, region, left, right, width):
+    """An independent band must end on the same paper on both sides."""
+    xs, ys = zip(*stroke)
+    x0, x1 = min(xs), max(xs)
+    if not (x1 < left or x0 >= right):
+        return False
+    top, bottom = min(ys)-1, max(ys)+1
+    band = pixels[x0, top]
+    # Account for the guard pixel beyond each side of the search area.
+    while x0 > 0 and x0 >= region[0]-1 and pixels[x0-1, top] == band:
+        x0 -= 1
+    while x1 < width-1 and x1 <= region[2] and pixels[x1+1, top] == band:
+        x1 += 1
+    if (x0 <= 0 or x1 >= width-1 or x0 < region[0]-1 or x1 > region[2]
+            or not (x1 < left or x0 >= right)):
+        return False
+    for y in range(top, bottom+1):
+        paper = pixels[x0-1, y]
+        if math.dist(paper, band) <= 8 or math.dist(paper, pixels[x1+1, y]) > 8:
+            return False
+        if any((x, y) not in stroke and pixels[x, y] != band for x in range(x0, x1+1)):
+            return False
+    return True
+
+
+def _background_patch(pixels, size, core, direction, point):
+    # A flat 2x2 fragment can be entirely inside an antialiased stroke.
+    # Confirm support across and beyond that fragment, away from the ink.
+    x, y = point
+    dx, dy = direction
+    for along in range(3):
+        for across in (-1, 0, 1):
+            u, v = x+along*dx+across*dy, y+along*dy+across*dx
+            if (not 0 <= u < size[0] or not 0 <= v < size[1] or (u, v) in core
+                    or math.dist(pixels[u, v], pixels[point]) > 8):
+                return False
+    return True
+
+
+def _weak_surround(pixels, size, core, ink, minimum):
+    """Veto a pass on weak edges not represented by a stable 3x3 sample.
+
+    A crisp stroke changes directly into the local substrate. On a
+    smoothed contour an isolated transition may instead be antialias
+    coverage. Look beyond that fringe for weak texture in every direction.
+    """
+    color = tuple(ink)
+    exact = {p for p in core if pixels[p] == color}
+    levels = {}
+
+    def weak(x, y):
+        if (x, y) in exact:
+            return False
+        bg = pixels[x, y]
+        if bg not in levels:
+            levels[bg] = _ratio(ink, bg) < minimum
+        return levels[bg]
+
+    w, h = size
+    for dx, dy in _DIRECTIONS:
+        edges = crisp = 0
+        suspect = False
+        fringe = set()
+        hairline = set()
+        for x, y in exact:
+            a, b = x+dx, y+dy
+            if (a, b) in exact:
+                continue
+            if not (0 <= a+2*dx < w and 0 <= b+2*dy < h):
+                return True
+            edges += 1
+            if weak(a, b):
+                suspect = True
+                if (x-dx, y-dy) in exact:
+                    fringe.add((a, b))
+                else:
+                    # With only one opaque pixel across, a long dark
+                    # fringe and a narrow background can look identical.
+                    # The opposite side supplies no proof of attribution.
+                    hairline.add((a, b))
+                # A matching colour that continues beyond the ink cannot
+                # be explained by antialiasing, even on a hairline.
+                for offset in (-2, 2):
+                    i, j = a+offset*dy, b+offset*dx
+                    if (0 <= i < w and 0 <= j < h and pixels[i, j] == pixels[a, b]
+                            and all((i+u, j+v) not in exact for u in (-1, 0, 1) for v in (-1, 0, 1))):
+                        return True
+            elif pixels[a, b] == pixels[a+dx, b+dy] == pixels[a+2*dx, b+2*dy]:
+                crisp += 1
+            for distance in (2, 3):
+                u, v = x+distance*dx, y+distance*dy
+                if (u, v) in exact:
+                    break
+                if not weak(u, v):
                     continue
-                stack.append(point)
-                if distance < best:
-                    best, nearest = distance, []
-                if distance == best:
-                    nearest.append(point)
-        # Separate specks must never pool their pixel counts to form a stroke.
-        if len(nearest) >= 3:
-            core.update(nearest)
-    return core
+                suspect = True
+                if not (0 < u < w-1 and 0 < v < h-1):
+                    return True
+                patch = [(i, j) for i in range(u-1, u+2) for j in range(v-1, v+2)]
+                if (all(math.dist(pixels[p], ink) > 24 for p in patch)
+                        and sum(weak(*p) for p in patch) >= 4):
+                    return True
+        if suspect and crisp*2 > edges:
+            return True
+        # Trace the weak fringe along this face in both directions.
+        # Its normal may move by up to one pixel per pixel of travel
+        # on a diagonal. Other faces cannot certify a sustained band.
+        for contour, span in ((fringe, 2), (hairline, 4)):
+            for a, b in contour:
+                if all(any((a+dy*t+dx*i, b+dx*t+dy*i) in contour
+                           for t in (sign*span, sign*(span+1)) for i in range(-abs(t), abs(t)+1))
+                       for sign in (-1, 1)):
+                    return True
+    return False
 
 
 def _measure(image, target, pad_x, pad_y, margin):
@@ -391,47 +528,96 @@ def _measure(image, target, pad_x, pad_y, margin):
     pixels = image.load()
     width, height = image.size
     left, top, right, bottom = zip(*boxes)
+    if any(not (0 <= l < r <= width and 0 <= t < b <= height) for l, t, r, b in boxes):
+        return result
     region = (max(0, min(left)-pad_x), max(0, min(top)-pad_y),
               min(width, max(right)+pad_x), min(height, max(bottom)+pad_y))
-    _, y0, _, y1 = region
-    core = _ink_core(pixels, ink, region)
-    if not core:
+    strokes, exact = _ink_masks(pixels, ink, region)
+    if exact is None:
+        return _sample_mask(image, target, region, strokes, pad_x, pad_y, margin)
+    for mask in (exact, strokes):
+        sample = _sample_mask(image, target, region, mask, pad_x, pad_y, margin)
+        if sample["status"] == "auto_failed":
+            return sample
+    return result
+
+
+def _sample_mask(image, target, region, components, pad_x, pad_y, margin):
+    result = dict(target, status="manual_review")
+    boxes, ink = target["glyph_boxes"], target["foreground"]
+    pixels = image.load()
+    width, height = image.size
+    x0, y0, x1, y1 = region
+    left = min(box[0] for box in boxes)
+    right = max(box[2] for box in boxes)
+    strokes = []
+    for stroke in components:
+        if any(y in (y0, y1-1) for _, y in stroke):
+            return result
+        # A stroke on the last searchable column can still be a real
+        # glyph. Inspect one pixel beyond it before deciding ownership.
+        for edge, outside in ((x0, x0-1), (x1-1, x1)):
+            edge_rows = [y for x, y in stroke if x == edge]
+            if not edge_rows:
+                continue
+            if not 0 <= outside < width or any(math.dist(pixels[outside, y], ink) <= 24 for y in edge_rows):
+                return result
+        if not _on_separate_strip(pixels, stroke, region, left, right, width):
+            strokes.append(stroke)
+    if not strokes:
         return result
+    core = set().union(*strokes)
+    # A connected speck can have opposed edges in both axes. At least
+    # one stroke must span a meaningful part of each nominal glyph.
+    spans = {}
+    for stroke in strokes:
+        xs, ys = zip(*stroke)
+        span = max(max(xs)-min(xs), max(ys)-min(ys)) + 1
+        spans.update(dict.fromkeys(stroke, span))
     columns = defaultdict(list)
     for x, y in core:
         edges = {}
         for direction, point, bg in _patches(pixels, (0, 0, width, height), x, y):
-            if bg != pixels[x, y] and point not in core:
+            if bg != pixels[x, y] and _background_patch(pixels, image.size, core, direction, point):
                 edges[direction] = (_ratio(pixels[x, y], bg), (x, y), point)
         if edges:
             columns[x].append((y, edges))
 
-    # Use only complete strokes inside the closest consistent registration.
+    # Account for every stroke, including detached marks in the drift
+    # allowance. A nearest partial registration can omit the weakest ink.
+    evidence = {(x, y) for x in columns for y, _ in columns[x]}
+    if any(stroke.isdisjoint(evidence) for stroke in strokes):
+        return result
     # A line spanning cells, a panel edge or a clipped stroke is ambiguous.
     for shift in sorted(range(-pad_x, pad_x+1), key=abs):
         samples = []
+        covered = set()
         for l, t, r, b in boxes:
+            minimum_span = max(5, min(r-l, b-t)/3)
             l, r = l+shift, r+shift
             t, b = max(y0, t-pad_y), min(y1, b+pad_y)
             if any((x, y) in core and (x+1, y) in core
                    for x in (l-1, r-1) for y in range(t, b)):
                 break
-            if any((x, y) in core for x in range(l, r) for y in (t, b-1)):
-                break
             points = [(x, y, edges) for x in range(l, r)
                       for y, edges in columns.get(x, ()) if t <= y < b]
             directions = {d for _, _, edges in points for d in edges}
-            if (len(points) < 3 or len({x for x, _, _ in points}) < 2
+            if (len(points) < 3 or not any(spans[x, y] >= minimum_span for x, y, _ in points)
+                    or len({x for x, _, _ in points}) < 2
                     or len({y for _, y, _ in points}) < 2
                     or not any((-dx, -dy) in directions for dx, dy in directions)):
                 break
+            covered.update((x, y) for x, y, _ in points)
             samples.extend(sample for _, _, edges in points for sample in edges.values())
         else:
+            if covered != evidence:
+                continue
             worst, fg, bg = min(samples)
             result.update(measured_min_ratio=worst, fg=list(fg), bg=list(bg), offset_x=shift)
             if worst < target["minimum"]:
                 result.update(status="auto_failed")
-            elif worst >= target["minimum"] + margin:
+            elif worst >= target["minimum"] + margin and not _weak_surround(
+                    pixels, image.size, core, ink, target["minimum"]):
                 result.update(status="auto_verified")
             break
     return result

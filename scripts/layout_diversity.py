@@ -6,6 +6,7 @@ import re
 from lxml import etree
 
 from scripts.contract_checks import library_root
+from scripts.project_io import local
 
 
 def template_warnings(path, outline, templates_root=None):
@@ -51,9 +52,7 @@ def _geometry(folder, filename):
     if not isinstance(filename, str) or not re.fullmatch(r"[^/\\:]+\.svg", filename):
         return None
     try:
-        source = (folder / filename).resolve()
-        if source.parent != folder.resolve():
-            return None
+        source = local(folder / filename)
         root = etree.parse(str(source), etree.XMLParser(resolve_entities=False)).getroot()
         _, _, w, h = map(float, root.get("viewBox", "").replace(",", " ").split())
         lines = [(float(l.get("x1", 0))/w, float(l.get("y1", 0))/h,

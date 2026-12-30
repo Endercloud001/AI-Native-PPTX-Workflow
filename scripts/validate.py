@@ -143,7 +143,7 @@ def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[di
         return []
     from scripts.layout_diversity import layout_warnings, template_warnings
     plan = optional_plan(outline if outline is not None else path.parent / "02_outline.json") or {}
-    outline_slides = plan.get("slides")
+    outline_slides = plan.get("slides") if isinstance(plan.get("slides"), list) else []
     warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
     if data.get("schema_version") == "1.3":
         from scripts.density import deck_homogeneity_warnings

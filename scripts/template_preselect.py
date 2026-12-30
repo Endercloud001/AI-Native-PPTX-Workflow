@@ -142,7 +142,9 @@ def preselect(templates_root: Path, request: dict, calibration_paths=(), *, prob
                                                         kind == "vertical_columns")
                         capacity = columns * chars
                         title = request.get("action_title", "")
-                        if title and "code" not in row:
+                        if "code" not in row and capacity <= 0:
+                            row.update(code="TITLE_CAPACITY", reason="目录标题槽无法容纳文字，需调整槽位或字号。")
+                        elif title and "code" not in row:
                             if kind == "vertical_columns":
                                 if problem := vertical_title_problem(title, columns, chars):
                                     row.update(code="TITLE_CAPACITY", reason=problem)

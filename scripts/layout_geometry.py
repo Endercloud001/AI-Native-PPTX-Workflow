@@ -89,7 +89,7 @@ def _transform(rect, expression):
     return min(x, x + w), min(y, y + h), abs(w), abs(h)
 
 
-def _read_svg(path):
+def _read_svg(path, *, infer_grid=False):
     parser = etree.XMLParser(resolve_entities=False, no_network=True)
     tree = etree.parse(str(path), parser)
     root = tree.getroot()
@@ -107,7 +107,9 @@ def _read_svg(path):
             chain.append(ancestor)
             ancestor = ancestor.getparent()
         block = next((e.get("data-block-id") for e in chain if e.get("data-block-id")), None)
-        if block:
+        if infer_grid and not block:
+            block = len(blocks)  # Unmarked shapes have no string ID.
+        if block is not None:
             properties = [_properties(elem) for elem in chain]
             if not _painted(chain, properties):
                 continue

@@ -393,9 +393,20 @@ def _window_image(hwnd):
         win32gui.DeleteObject(bitmap.GetHandle())
 
 
+_SHOW_START = 2.5
+_SHOW_ADVANCE = 1.25
+_SETTLE_LIMIT = 1.5
+
+
+def playback_wait(steps):
+    """Budget each page's initial frame and every click in the staged show."""
+    frames = len(steps) + sum(steps)
+    return _SHOW_START + max(0, frames-1)*_SHOW_ADVANCE + frames*_SETTLE_LIMIT
+
+
 def _stable_frame(capture, last_frame=None):
     """Wait for toolbar fade, retaining every pixel of the latest full frame."""
-    deadline = time.monotonic() + 1.5
+    deadline = time.monotonic() + _SETTLE_LIMIT
     previous = capture()
     changed = False
     for _ in range(3):
@@ -452,7 +463,7 @@ def _capture_show(deck, source, root, steps):
         show = settings.Run()
     times = []
     try:
-        time.sleep(2.5)
+        time.sleep(_SHOW_START)
         with _operation("View"):
             view = show.View
         with _operation("Window"):
@@ -463,7 +474,7 @@ def _capture_show(deck, source, root, steps):
                 if times:
                     with _operation(f"Next page={index} click={k}"):
                         view.Next()
-                    time.sleep(1.25)
+                    time.sleep(_SHOW_ADVANCE)
                 with _operation(f"Verify page={index} click={k}"):
                     unexpected = (view.Slide.SlideIndex != index or windows() - before != {hwnd}
                                   or source.stem.casefold() not in show.Presentation.Name.casefold())

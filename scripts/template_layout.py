@@ -445,7 +445,7 @@ def title_capacity(slot, size, vertical):
     w, h = width-left-right, height-top-bottom
     if vertical:
         return int(w/(size*1.5)), int(h/(size*1.15))
-    return 1, int(w/size)
+    return 1, int(w/size) if h >= size else 0
 
 
 def vertical_title_problem(text, columns, rows):

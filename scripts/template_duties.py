@@ -74,23 +74,22 @@ def select_pilot(outline, selected=None, *, deck=None):
                 if "竖排" in feature or "vertical_columns" in feature or "vertical-rl" in feature
                 for n in duty["target_slides"]}
     if deck is not None and selected is None:
-        from scripts.project_io import read
         from scripts.template_layout import vertical_slot
         for duty in rows:
             if duty.get("role") != "structure" or not duty.get("calibration"):
                 continue
             try:
-                verify_source(deck, duty)
-                layout = read(deck / duty["calibration"])["layout"]
-                if layout.get("skeleton_kind") == "vertical_columns" and vertical_slot(layout):
+                _, calibration = _checked_source(deck, duty)
+                if vertical_slot(calibration["layout"]):
                     vertical.update(duty["target_slides"])
-            except (KeyError, OSError, TypeError, ValueError):
+            except (KeyError, OSError, SyntaxError, TypeError, ValueError):
                 continue  # Source validation reports stale or missing calibration separately.
     for page in outline["slides"]:
         n = page["slide_number"]
         if page.get("page_type") == "toc" or n in vertical:
             risk[n] = (2, len(page.get("required_claims", [])))
-        elif risk[n][0] and page.get("page_type") in {"data_chart", "comparison", "timeline"}:
+        elif risk[n][0] and (page.get("page_type") in {"data_chart", "comparison", "timeline"}
+                             or page.get("visual_intent") in {"chart", "diagram", "table", "icon_grid"}):
             risk[n] = (2, risk[n][1])
     manual = selected is not None
     if not manual:
@@ -170,12 +169,17 @@ def diff(old_outline, new_outline):
 
 def verify_source(deck, duty):
     """Return a checked original page path, including a fresh digest of its local images."""
+    return _checked_source(deck, duty)[0]
+
+
+def _checked_source(deck, duty):
     from scripts.project_io import read
     from scripts.template_layout import _page, _template, verify_calibration
 
     root = library_root(deck)
     source = duty["source"]
     directory = _template(root, source["template_id"])
+    data = None
     if "calibration" in duty:
         path = deck / duty["calibration"]
         if not path.resolve().is_relative_to((deck / "01_sources").absolute()):
@@ -190,7 +194,7 @@ def verify_source(deck, duty):
             raise ValueError("Original page or media changed; repeat preselection")
     if "reference_export" in duty:
         reference_package(deck, duty)
-    return directory / source["template_layout_ref"]
+    return directory / source["template_layout_ref"], data
 
 
 def reference_package(deck, duty):

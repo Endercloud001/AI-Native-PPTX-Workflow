@@ -64,3 +64,31 @@ def test_previous_frame_only_shortens_wait_and_never_replaces_new_content(monkey
     images = [frame(0) for _ in range(4)]
     assert _stable_frame(iter(images).__next__, previous) is images[-1]
     assert images[-1].getpixel((5, 155)) == (0, 0, 0)
+
+
+def test_capture_budget_includes_each_frame_unless_explicit(tmp_path, monkeypatch, capsys):
+    from contextlib import nullcontext
+    from pptx import Presentation
+    from scripts import render_qa
+
+    path = tmp_path / "long.pptx"
+    package = Presentation()
+    for _ in range(50):
+        package.slides.add_slide(package.slide_layouts[6])
+    package.save(path)
+    monkeypatch.setattr(render_qa, "exclusive", lambda *a, **kw: nullcontext())
+    monkeypatch.setattr("scripts.fulfillment.targets", lambda *a: [[{}]] + [[] for _ in range(49)])
+    seen = []
+    def observe(engine, source, pages, width, height, timeout, **kwargs):
+        seen.append((timeout, kwargs.get("steps")))
+        raise TimeoutError("observed deadline")
+    monkeypatch.setattr("scripts.page_export.render_com", observe)
+    for flags in ([], ["--capture-steps", "--timeout", "120"],
+                  ["--capture-steps", "--timeout", "5.5"], ["--capture-steps"]):
+        assert render_qa.main([str(path), "--renderer", "wps", *flags]) == 1
+        assert "observed deadline" in capsys.readouterr().err
+    assert seen[0] == (120, None)
+    assert [t for t, _ in seen[1:3]] == [120, 5.5]
+    timeout, steps = seen[-1]
+    assert len(steps) == 50 and sum(steps) == 1
+    assert timeout >= 120 + 2.5 + 50*1.25 + 51*1.5

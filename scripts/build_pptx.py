@@ -211,16 +211,20 @@ def _validate_selected_svgs(
         )
 
 
-def _vertical_title(slide, svg):
-    from xml.etree import ElementTree as ET
-    from pptx.oxml.ns import qn
+def _vertical_title(slide, plan, page):
+    from scripts.template_measure import directory_page
     from pptx.enum.text import PP_ALIGN, MSO_ANCHOR, MSO_AUTO_SIZE
-    nodes = ET.parse(svg).findall(".//{*}text[@data-writing-mode='vertical-rl']")
+    nodes = ET.parse(plan.svg_path).findall(".//{*}text[@data-writing-mode='vertical-rl']")
     if not nodes:
         return False
-    node, = nodes
-    if node.get("id") != "toc-title":
+    # Only these pages have passed the exact skeleton comparison in
+    # check_layout_svg. Body-page metadata must never relocate native text.
+    deck = plan.svg_path.parent.parent
+    if (len(nodes) != 1 or nodes[0].get("id") != "toc-title" or not page.get("duty_refs")
+            or page["layout_decision"]["mode"] != "selected"
+            or not directory_page(deck, read(deck / "02_outline.json"), page)):
         raise BuildError("Vertical writing requires a measured directory title")
+    node, = nodes
     shape, = [s for s in slide.shapes if s.name == "toc-title"]
     if shape.text != node.text:
         raise BuildError("Vertical title text changed")
@@ -237,7 +241,7 @@ def _vertical_title(slide, svg):
     return True
 
 
-def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan]) -> int:
+def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan], spec) -> int:
     """Ensure every requested speaker note is stored verbatim in its notes slide."""
     prs = Presentation(str(pptx_path))
     if len(prs.slides) != len(plans):
@@ -246,7 +250,8 @@ def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan]) -> int:
         )
     changed = False
     for plan, slide in zip(plans, prs.slides):
-        changed |= _vertical_title(slide, plan.svg_path)
+        if spec["schema_version"] == contract_versions.CANDIDATE:
+            changed |= _vertical_title(slide, plan, spec["slides"][plan.slide_number-1])
         expected = _normalize_notes(plan.speaker_notes)
         if not expected:
             continue
@@ -901,7 +906,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 f"PPTX assembly did not produce a readable file for {primary_path.name}"
             )
 
-        notes_written = _finalize_deck_notes(temp_deck, plans)
+        notes_written = _finalize_deck_notes(temp_deck, plans, spec)
         if attempt:
             attempt.package_sha256 = file_digest(temp_deck)
         try:
