@@ -362,7 +362,7 @@ def _measure(image, target, pad_x, pad_y, margin):
     width, height = image.size
     left, top, right, bottom = zip(*boxes)
     worst = math.inf
-    sampled = set()
+    sampled = defaultdict(set)
     for y in range(max(0, min(top)-pad_y), min(height, max(bottom)+pad_y)):
         for x in range(max(0, min(left)-pad_x), min(width, max(right)+pad_x)):
             fg = pixels[x, y]
@@ -378,7 +378,7 @@ def _measure(image, target, pad_x, pad_y, margin):
                     for a, b in ((dx,dy), (dy,dx), (dx+dy,dx+dy))
                 ):
                     continue
-                sampled.add((x, y))
+                sampled[x, y].add((dx, dy))
                 ratio = _ratio(fg, bg)
                 if ratio < worst:
                     worst = ratio
@@ -388,15 +388,25 @@ def _measure(image, target, pad_x, pad_y, margin):
     if worst < target["minimum"]:
         return dict(result, status="auto_failed")
     if worst >= target["minimum"] + margin:
-        # Require distinct local stroke evidence in every nonblank cell.
-        for l, t, r, b in boxes:
-            local = sorted((p for p in sampled if l-pad_x <= p[0] < r+pad_x
-                            and t-pad_y <= p[1] < b+pad_y),
-                           key=lambda p: (abs(2*p[0]-l-r), p))
-            if len(local) < 3:
-                return result
-            sampled.difference_update(local[:3])
-        result["status"] = "auto_verified"
+        # A flat panel edge can supply hundreds of matching pixels on only
+        # one side. Require opposed edges and a common drift for all cells.
+        columns = defaultdict(list)
+        for (x, y), edges in sampled.items():
+            columns[x].append((y, edges))
+        for shift in sorted(range(-pad_x, pad_x+1), key=abs):
+            for l, t, r, b in boxes:
+                directions = set()
+                count = 0
+                for x in range(l+shift, r+shift):
+                    for y, edges in columns.get(x, ()):
+                        if t-pad_y <= y < b+pad_y:
+                            directions.update(edges)
+                            count += 1
+                if count < 3 or not any((-dx,-dy) in directions for dx,dy in directions):
+                    break
+            else:
+                result.update(status="auto_verified", offset_x=shift)
+                break
     return result
 
 

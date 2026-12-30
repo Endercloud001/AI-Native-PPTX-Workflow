@@ -75,3 +75,12 @@ def test_staged_host_png_and_registered_replay(candidate, monkeypatch, gray):
             check_render(candidate, report)
     else:
         check_render(candidate, report)
+
+
+def test_one_sided_panel_edge_is_not_glyph_evidence(tmp_path):
+    path = tmp_path / "edge.png"
+    im = Image.new("RGB", (80,60), "white")
+    ImageDraw.Draw(im).rectangle((0,0,30,60), fill="black")
+    im.save(path)
+    target = dict(foreground=[0]*3, minimum=4.5, glyph_boxes=[[22,8,45,26]])
+    assert auto_verify_contrast(path, [target])[0]["status"] == "manual_review"
