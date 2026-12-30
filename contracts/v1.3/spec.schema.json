@@ -268,6 +268,15 @@
                 "type": "string",
                 "pattern": "\\S"
               },
+              "semantic_override": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["reason", "preserve_visual_genes"],
+                "properties": {
+                  "reason": {"type": "string", "pattern": "\\S"},
+                  "preserve_visual_genes": {"const": true}
+                }
+              },
               "assignments": {
                 "type": "object",
                 "additionalProperties": {
@@ -379,6 +388,9 @@
                       "time_range": {
                         "type": "string"
                       },
+                      "category_tags": {"type": "array", "items": {"type": "string", "pattern": "\\S"}},
+                      "visible_conditions": {"type": "array", "minItems": 1, "items": {"type": "string", "pattern": "\\S"}},
+                      "condition_scope": {"enum": ["slide", "section_once", "deck_once"], "default": "slide"},
                       "limitations": {
                         "type": "array",
                         "items": {

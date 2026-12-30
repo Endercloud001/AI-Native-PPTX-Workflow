@@ -18,6 +18,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import contract_versions
+from scripts.typeset import optical_center_y
 from scripts.outline_approval import gate1_record
 from scripts.pilot_approval import gate2_record
 from scripts.project_io import write_text, local, read
@@ -31,7 +32,17 @@ ROMAN = "ⅠⅡⅢⅣ"
 
 
 def _label(parent, name, slot, style, color, **attributes):
-    if slot["required_lines"] != 1 or slot["issues"]:
+    vertical = name == "toc-title" and slot.get("writing_mode") == "vertical-rl"
+    if vertical:
+        attributes["data-writing-mode"] = "vertical-rl"
+        from math import ceil
+        padding = list(slot["padding"])
+        rows = ceil(len(slot["text"]) / slot["required_lines"])
+        spare = max(0, slot["rect"][3]-padding[0]-padding[2]-(rows+.5)*style["size_px"])
+        padding[0] += spare/2
+        padding[2] += spare/2
+        attributes["data-padding"] = json.dumps(padding)
+    if (not vertical and slot["required_lines"] != 1) or slot["issues"]:
         raise ValueError(f"{name}: expected a single measured line")
     node = ET.SubElement(parent, SVG + "text", id=name, x=str(slot["rect"][0] + slot["padding"][3]),
                          y=str(slot["baseline"]), fill=color, **attributes,
@@ -39,6 +50,10 @@ def _label(parent, name, slot, style, color, **attributes):
                             "font-family": style["family"], "data-slot-id": slot["slot_id"],
                             "data-slot-rect": json.dumps(slot["rect"])})
     node.text = slot["text"]
+    if name == "toc-title" and not vertical:
+        _, y, _, height = slot["rect"]
+        top, _, bottom, _ = slot["padding"]
+        node.set("y", str(optical_center_y(node.text, y+top, height-top-bottom, style)))
 
 
 def title_axis(root, title_rect, body_rects):
@@ -124,7 +139,8 @@ def _assemble(deck, number):
     for i, slot in enumerate(slots, 1):
         if kind == "cross_quadrant":
             x = slot["rect"][0] + slot["padding"][3]
-            y = slot["baseline"] - 68
+            y = optical_center_y(ROMAN[i-1], slot["baseline"] - 94, 30,
+                                 {**style["body"], "size_px": 30})
             numeral = ET.SubElement(carrier, SVG + "text", id=f"number-{i}", x=str(x), y=str(y),
                                      fill=palette["accent_primary"],
                                      **{"font-family": style["body"]["family"], "font-size": "30",
@@ -144,7 +160,7 @@ def _assemble(deck, number):
             name_picture(image, f"toc-image-{i}-{index}")
         carrier.append(group)
     axis = title_axis(root, measurement["title_slot"]["rect"], [s["rect"] for s in slots])
-    if axis is not None:
+    if axis is not None and kind != "vertical_columns":
         title = root.find("./" + SVG + "text[@id='toc-title']")
         title.set("x", str(axis))
         title.set("text-anchor", "middle")
@@ -152,6 +168,19 @@ def _assemble(deck, number):
                    intersection=[640, 360] if kind == "cross_quadrant" else None,
                    reference=f"06_output/review/template-originals/{source['revision_sha256']}.svg",
                    reserved=geo["reserved"], slots=slots, title_slot=measurement["title_slot"])
+    # Replay the complete V7.0 serialization only. Never accept a mixture
+    # of baselines, arbitrary y offsets or edits to the approved geometry.
+    path = local(deck / receipt["svg"])
+    if kind != "vertical_columns" and path.is_file():
+        from copy import deepcopy
+        legacy = deepcopy(root)
+        legacy.find("./" + SVG + "text[@id='toc-title']").set("y", str(receipt["title_slot"]["baseline"]))
+        if kind == "cross_quadrant":
+            for i, slot in enumerate(slots, 1):
+                numeral = legacy.find("./" + SVG + f"text[@id='number-{i}']")
+                numeral.set("y", str(slot["baseline"] - 68))
+        if path.read_text("utf8") == ET.tostring(legacy, encoding="unicode") + "\n":
+            root = legacy
     return root, reference, receipt
 
 
@@ -258,6 +287,9 @@ def audit_directory(doc, position, approved, measurement):
         if (name not in slots or name in found or shape.text != slots[name]["text"] or shape.shape_type != 17
                 or shape.element.find(".//" + qn("p:cNvPr")).get("hidden") in {"1", "true"}):
             raise ValueError(f"TOC: unexpected native object {name}")
+        if name == "toc-title" and kind == "vertical_columns":
+            if shape.element.find(".//" + qn("a:bodyPr")).get("vert") != "eaVert":
+                raise ValueError("TOC: missing native vertical title")
         x, y, w, h = slots[name]["rect"]
         left, top, width, height = [v / 9525 for v in (shape.left, shape.top, shape.width, shape.height)]
         if not (x-1 <= left < x+w and y <= top+height/2 <= y+h and left+width <= x+w+2 and height > 0):

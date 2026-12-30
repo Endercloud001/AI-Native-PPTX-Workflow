@@ -194,3 +194,5 @@ Avoid uniform fade-on-every-slide decks: `validate.py spec` emits `MONOTONOUS_MO
 ## V6.9 execution
 
 Use a single visible text run for coincident key points and evidence. Keep comparison labels when they distinguish branches. Before dispatch inspect the contact sheet and every full-size image for clipped final characters, arrow collisions and redundant captions. Recheck unchanged pages on every round.
+
+徽章数字或色带标题可用 scripts.typeset.optical_center_y(text, box_top, box_height, style) 计算 SVG 基线。它按实际字体墨迹上下界居中，缺字库时回退到中心下方 0.35 倍字号。

@@ -244,3 +244,117 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
             errors.extend(Issue(path, field, code, message, n) for n, field, code, message
                           in check_declarations(path.parent, other, data))
     return (None if errors else data), errors
+
+
+# NFKC makes equivalent quantities comparable (e.g. ℃ becomes °C).
+# Tokenize both pages so surrounding prose never becomes part of the unit.
+_QUANTITY = re.compile(
+    r"(?<![\d.+-])[+-]?\d+(?:\.\d+)?"
+    r"(?:[%‰]|°[CF]?|[A-Za-zμΩ]+(?:/[A-Za-z]+)?|个百分点|"
+    r"(?:平方|立方)?(?:[毫微纳厘千公兆]?[秒米瓦克升吨帕焦伏安赫]|公里|小时|分钟|"
+    r"元|年|月|周|天|日|度|分|倍|人|次|个|件|组|页))?"
+)
+
+
+def _spoiler_match(phrases, visible, prompt):
+    from difflib import SequenceMatcher
+
+    quantities = set(_QUANTITY.findall(visible)) - set(_QUANTITY.findall(prompt))
+    for phrase in phrases:
+        if not re.fullmatch(r"[\u3400-\u9fff]+", phrase):
+            if phrase in quantities:
+                return phrase
+            continue
+        for text in re.findall(r"[\u3400-\u9fff]{4,}", visible):
+            overlap = SequenceMatcher(None, phrase, text, autojunk=False).find_longest_match()
+            if overlap.size >= max(4, .6 * min(len(phrase), len(text))):
+                match = phrase[overlap.a:overlap.a+overlap.size]
+                if match not in prompt:
+                    return match
+
+
+def _reveal_text(slides_dir, slide, groups):
+    from scripts.project_io import local
+    from scripts.slide_inputs import _painted_text
+    from scripts.svg_media import read_svg
+
+    number, name = slide["slide_number"], slide.get("output_svg")
+    if slides_dir is None or name not in (f"slide_{number:02}.svg", f"slide_{number:03}.svg"):
+        return {}
+    try:
+        root = read_svg(local(slides_dir / name))
+        return {node.get("id"): list(_painted_text(node)) for node in root
+                if isinstance(node.tag, str) and node.get("id") in groups}
+    except (OSError, ValueError, SyntaxError):
+        return {}  # SVG may not exist yet or be mid-edit. Remain advisory.
+
+
+def check_cross_slide_spoilers(outline, spec, *, slides_dir=None):
+    """Advisory only. Look back across at most five pages in the same chapter."""
+    from scripts.claim_evidence import _leaves, _sections
+    chapters = outline.get("slides")
+    if not isinstance(chapters, list) or not all(isinstance(p, dict) and
+            type(p.get("slide_number")) is int and isinstance(p.get("section"), str) for p in chapters):
+        return []
+    sections = _sections(outline)
+    slides = {p["slide_number"]: p for p in spec["slides"] if type(p.get("slide_number")) is int}
+    warnings, history = [], []
+    for page in chapters:
+        n = page["slide_number"]
+        slide = slides.get(n, {})
+        raw_blocks = slide.get("blocks")
+        blocks = [b for b in raw_blocks if isinstance(b, dict)] if isinstance(raw_blocks, list) else []
+        answers = list(_leaves(page.get("prediction_answers")))
+        motion = slide.get("choreography")
+        beats = motion.get("beats") if isinstance(motion, dict) else []
+        quiz = (page.get("page_type") in ("prediction", "quiz")
+                or slide.get("layout_pattern") in ("prediction", "quiz"))
+        groups = []
+        for beat in beats if isinstance(beats, list) else ():
+            if not isinstance(beat, dict):
+                continue
+            swap = beat.get("swap_in_place")
+            if (beat.get("intent") == "reveal_answer" or ((quiz or answers) and
+                    (beat.get("intent") == "reveal_conclusion" or isinstance(swap, dict)))):
+                if isinstance(swap, dict) and swap.get("in"):
+                    groups.append(swap["in"])
+                elif isinstance(beat.get("groups"), list):
+                    groups.extend(beat["groups"])
+        if answers or groups or quiz:
+            answers.extend(_leaves([page.get("reveal"), slide.get("reveal"),
+                *[b["content"].get("reveal") for b in blocks if isinstance(b.get("content"), dict)]]))
+            # Keep the prompt separate. A repeated question can share most
+            # of its wording with the answer without revealing the result.
+            initial = motion.get("stage_0_visible", []) if isinstance(motion, dict) else []
+            initial = initial if isinstance(initial, list) else []
+            rendered = _reveal_text(slides_dir, slide, groups + initial) if groups else {}
+
+            def texts(ids, *, omit=()):
+                for key in ids:
+                    if not isinstance(key, str):
+                        continue
+                    if key in rendered:
+                        yield from _leaves(rendered[key])
+                    else:
+                        yield from _leaves([b.get("content") for b in blocks if b.get("block_id") == key],
+                                           omit=omit)
+
+            prompt = "\n".join(texts(initial, omit=("reveal",)))
+            answers.extend(texts(groups))
+            if groups and not answers and not rendered:
+                # An authored answer block may precede its SVG group.
+                # Never infer answers from arbitrary unmapped content.
+                answers.extend(texts(["answer", "conclusion"]))
+            phrases = [p for a in answers for p in
+                       (*_QUANTITY.findall(a), *re.findall(r"[\u3400-\u9fff]{4,}", a))]
+            for prior, visible in history[-5:]:
+                if sections[prior] != sections[n]:
+                    continue
+                match = _spoiler_match(phrases, visible, prompt)
+                if match:
+                    warnings.append(dict(code="CROSS_SLIDE_SPOILER_WARNING", quiz_slide=n,
+                                         spoiler_slide=prior, matched_phrase=match,
+                                         message=f"Slide {prior} may reveal slide {n}: {match}"))
+        history.append((n, "\n".join(_leaves([page.get("key_points"), page.get("must_show"),
+            page.get("footer"), slide.get("footer"), *[b.get("content") for b in blocks]]))))
+    return warnings

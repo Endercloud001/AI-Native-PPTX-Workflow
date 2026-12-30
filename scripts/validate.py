@@ -87,7 +87,7 @@ def collect_outline_warnings(path, *, sources_dir=None) -> list[dict]:
     if outline_data and outline_data.get("schema_version") == versions.CANDIDATE:
         from scripts.template_duties import duties, select_pilot
         try:
-            pilot = select_pilot(outline_data) if duties(outline_data) else None
+            pilot = select_pilot(outline_data, deck=path.parent) if duties(outline_data) else None
         except (KeyError, TypeError, AttributeError, ValueError):
             pilot = None  # validate_outline reports malformed input separately.
         if pilot and pilot["next_step"] != "prepare_pilot":
@@ -143,9 +143,19 @@ def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[di
         return []
     from scripts.layout_diversity import layout_warnings, template_warnings
     plan = optional_plan(outline if outline is not None else path.parent / "02_outline.json") or {}
-    outline_slides = plan.get("slides")
+    outline_slides = plan.get("slides") if isinstance(plan.get("slides"), list) else []
     warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
     if data.get("schema_version") == "1.3":
+        from scripts.density import deck_homogeneity_warnings
+        chapters = {p.get("slide_number"): p.get("page_type") for p in outline_slides or []
+                    if isinstance(p, dict) and type(p.get("slide_number")) is int}
+        pages = [dict(p, page_type=chapters.get(p["slide_number"])) for p in slides
+                 if type(p.get("slide_number")) is int]
+        warnings.extend(dict(w, file=str(path), path="$.slides")
+                        for w in deck_homogeneity_warnings({"slides": pages}, path.parent / "04_slides"))
+        from scripts.plan_validation import check_cross_slide_spoilers
+        spoilers = check_cross_slide_spoilers(plan, data, slides_dir=path.parent / "04_slides")
+        warnings.extend(dict(w, file=str(path), path="$.slides") for w in spoilers)
         warnings.extend(layout_warnings(path, slides, plan))
         warnings.extend(template_warnings(path, plan, templates_root))
     if data.get("schema_version") == "1.3" and isinstance(data.get("theme"), dict):

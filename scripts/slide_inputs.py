@@ -42,6 +42,8 @@ def _compact(text):
 
 
 def _painted_text(node, inline=False, painted=True):
+    if not isinstance(node.tag, str):
+        return  # The parent still emits the tail of comments and processing instructions.
     tag = node.tag.rsplit("}", 1)[-1]
     if tag in {"defs", "clipPath", "metadata", "mask", "pattern", "symbol", "marker", "title", "desc"}:
         return

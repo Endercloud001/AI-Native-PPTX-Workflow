@@ -58,7 +58,7 @@ def _best_sample(pages, targets, risk):
     return best, score[0]
 
 
-def select_pilot(outline, selected=None):
+def select_pilot(outline, selected=None, *, deck=None):
     """Maximize distinct duties, then prefer high-density content, claims, fewer and earlier pages. Manual ties are valid."""
     pages = sorted(s["slide_number"] for s in outline["slides"])
     rows = duties(outline)
@@ -70,6 +70,27 @@ def select_pilot(outline, selected=None):
             if s.get("density") == "high" and s.get("page_type", "content") in
             {"content", "comparison", "data_chart", "timeline", "summary"} else (0, 0)
             for s in outline["slides"]}
+    vertical = {n for duty in rows for feature in duty.get("required_features", [])
+                if "竖排" in feature or "vertical_columns" in feature or "vertical-rl" in feature
+                for n in duty["target_slides"]}
+    if deck is not None and selected is None:
+        from scripts.template_layout import vertical_slot
+        for duty in rows:
+            if duty.get("role") != "structure" or not duty.get("calibration"):
+                continue
+            try:
+                _, calibration = _checked_source(deck, duty)
+                if vertical_slot(calibration["layout"]):
+                    vertical.update(duty["target_slides"])
+            except (KeyError, OSError, SyntaxError, TypeError, ValueError):
+                continue  # Source validation reports stale or missing calibration separately.
+    for page in outline["slides"]:
+        n = page["slide_number"]
+        if page.get("page_type") == "toc" or n in vertical:
+            risk[n] = (2, len(page.get("required_claims", [])))
+        elif risk[n][0] and (page.get("page_type") in {"data_chart", "comparison", "timeline"}
+                             or page.get("visual_intent") in {"chart", "diagram", "table", "icon_grid"}):
+            risk[n] = (2, risk[n][1])
     manual = selected is not None
     if not manual:
         selected, _ = _best_sample(pages, targets, risk)
@@ -148,12 +169,17 @@ def diff(old_outline, new_outline):
 
 def verify_source(deck, duty):
     """Return a checked original page path, including a fresh digest of its local images."""
+    return _checked_source(deck, duty)[0]
+
+
+def _checked_source(deck, duty):
     from scripts.project_io import read
     from scripts.template_layout import _page, _template, verify_calibration
 
     root = library_root(deck)
     source = duty["source"]
     directory = _template(root, source["template_id"])
+    data = None
     if "calibration" in duty:
         path = deck / duty["calibration"]
         if not path.resolve().is_relative_to((deck / "01_sources").absolute()):
@@ -168,7 +194,7 @@ def verify_source(deck, duty):
             raise ValueError("Original page or media changed; repeat preselection")
     if "reference_export" in duty:
         reference_package(deck, duty)
-    return directory / source["template_layout_ref"]
+    return directory / source["template_layout_ref"], data
 
 
 def reference_package(deck, duty):
@@ -319,6 +345,17 @@ def _check_spec(deck, outline, spec):
             yield f"slide {number}: title differs from Gate 1"
         allowed = {d["duty_id"]: d for d in duties(outline) if number in d["target_slides"]}
         refs = set(page.get("duty_refs", []))
+        decision = page.get("layout_decision", {})
+        if "semantic_override" in decision:
+            structures = [d for d in allowed.values() if d["role"] == "structure"]
+            override = decision["semantic_override"]
+            if (override.get("preserve_visual_genes") is not True or not override.get("reason", "").strip()
+                    or source_page["page_type"] in {"cover", "toc", "section_divider", "ending"}
+                    or not structures or any(d["duty_id"] not in refs or d["reuse"] != "adapted"
+                    or not d.get("reason", "").strip() or page.get("template_layout_ref") !=
+                    d["source"]["template_layout_ref"] or decision["layout_id"] != d["source"]["layout_id"]
+                    for d in structures)):
+                yield f"slide {number}: semantic_override requires approved adapted body structure"
         for key in sorted(refs - allowed.keys()):
             yield f"slide {number}: unknown or misplaced duty {key}"
         for key, duty in allowed.items():

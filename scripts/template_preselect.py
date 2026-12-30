@@ -11,7 +11,7 @@ from lxml import etree as ET
 from scripts.ppt_master_runtime import REPO_ROOT
 from scripts.project_io import write_text
 from scripts.template_layout import (
-    directory_kind, standalone_svg, _page, _read, _template, _text, _validate, calibrate, layout_canvas, rank_layouts, verify_calibration,
+    title_capacity, vertical_title_problem, directory_kind, standalone_svg, _page, _read, _template, _text, _validate, calibrate, layout_canvas, rank_layouts, verify_calibration,
 )
 
 
@@ -99,6 +99,10 @@ def preselect(templates_root: Path, request: dict, calibration_paths=(), *, prob
         return {"status": "skipped", "reason": "未指定模板，继续研究。"}
     estimate = _estimate(request)
     calibrations = [_read(path) for path in calibration_paths]
+    title_size = request.get("title_size_px", 32)
+    if type(title_size) not in (float, int) or not 0 < title_size < float("inf"):
+        raise ValueError("Expected positive title_size_px")
+    directories = []
     candidates, manual, rejected = [], [], []
     seen = set()
     for selector in sorted(selectors, key=lambda s: _text(s, "template_id")):
@@ -129,11 +133,29 @@ def preselect(templates_root: Path, request: dict, calibration_paths=(), *, prob
                         or any(layout[k] != source[k] for k in ("layout_id", "template_layout_ref"))):
                     raise ValueError("CALIBRATION: layout or canvas does not match source")
                 row = {"source": source, **_screen(request, estimate, item)}
-                if "code" not in row and layout["reading_task"] in {"toc", "directory"}:
+                if layout["reading_task"] in {"toc", "directory"}:
                     try:
                         row["skeleton_kind"] = directory_kind(
                             standalone_svg(directory / source["template_layout_ref"]), item)
+                        kind = row["skeleton_kind"]
+                        columns, chars = title_capacity(layout["title_slot"], title_size,
+                                                        kind == "vertical_columns")
+                        capacity = columns * chars
+                        title = request.get("action_title", "")
+                        if "code" not in row and capacity <= 0:
+                            row.update(code="TITLE_CAPACITY", reason="目录标题槽无法容纳文字，需调整槽位或字号。")
+                        elif title and "code" not in row:
+                            if kind == "vertical_columns":
+                                if problem := vertical_title_problem(title, columns, chars):
+                                    row.update(code="TITLE_CAPACITY", reason=problem)
+                            elif len(title) > capacity:
+                                row.update(code="TITLE_CAPACITY", reason="目录标题超过预计容量，需调整槽位或字号。")
+                        directories.append(dict(source=source, kind="custom" if kind == "generic" else kind,
+                                                slots=len(layout["slots"]), title_columns=columns,
+                                                title_capacity=capacity, compatible="code" not in row,
+                                                reason=row.get("reason", "")))
                     except ValueError as exc:
+                        directories.append(dict(source=source, kind="custom", compatible=False, reason=str(exc)))
                         row.update(code="TOC_GEOMETRY", reason=str(exc))
                 (rejected if "code" in row else candidates).append(row)
         if not found:
@@ -152,7 +174,7 @@ def preselect(templates_root: Path, request: dict, calibration_paths=(), *, prob
     return {"status": "ready_for_trial" if candidates else "uncalibrated" if manual else "no_match",
             "preferred": candidates[0] if candidates else None,
             "alternative": candidates[1] if len(candidates) > 1 else None,
-            "manual": manual, "rejected": rejected}
+            "directory_compatibility": directories, "manual": manual, "rejected": rejected}
 
 
 def _draft(root, name, key, task, relation):

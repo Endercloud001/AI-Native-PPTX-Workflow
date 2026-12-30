@@ -74,3 +74,8 @@
 ```powershell
 .\.venv\Scripts\python.exe -m pytest tests/test_v6_duties.py -q
 ```
+
+仅在 Stage 2 按 scenario 试读大纲，以下提示不进入逐页独审。
+- training（教程、工作坊）用一次实操串起输入、判断和产物。
+- executive_review 将待决事项与结论放到证据前面。
+- live_talk（技术分享）用一个反例交代适用边界与取舍。

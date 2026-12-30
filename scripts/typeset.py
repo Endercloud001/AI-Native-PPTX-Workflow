@@ -83,6 +83,16 @@ def _face(style):
     return None
 
 
+def optical_center_y(text: str, box_top: float, box_height: float, style: dict) -> float:
+    """Return the SVG baseline that centers measured ink in the supplied box."""
+    center = box_top + box_height / 2
+    font = _face({"weight": 400, **style})
+    if font is None:
+        return center + style["size_px"] * .35
+    _, top, _, bottom = font.getbbox(text, anchor="ls")
+    return center - (top + bottom) / 2
+
+
 def _style(request):
     data = request.get("typography", {})
     if not isinstance(data, dict) or data.keys() - {"family", "size_px", "weight", "line_height_px"}:

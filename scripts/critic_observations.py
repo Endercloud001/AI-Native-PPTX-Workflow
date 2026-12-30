@@ -206,11 +206,15 @@ def followup(deck, packet, event, stage):
 
 def _inspect(deck, packet, event):
     path = receipt_path(deck, packet)
+    friction = None
     errors, pages, findings, clarifies, violations = [], [], [], [], []
     try:
         body = json.loads(event["text"], object_pairs_hook=_unique_keys, parse_constant=_invalid_constant)
         if not isinstance(body, dict) or not isinstance(body.get("pages"), list):
             raise ValueError("Expected an array of original pages")
+        friction = body.get("overall_visual_friction")
+        if friction is not None and not isinstance(friction, str):
+            raise ValueError("overall_visual_friction must be a string")
         pages = body["pages"]
         clarifies = body.get("clarifies", [])
         if not isinstance(clarifies, list) or not all(
@@ -274,6 +278,8 @@ def _inspect(deck, packet, event):
                 original_pngs={str(n): page["png_sha256"] for n, page in expected.items()}, clarifies=clarifies,
                 raw_path=path.relative_to(deck).as_posix(), pages=pages, findings=findings,
                 errors=errors, status="pending_organization" if errors else "ready")
+    if isinstance(friction, str):
+        result["overall_visual_friction"] = friction
     result["provenance"] = event.get("provenance", "legacy_unverified"
                                      if event.get("channel") == "local" else "signed")
     result["read_audit"] = event.get("read_audit", {"status": "unknown"})

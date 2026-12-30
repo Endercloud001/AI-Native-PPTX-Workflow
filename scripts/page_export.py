@@ -393,6 +393,51 @@ def _window_image(hwnd):
         win32gui.DeleteObject(bitmap.GetHandle())
 
 
+_SHOW_START = 2.5
+_SHOW_ADVANCE = 1.25
+_SETTLE_LIMIT = 1.5
+
+
+def playback_wait(steps):
+    """Budget each page's initial frame and every click in the staged show."""
+    frames = len(steps) + sum(steps)
+    return _SHOW_START + max(0, frames-1)*_SHOW_ADVANCE + frames*_SETTLE_LIMIT
+
+
+def _stable_frame(capture, last_frame=None):
+    """Wait for toolbar fade, retaining every pixel of the latest full frame."""
+    deadline = time.monotonic() + _SETTLE_LIMIT
+    previous = capture()
+    changed = False
+    for _ in range(3):
+        interval = .25 if last_frame is not None and not changed else .4
+        if time.monotonic() + interval > deadline:
+            break
+        time.sleep(interval)
+        current = capture()
+        if current is previous:
+            return current
+        # WPS anchors controls to the 16:9 slide, above any window bars.
+        # Stationary controls can persist across several samples. Only
+        # shorten the wait after a transition, or when the preceding
+        # click already showed the same region. Never reuse its pixels.
+        width, height = current.size
+        sw, sh = min(width, height*16/9), min(height, width*9/16)
+        left, bottom = round((width-sw)/2), round((height+sh)/2)
+        scale = max(1, sw/1280)
+        roi = (left, max(0, bottom-round(90*scale)), min(width, left+round(240*scale)), bottom)
+        corner = current.crop(roi).tobytes()
+        if current.size != previous.size or corner != previous.crop(roi).tobytes():
+            changed = True
+        elif changed or (last_frame is not None and last_frame.size == current.size
+                         and corner == last_frame.crop(roi).tobytes()):
+            return current
+        else:
+            last_frame = None
+        previous = current
+    return previous
+
+
 def _capture_show(deck, source, root, steps):
     import ctypes
     import win32gui as gui
@@ -418,24 +463,25 @@ def _capture_show(deck, source, root, steps):
         show = settings.Run()
     times = []
     try:
-        time.sleep(2.5)
+        time.sleep(_SHOW_START)
         with _operation("View"):
             view = show.View
         with _operation("Window"):
             hwnd, = windows() - before
         for index, count in enumerate(steps, 1):
+            image = None
             for k in range(count+1):
                 if times:
                     with _operation(f"Next page={index} click={k}"):
                         view.Next()
-                    time.sleep(1.25)
+                    time.sleep(_SHOW_ADVANCE)
                 with _operation(f"Verify page={index} click={k}"):
                     unexpected = (view.Slide.SlideIndex != index or windows() - before != {hwnd}
                                   or source.stem.casefold() not in show.Presentation.Name.casefold())
                 if unexpected:
                     raise _OfficeError(f"Unexpected WPS slideshow window or slide page={index} click={k}")
                 with _operation(f"Capture page={index} click={k}"):
-                    image = _window_image(hwnd)
+                    image = _stable_frame(lambda: _window_image(hwnd), image)
                     times.append(time.monotonic_ns())
                     image.save(root / f"frame_{len(times)-1}.png")
         atomic(root / "times.json", times)

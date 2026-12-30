@@ -211,7 +211,37 @@ def _validate_selected_svgs(
         )
 
 
-def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan]) -> int:
+def _vertical_title(slide, plan, page):
+    from scripts.template_measure import directory_page
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR, MSO_AUTO_SIZE
+    nodes = ET.parse(plan.svg_path).findall(".//{*}text[@data-writing-mode='vertical-rl']")
+    if not nodes:
+        return False
+    # Only these pages have passed the exact skeleton comparison in
+    # check_layout_svg. Body-page metadata must never relocate native text.
+    deck = plan.svg_path.parent.parent
+    if (len(nodes) != 1 or nodes[0].get("id") != "toc-title" or not page.get("duty_refs")
+            or page["layout_decision"]["mode"] != "selected"
+            or not directory_page(deck, read(deck / "02_outline.json"), page)):
+        raise BuildError("Vertical writing requires a measured directory title")
+    node, = nodes
+    shape, = [s for s in slide.shapes if s.name == "toc-title"]
+    if shape.text != node.text:
+        raise BuildError("Vertical title text changed")
+    shape.left, shape.top, shape.width, shape.height = (
+        round(v*9525) for v in json.loads(node.get("data-slot-rect")))
+    frame = shape.text_frame
+    frame.margin_top, frame.margin_right, frame.margin_bottom, frame.margin_left = (
+        round(v*9525) for v in json.loads(node.get("data-padding")))
+    frame.word_wrap = True
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+    shape.element.find(".//" + qn("a:bodyPr")).set("vert", "eaVert")
+    return True
+
+
+def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan], spec) -> int:
     """Ensure every requested speaker note is stored verbatim in its notes slide."""
     prs = Presentation(str(pptx_path))
     if len(prs.slides) != len(plans):
@@ -220,6 +250,8 @@ def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan]) -> int:
         )
     changed = False
     for plan, slide in zip(plans, prs.slides):
+        if spec["schema_version"] == contract_versions.CANDIDATE:
+            changed |= _vertical_title(slide, plan, spec["slides"][plan.slide_number-1])
         expected = _normalize_notes(plan.speaker_notes)
         if not expected:
             continue
@@ -874,7 +906,7 @@ def _assemble(spec, plans, slides_dir, primary_path, backup_path, token, motion,
                 f"PPTX assembly did not produce a readable file for {primary_path.name}"
             )
 
-        notes_written = _finalize_deck_notes(temp_deck, plans)
+        notes_written = _finalize_deck_notes(temp_deck, plans, spec)
         if attempt:
             attempt.package_sha256 = file_digest(temp_deck)
         try:

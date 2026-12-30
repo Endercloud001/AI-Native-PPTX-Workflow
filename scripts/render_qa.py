@@ -20,11 +20,12 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from scripts import contract_versions as versions, render_evidence
 from scripts.page_export import (ENGINES, PROGIDS, RendererUnavailable, _owned_pid,
-                                 export_pages, render_com, render_libreoffice)
+                                 export_pages, playback_wait, render_com, render_libreoffice)
 from scripts.project_io import atomic, digest, file_digest, local, read
 from scripts.project_lock import exclusive, commit_lock
 from scripts.issue_ledger import FAILURE_MODE_SEVERITIES
 
+DEFAULT_TIMEOUT = 120
 VALID_SEVERITIES = {"P0", "P1"}
 VALID_STATUSES = ("pending_visual_review", "needs_fix", "passed")
 
@@ -94,7 +95,7 @@ def _report_pptx_path(deck, out, rendered_copy):
     return snapshot.name
 
 
-def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080, timeout=120, capture_steps=False):
+def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080, timeout=None, capture_steps=False):
     """Publish only after all pages have passed count, geometry and color checks."""
     source = Path(source).expanduser().resolve()
     directory = source.is_dir()
@@ -121,12 +122,13 @@ def render_qa(source, *, out_dir=None, renderer="auto", width=1920, height=1080,
         versions.require_current(out.parent)
     # Only another export of this QA directory waits for Office. All shared
     # commit locks are released during native conversion and host startup.
-    lease = (exclusive(project / "06_output/review/render.lock", operation="render", timeout=timeout)
+    lock_timeout = DEFAULT_TIMEOUT if timeout is None else timeout
+    lease = (exclusive(project / "06_output/review/render.lock", operation="render", timeout=lock_timeout)
              if registered else nullcontext())
     if capture_steps and renderer not in ("auto", "wps"):
         raise ValueError("--capture-steps requires WPS")
     desktop = (exclusive(Path.home() / ".cache/ppt-workflow/desktop.lock",
-                         operation="WPS playback", timeout=timeout) if capture_steps else nullcontext())
+                         operation="WPS playback", timeout=lock_timeout) if capture_steps else nullcontext())
     with desktop, lease:
         attempt = render_evidence.RenderAttempt(project, deck, out)
         try:
@@ -155,7 +157,7 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
 
     if width <= 0 or height <= 0 or width * 9 != height * 16:
         raise ValueError("Expected positive 16:9 dimensions")
-    if timeout <= 0 or not math.isfinite(timeout):
+    if timeout is not None and (timeout <= 0 or not math.isfinite(timeout)):
         raise ValueError("Expected positive finite timeout")
     version = versions.project_version(attempt.deck, report=out / "qa_report.json",
                                        default=versions.CANDIDATE if capture_steps else versions.CURRENT)
@@ -199,12 +201,18 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
             "DUPLICATE_ICON_IN_SLIDE_WARNING", "IDENTICAL_SLIDE_SHELL_WARNING",
             "REUSED_VECTOR_COMBINATION_ERROR",
             "MISSING_FONT_FACE_WARNING", "FONT_CONFLICT_SLIDE_WARNING"}]
+        if timeout is None:
+            timeout = DEFAULT_TIMEOUT + (playback_wait(options["steps"]) if capture_steps else 0)
         engine, paths, records = export_pages(copy, root, numbers, renderer, width, height, timeout,
                                               on_engine=attempt.engine, **options)
         if attempt.build:
-            from scripts.contrast import render_targets
-            for page in records:
-                page["contrast_review"] = render_targets(attempt.build, page)
+            from scripts.contrast import classify_page, render_targets
+            for page, staged_png in zip(records, paths, strict=True):
+                targets = render_targets(attempt.build, page)
+                if version == versions.CANDIDATE:
+                    page.update(classify_page(staged_png, targets))
+                else:
+                    page["contrast_review"] = targets
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(
@@ -573,7 +581,8 @@ def main(argv=None):
     parser.add_argument("--renderer", choices=["auto", *ENGINES], default="auto")
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
-    parser.add_argument("--timeout", type=float, default=120)
+    parser.add_argument("--timeout", type=float,
+                        help="Export deadline in seconds. Defaults to 120 plus scheduled playback waits.")
     parser.add_argument("--capture-steps", action="store_true")
     parser.add_argument("--record-review", action="store_true")
     parser.add_argument("--render-id")

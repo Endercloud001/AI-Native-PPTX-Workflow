@@ -158,6 +158,10 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
           },
+          "auto_contrast_checks": {
+            "type": "array",
+            "items": {"type": "object"}
+          },
           "contrast_review": {
             "type": "array",
             "items": {

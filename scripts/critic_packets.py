@@ -47,6 +47,14 @@ def _facts(deck, report, *, prepare=False, build=None, prepared=None):
 
 
 def _matches(packet, expected):
+    # Only called after _history has verified the original event chain.
+    # 653238f shipped the companion with LF or Windows CRLF. Pin both exact
+    # byte streams without changing the event, packet ID or new dispatches.
+    if packet.get("design_checklist") in (
+        ["references/design-review-checklist.md", "e9ca7fd4cc77e997794105b50a70260cdfe344102f388525dc3a229f7e1fd08a"],
+        ["references/design-review-checklist.md", "19290ed2fff96acc99b516dde9a33ae7d7c16b7b8fb43930a4a0cfaca1e30617"],
+    ):
+        expected = dict(expected, design_checklist=packet["design_checklist"])
     # Authenticated pre-companion 1.3 assignments keep their original signed shape.
     return all(k in packet and packet[k] == value for k, value in expected.items()
                if k != "design_checklist" or k in packet)
@@ -82,7 +90,10 @@ def viewer_brief(deck, packet):
     path, _ = _paths(deck, packet)
     if "design_checklist" in packet:
         viewer["attachments"]["design_checklist"] = packet["design_checklist"]
-    return dict(viewer=viewer, instructions=classification_prompt(), coordinator=dict(
+    instructions = (classification_prompt() +
+                    " 可选顶层字符串 overall_visual_friction：从目标受众第一眼看，指出最影响美感或阅读的"
+                    "一两处整体障碍，如色块压迫、版式单调或多余文本框。无则留空。")
+    return dict(viewer=viewer, instructions=instructions, coordinator=dict(
         packet_path=path.relative_to(deck).as_posix(), render_id=packet["render_id"],
         pending_ids=packet["pending_ids"], reference_sha256=packet["reference_sha256"]))
 
