@@ -431,6 +431,20 @@ def require_cross(original, reserved):
             raise ValueError(f"{name}: missing calibrated exclusion band")
 
 
+def vertical_slot(layout):
+    x, _, w, h = layout["title_slot"]["rect"]
+    return h > w and x+w <= min(slot["rect"][0] for slot in layout["slots"])
+
+
+def title_capacity(slot, size, vertical):
+    _, _, width, height = slot["rect"]
+    top, right, bottom, left = slot["padding"]
+    w, h = width-left-right, height-top-bottom
+    if vertical:
+        return int(w/(size*1.5)), int(h/(size*1.15))
+    return 1, int(w/size)
+
+
 def directory_kind(original, calibration):
     """Classify a checked original. A damaged cross cannot opt out by changing its label."""
     geo = calibration["layout"]
@@ -449,9 +463,9 @@ def directory_kind(original, calibration):
     elif len(slots) > 1 and max(x for x, *_ in slots) < min(x+w for x, _, w, _ in slots):
         if any(a[1]+a[3] > b[1] for a, b in zip(slots, slots[1:])):
             raise ValueError("TOC: strip slots must be in top-to-bottom order")
-        inferred = "list_strip"
+        inferred = "vertical_columns" if vertical_slot(geo) else "list_strip"
     else:
-        inferred = "generic"
+        inferred = "custom" if declared == "custom" else "generic"
     if declared is not None and declared != inferred:
         raise ValueError(f"TOC: declared {declared!r} conflicts with original geometry {inferred}")
     return inferred

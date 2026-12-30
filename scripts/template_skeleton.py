@@ -31,7 +31,17 @@ ROMAN = "ⅠⅡⅢⅣ"
 
 
 def _label(parent, name, slot, style, color, **attributes):
-    if slot["required_lines"] != 1 or slot["issues"]:
+    vertical = name == "toc-title" and slot.get("writing_mode") == "vertical-rl"
+    if vertical:
+        attributes["data-writing-mode"] = "vertical-rl"
+        from math import ceil
+        padding = list(slot["padding"])
+        rows = ceil(len(slot["text"]) / slot["required_lines"])
+        spare = max(0, slot["rect"][3]-padding[0]-padding[2]-(rows+.5)*style["size_px"])
+        padding[0] += spare/2
+        padding[2] += spare/2
+        attributes["data-padding"] = json.dumps(padding)
+    if (not vertical and slot["required_lines"] != 1) or slot["issues"]:
         raise ValueError(f"{name}: expected a single measured line")
     node = ET.SubElement(parent, SVG + "text", id=name, x=str(slot["rect"][0] + slot["padding"][3]),
                          y=str(slot["baseline"]), fill=color, **attributes,
@@ -144,7 +154,7 @@ def _assemble(deck, number):
             name_picture(image, f"toc-image-{i}-{index}")
         carrier.append(group)
     axis = title_axis(root, measurement["title_slot"]["rect"], [s["rect"] for s in slots])
-    if axis is not None:
+    if axis is not None and kind != "vertical_columns":
         title = root.find("./" + SVG + "text[@id='toc-title']")
         title.set("x", str(axis))
         title.set("text-anchor", "middle")
@@ -258,6 +268,9 @@ def audit_directory(doc, position, approved, measurement):
         if (name not in slots or name in found or shape.text != slots[name]["text"] or shape.shape_type != 17
                 or shape.element.find(".//" + qn("p:cNvPr")).get("hidden") in {"1", "true"}):
             raise ValueError(f"TOC: unexpected native object {name}")
+        if name == "toc-title" and kind == "vertical_columns":
+            if shape.element.find(".//" + qn("a:bodyPr")).get("vert") != "eaVert":
+                raise ValueError("TOC: missing native vertical title")
         x, y, w, h = slots[name]["rect"]
         left, top, width, height = [v / 9525 for v in (shape.left, shape.top, shape.width, shape.height)]
         if not (x-1 <= left < x+w and y <= top+height/2 <= y+h and left+width <= x+w+2 and height > 0):

@@ -211,6 +211,32 @@ def _validate_selected_svgs(
         )
 
 
+def _vertical_title(slide, svg):
+    from xml.etree import ElementTree as ET
+    from pptx.oxml.ns import qn
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR, MSO_AUTO_SIZE
+    nodes = ET.parse(svg).findall(".//{*}text[@data-writing-mode='vertical-rl']")
+    if not nodes:
+        return False
+    node, = nodes
+    if node.get("id") != "toc-title":
+        raise BuildError("Vertical writing requires a measured directory title")
+    shape, = [s for s in slide.shapes if s.name == "toc-title"]
+    if shape.text != node.text:
+        raise BuildError("Vertical title text changed")
+    shape.left, shape.top, shape.width, shape.height = (
+        round(v*9525) for v in json.loads(node.get("data-slot-rect")))
+    frame = shape.text_frame
+    frame.margin_top, frame.margin_right, frame.margin_bottom, frame.margin_left = (
+        round(v*9525) for v in json.loads(node.get("data-padding")))
+    frame.word_wrap = True
+    frame.auto_size = MSO_AUTO_SIZE.NONE
+    frame.vertical_anchor = MSO_ANCHOR.MIDDLE
+    frame.paragraphs[0].alignment = PP_ALIGN.CENTER
+    shape.element.find(".//" + qn("a:bodyPr")).set("vert", "eaVert")
+    return True
+
+
 def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan]) -> int:
     """Ensure every requested speaker note is stored verbatim in its notes slide."""
     prs = Presentation(str(pptx_path))
@@ -220,6 +246,7 @@ def _finalize_deck_notes(pptx_path: Path, plans: Sequence[SlidePlan]) -> int:
         )
     changed = False
     for plan, slide in zip(plans, prs.slides):
+        changed |= _vertical_title(slide, plan.svg_path)
         expected = _normalize_notes(plan.speaker_notes)
         if not expected:
             continue

@@ -70,6 +70,12 @@ def select_pilot(outline, selected=None):
             if s.get("density") == "high" and s.get("page_type", "content") in
             {"content", "comparison", "data_chart", "timeline", "summary"} else (0, 0)
             for s in outline["slides"]}
+    for page in outline["slides"]:
+        n = page["slide_number"]
+        if page.get("page_type") == "toc" or "竖排" in str(page.get("visual_intent", "")):
+            risk[n] = (2, len(page.get("required_claims", [])))
+        elif risk[n][0] and page.get("page_type") in {"data_chart", "comparison", "timeline"}:
+            risk[n] = (2, risk[n][1])
     manual = selected is not None
     if not manual:
         selected, _ = _best_sample(pages, targets, risk)
@@ -319,6 +325,17 @@ def _check_spec(deck, outline, spec):
             yield f"slide {number}: title differs from Gate 1"
         allowed = {d["duty_id"]: d for d in duties(outline) if number in d["target_slides"]}
         refs = set(page.get("duty_refs", []))
+        decision = page.get("layout_decision", {})
+        if "semantic_override" in decision:
+            structures = [d for d in allowed.values() if d["role"] == "structure"]
+            override = decision["semantic_override"]
+            if (override.get("preserve_visual_genes") is not True or not override.get("reason", "").strip()
+                    or source_page["page_type"] in {"cover", "toc", "section_divider", "ending"}
+                    or not structures or any(d["duty_id"] not in refs or d["reuse"] != "adapted"
+                    or not d.get("reason", "").strip() or page.get("template_layout_ref") !=
+                    d["source"]["template_layout_ref"] or decision["layout_id"] != d["source"]["layout_id"]
+                    for d in structures)):
+                yield f"slide {number}: semantic_override requires approved adapted body structure"
         for key in sorted(refs - allowed.keys()):
             yield f"slide {number}: unknown or misplaced duty {key}"
         for key, duty in allowed.items():

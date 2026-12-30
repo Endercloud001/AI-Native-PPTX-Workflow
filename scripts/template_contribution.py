@@ -196,6 +196,8 @@ def _layout_result(deck, page, duty, slide, marker, order):
             unknown = True
         elif _difference(_normalized(slot["rect"], size), boxes[block]):
             if duty["reuse"] == "adapted":
+                if page.get("layout_decision", {}).get("semantic_override"):
+                    return "review", "SEMANTIC_OVERRIDE"
                 return "review", "ADAPTED_GEOMETRY"
             raise ValueError(f"LAYOUT_DRIFT: slot {key} block {block}")
     # Even exact rectangles do not prove reading order, a retained symbol or timing.
@@ -343,6 +345,28 @@ def _page(originals, page, index, native, known, brand):
     return dict(slide_number=number, duties=rows), list(dict.fromkeys(errors))
 
 
+def _override_style(root, theme, canvas):
+    from scripts.layout_geometry import _properties
+    from scripts.typeset import role_font
+    from scripts.ppt_master_runtime import _split_font_stack
+
+    palette = {v.lower() for v in theme["palette"].values() if isinstance(v, str)}
+    for node in root.iter("{*}text", "{*}tspan"):
+        props = {}
+        for element in reversed([node, *node.iterancestors()]):
+            props.update(_properties(element))
+        role = "heading" if props.get("data-text-role") == "title" else "body"
+        families = _split_font_stack(role_font(theme["fonts"], role, "".join(node.itertext())))
+        actual = _split_font_stack(props.get("font-family", ""))
+        if not actual or actual[0].casefold() not in {f.casefold() for f in families}:
+            yield f"semantic_override: changed {role} font"
+        if props.get("fill", "").lower() not in palette:
+            yield "semantic_override: text outside approved palette"
+        for axis, limit in zip(("x", "y"), layout_canvas(canvas)):
+            if axis in node.attrib and not 0 <= float(node.get(axis).removesuffix("px")) <= limit:
+                yield "semantic_override: text outside canvas"
+
+
 def audit_contributions(deck, *, package=None, numbers=None):
     """Return page-local evidence only. A structural comparison still needs review."""
     deck = Path(deck).resolve()
@@ -377,6 +401,9 @@ def audit_contributions(deck, *, package=None, numbers=None):
     for n in numbers:
         try:
             page, issues = _page(originals, pages[n], index, native.get(n), known, brand)
+            if pages[n].get("layout_decision", {}).get("semantic_override"):
+                svg = _svg(local(deck / "04_slides" / pages[n]["output_svg"]))
+                issues.extend(_override_style(svg, spec["theme"], spec["canvas"]))
             output.append(page)
             errors.extend(f"slide {n} {message}" for message in issues)
         except (OSError, ValueError, etree.XMLSyntaxError) as exc:
