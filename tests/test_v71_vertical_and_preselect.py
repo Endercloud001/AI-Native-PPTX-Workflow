@@ -67,3 +67,39 @@ def test_override_respects_duties():
     assert len(list(_override_style(root, theme, canvas))) == 2
     duty["reuse"] = "exact"
     assert list(_check_spec(None,o,s))
+
+
+def test_approved_body_override_validates_and_keeps_measurement(tmp_path, outline, spec, upstream, capsys):
+    from scripts.validate import validate_spec
+    from scripts.template_contribution import audit_contributions
+
+    def prepare(deck, outline, spec):
+        outline["slides"][1]["page_type"] = "content"
+        outline["slides"][1]["speaker_notes_hint"] = "[NO_EXTERNAL_SOURCE]"
+        strategy = outline["visual_strategy"]
+        strategy["template_mode"] = "template_fusion"
+        strategy["template_duties"][0].update(reuse="adapted", reason="四章构成循环",
+                                               required_features=["四个节点"])
+        spec["slides"][1].pop("template_elements")
+
+    deck = make_skeleton_toc(tmp_path, outline, spec, upstream, capsys, prepare=prepare)
+    path = deck / "03_spec.json"
+    data = a.read(path)
+    page = data["slides"][1]
+    page["layout_decision"]["semantic_override"] = dict(reason="循环修订", preserve_visual_genes=True)
+    a.atomic(path, data)
+    assert not validate_spec(path, outline=deck / "02_outline.json", check_templates=True)
+    svg = deck / "04_slides" / page["output_svg"]
+    labels = "".join(f'<text x="{200+100*i}" y="200" data-block-id="b{i}">{p}</text>'
+                     for i,p in enumerate(outline["slides"][1]["key_points"], 1))
+    markup = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" '
+              'data-duty-id="toc" data-template-layout="试点/layouts/layout_15.svg" '
+              'font-family="Microsoft YaHei" fill="#132D46">'
+              '<path d="M250 250 Q450 400 650 250 Z" fill="#19617D"/>' + labels + '</svg>')
+    svg.write_text(markup, "utf8")
+    assert not audit_contributions(deck, numbers=[2])["errors"]
+    svg.write_text(markup.replace("#132D46", "#000123"), "utf8")
+    assert audit_contributions(deck, numbers=[2])["errors"]
+    data["theme"]["fonts"]["heading"] = "Arial"
+    a.atomic(path, data)
+    assert validate_spec(path, outline=deck / "02_outline.json", check_templates=True)
