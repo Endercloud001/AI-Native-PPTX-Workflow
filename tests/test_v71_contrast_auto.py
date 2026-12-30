@@ -84,3 +84,70 @@ def test_one_sided_panel_edge_is_not_glyph_evidence(tmp_path):
     im.save(path)
     target = dict(foreground=[0]*3, minimum=4.5, glyph_boxes=[[22,8,45,26]])
     assert auto_verify_contrast(path, [target])[0]["status"] == "manual_review"
+
+
+@pytest.mark.parametrize("height", [1, 15])
+def test_cross_cell_decoration_is_not_text(tmp_path, height):
+    path = tmp_path / "line.png"
+    im = Image.new("RGB", (80, 40), "white")
+    ImageDraw.Draw(im).rectangle((0, 12, 79, 11 + height), fill="black")
+    im.save(path)
+    boxes = [[x, 8, x+15, 30] for x in (10, 25, 40, 55)]
+    target = dict(foreground=[0]*3, minimum=4.5, glyph_boxes=boxes)
+    assert auto_verify_contrast(path, [target])[0]["status"] == "manual_review"
+
+
+def test_both_sides_of_ink_include_near_black_background(tmp_path):
+    path = tmp_path / "near.png"
+    im = Image.new("RGB", (60, 40), "white")
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((0, 0, 24, 39), fill=(10,)*3)
+    draw.rectangle((25, 8, 29, 30), fill="black")
+    im.save(path)
+    target = dict(issue_id="near", foreground=[0]*3, minimum=4.5, glyph_boxes=[[18,5,36,34]])
+    result, = auto_verify_contrast(path, [target])
+    assert result["status"] == "auto_failed"
+    assert result["measured_min_ratio"] == pytest.approx(1.06, abs=.01)
+    with pytest.raises(ValueError, match="FM-04"):
+        verify_auto_page(path, dict(auto_contrast_checks=[result], contrast_review=[]), [target])
+
+
+@pytest.mark.parametrize("panel", [True, False])
+def test_unrelated_edges_cannot_fail_contrast(tmp_path, panel):
+    path = tmp_path / "decor.png"
+    im = Image.new("RGB", (80, 60), (100,)*3 if panel else "white")
+    draw = ImageDraw.Draw(im)
+    if panel:
+        draw.rectangle((0, 0, 30, 59), fill="black")
+        box = [22,8,45,26]
+    else:
+        draw.rectangle((20,8,25,28), fill="black")
+        draw.rectangle((7,2,13,34), fill=(90,)*3)
+        draw.rectangle((8,10,9,26), fill="black")
+        box = [14,5,34,32]
+    im.save(path)
+    target = dict(foreground=[0]*3, minimum=4.5, glyph_boxes=[box])
+    assert auto_verify_contrast(path, [target])[0]["status"] == ("manual_review" if panel else "auto_verified")
+
+
+def test_nearest_colour_in_one_stroke_cannot_hide_a_weaker_stroke(tmp_path):
+    path = tmp_path / "strokes.png"
+    im = Image.new("RGB", (80, 40), "white")
+    draw = ImageDraw.Draw(im)
+    draw.rectangle((0, 0, 26, 39), fill=(90,)*3)
+    draw.rectangle((18, 10, 21, 27), fill=(5,)*3)
+    draw.rectangle((32, 10, 35, 27), fill="black")
+    im.save(path)
+    target = dict(foreground=[0]*3, minimum=4.5, glyph_boxes=[[14,6,40,32]])
+    result, = auto_verify_contrast(path, [target])
+    assert result["status"] == "auto_failed" and result["fg"][0] <= 21
+
+
+@pytest.mark.parametrize("gray", [100, 255])
+def test_isolated_noise_cannot_substitute_for_strokes(tmp_path, gray):
+    path = tmp_path / "noise.png"
+    im = Image.new("RGB", (80, 60), (gray,)*3)
+    ImageDraw.Draw(im).point([(24, 10), (34, 15), (28, 20)], fill="black")
+    im.save(path)
+    target = dict(foreground=[0]*3, minimum=4.5, glyph_boxes=[[22,8,45,26]])
+    assert auto_verify_contrast(path, [target])[0]["status"] == "manual_review"

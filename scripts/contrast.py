@@ -260,26 +260,30 @@ def render_targets(build, page):
     return targets
 
 
+def _patches(pixels, bounds, x, y):
+    """Stable 2x2 patches two pixels beyond a stroke, inside the supplied bounds."""
+    left, top, right, bottom = bounds
+    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+        u, v = x + 2*dx, y + 2*dy
+        if not (left <= u < right and top <= v < bottom
+                and left <= u + dx + dy < right and top <= v + dx + dy < bottom):
+            continue
+        bg = pixels[u, v]
+        if all(math.dist(bg, pixels[u+a, v+b]) <= 8
+               for a, b in ((dx, dy), (dy, dx), (dx+dy, dx+dy))):
+            yield (dx, dy), (u, v), bg
+
+
 def _weak_edge(image, bounds, ink, minimum):
-    """Look on both sides of the strokes, including the side the reviewer did not sample."""
+    """Preserve the historical manual review thresholds and in-cell search."""
     left, top, right, bottom = bounds
     pixels = image.load()
     for y in range(top, bottom):
         for x in range(left, right):
-            if math.dist(pixels[x, y], ink) > 10:
-                continue
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                # A stable 2x2 background patch helps exclude anti-aliased fringe pixels.
-                u, v = x + 2 * dx, y + 2 * dy
-                if not (left <= u < right and top <= v < bottom
-                        and left <= u + dx + dy < right and top <= v + dx + dy < bottom):
-                    continue
-                bg = pixels[u, v]
-                if math.dist(ink, bg) < 18 or _ratio(ink, bg) >= minimum:
-                    continue
-                if all(math.dist(bg, pixels[u + a, v + b]) <= 8
-                       for a, b in ((dx, dy), (dy, dx), (dx + dy, dx + dy))):
-                    return u, v
+            if math.dist(pixels[x, y], ink) <= 10:
+                for _, point, bg in _patches(pixels, bounds, x, y):
+                    if math.dist(ink, bg) >= 18 and _ratio(ink, bg) < minimum:
+                        return point
     return None
 
 
@@ -353,6 +357,32 @@ def validate_contrast_review(deck, report, review):
                 _validate_target(image, target, findings[target["issue_id"]], row, decisions)
 
 
+def _ink_core(pixels, ink, region):
+    """Find the closest foreground colour separately for each connected stroke."""
+    x0, y0, x1, y1 = region
+    distances = {(x, y): d for y in range(y0, y1) for x in range(x0, x1)
+                 if (d := math.dist(pixels[x, y], ink)) <= 24}
+    core = set()
+    while distances:
+        seed, best = distances.popitem()
+        stack, nearest = [seed], [seed]
+        while stack:
+            x, y = stack.pop()
+            for point in ((x-1, y), (x+1, y), (x, y-1), (x, y+1)):
+                distance = distances.pop(point, None)
+                if distance is None:
+                    continue
+                stack.append(point)
+                if distance < best:
+                    best, nearest = distance, []
+                if distance == best:
+                    nearest.append(point)
+        # Separate specks must never pool their pixel counts to form a stroke.
+        if len(nearest) >= 3:
+            core.update(nearest)
+    return core
+
+
 def _measure(image, target, pad_x, pad_y, margin):
     boxes, ink = target["glyph_boxes"], target["foreground"]
     result = dict(target, status="manual_review")
@@ -361,52 +391,49 @@ def _measure(image, target, pad_x, pad_y, margin):
     pixels = image.load()
     width, height = image.size
     left, top, right, bottom = zip(*boxes)
-    worst = math.inf
-    sampled = defaultdict(set)
-    for y in range(max(0, min(top)-pad_y), min(height, max(bottom)+pad_y)):
-        for x in range(max(0, min(left)-pad_x), min(width, max(right)+pad_x)):
-            fg = pixels[x, y]
-            if math.dist(fg, ink) > 24:
-                continue
-            for dx, dy in ((1,0), (-1,0), (0,1), (0,-1)):
-                u, v = x+2*dx, y+2*dy
-                if not (0 <= u+dx+dy < width and 0 <= v+dx+dy < height):
-                    continue
-                bg = pixels[u, v]
-                if math.dist(bg, ink) <= 24 or not all(
-                    math.dist(bg, pixels[u+a, v+b]) <= 8
-                    for a, b in ((dx,dy), (dy,dx), (dx+dy,dx+dy))
-                ):
-                    continue
-                sampled[x, y].add((dx, dy))
-                ratio = _ratio(fg, bg)
-                if ratio < worst:
-                    worst = ratio
-                    result.update(measured_min_ratio=ratio, fg=[x,y], bg=[u,v])
-    if len(sampled) < 3:
+    region = (max(0, min(left)-pad_x), max(0, min(top)-pad_y),
+              min(width, max(right)+pad_x), min(height, max(bottom)+pad_y))
+    _, y0, _, y1 = region
+    core = _ink_core(pixels, ink, region)
+    if not core:
         return result
-    if worst < target["minimum"]:
-        return dict(result, status="auto_failed")
-    if worst >= target["minimum"] + margin:
-        # A flat panel edge can supply hundreds of matching pixels on only
-        # one side. Require opposed edges and a common drift for all cells.
-        columns = defaultdict(list)
-        for (x, y), edges in sampled.items():
+    columns = defaultdict(list)
+    for x, y in core:
+        edges = {}
+        for direction, point, bg in _patches(pixels, (0, 0, width, height), x, y):
+            if bg != pixels[x, y] and point not in core:
+                edges[direction] = (_ratio(pixels[x, y], bg), (x, y), point)
+        if edges:
             columns[x].append((y, edges))
-        for shift in sorted(range(-pad_x, pad_x+1), key=abs):
-            for l, t, r, b in boxes:
-                directions = set()
-                count = 0
-                for x in range(l+shift, r+shift):
-                    for y, edges in columns.get(x, ()):
-                        if t-pad_y <= y < b+pad_y:
-                            directions.update(edges)
-                            count += 1
-                if count < 3 or not any((-dx,-dy) in directions for dx,dy in directions):
-                    break
-            else:
-                result.update(status="auto_verified", offset_x=shift)
+
+    # Use only complete strokes inside the closest consistent registration.
+    # A line spanning cells, a panel edge or a clipped stroke is ambiguous.
+    for shift in sorted(range(-pad_x, pad_x+1), key=abs):
+        samples = []
+        for l, t, r, b in boxes:
+            l, r = l+shift, r+shift
+            t, b = max(y0, t-pad_y), min(y1, b+pad_y)
+            if any((x, y) in core and (x+1, y) in core
+                   for x in (l-1, r-1) for y in range(t, b)):
                 break
+            if any((x, y) in core for x in range(l, r) for y in (t, b-1)):
+                break
+            points = [(x, y, edges) for x in range(l, r)
+                      for y, edges in columns.get(x, ()) if t <= y < b]
+            directions = {d for _, _, edges in points for d in edges}
+            if (len(points) < 3 or len({x for x, _, _ in points}) < 2
+                    or len({y for _, y, _ in points}) < 2
+                    or not any((-dx, -dy) in directions for dx, dy in directions)):
+                break
+            samples.extend(sample for _, _, edges in points for sample in edges.values())
+        else:
+            worst, fg, bg = min(samples)
+            result.update(measured_min_ratio=worst, fg=list(fg), bg=list(bg), offset_x=shift)
+            if worst < target["minimum"]:
+                result.update(status="auto_failed")
+            elif worst >= target["minimum"] + margin:
+                result.update(status="auto_verified")
+            break
     return result
 
 
