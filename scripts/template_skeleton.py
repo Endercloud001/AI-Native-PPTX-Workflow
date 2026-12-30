@@ -18,6 +18,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import contract_versions
+from scripts.typeset import optical_center_y
 from scripts.outline_approval import gate1_record
 from scripts.pilot_approval import gate2_record
 from scripts.project_io import write_text, local, read
@@ -49,6 +50,10 @@ def _label(parent, name, slot, style, color, **attributes):
                             "font-family": style["family"], "data-slot-id": slot["slot_id"],
                             "data-slot-rect": json.dumps(slot["rect"])})
     node.text = slot["text"]
+    if name == "toc-title" and not vertical:
+        _, y, _, height = slot["rect"]
+        top, _, bottom, _ = slot["padding"]
+        node.set("y", str(optical_center_y(node.text, y+top, height-top-bottom, style)))
 
 
 def title_axis(root, title_rect, body_rects):
@@ -134,7 +139,8 @@ def _assemble(deck, number):
     for i, slot in enumerate(slots, 1):
         if kind == "cross_quadrant":
             x = slot["rect"][0] + slot["padding"][3]
-            y = slot["baseline"] - 68
+            y = optical_center_y(ROMAN[i-1], slot["baseline"] - 94, 30,
+                                 {**style["body"], "size_px": 30})
             numeral = ET.SubElement(carrier, SVG + "text", id=f"number-{i}", x=str(x), y=str(y),
                                      fill=palette["accent_primary"],
                                      **{"font-family": style["body"]["family"], "font-size": "30",

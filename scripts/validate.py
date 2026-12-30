@@ -146,6 +146,13 @@ def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[di
     outline_slides = plan.get("slides")
     warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
     if data.get("schema_version") == "1.3":
+        from scripts.density import deck_homogeneity_warnings
+        chapters = {p.get("slide_number"): p.get("page_type") for p in outline_slides or []
+                    if isinstance(p, dict) and type(p.get("slide_number")) is int}
+        pages = [dict(p, page_type=chapters.get(p["slide_number"])) for p in slides
+                 if type(p.get("slide_number")) is int]
+        warnings.extend(dict(w, file=str(path), path="$.slides")
+                        for w in deck_homogeneity_warnings({"slides": pages}, path.parent / "04_slides"))
         from scripts.plan_validation import check_cross_slide_spoilers
         warnings.extend(dict(w, file=str(path), path="$.slides") for w in check_cross_slide_spoilers(plan, data))
         warnings.extend(layout_warnings(path, slides, plan))
