@@ -244,3 +244,40 @@ def load_spec(path, *, outline=None, templates_root=ROOT / "templates", check_te
             errors.extend(Issue(path, field, code, message, n) for n, field, code, message
                           in check_declarations(path.parent, other, data))
     return (None if errors else data), errors
+
+
+def check_cross_slide_spoilers(outline, spec):
+    """Advisory only. Look back across at most five pages in the same chapter."""
+    from scripts.claim_evidence import _leaves, _sections
+    chapters = outline.get("slides")
+    if not isinstance(chapters, list) or not all(isinstance(p, dict) and
+            type(p.get("slide_number")) is int and isinstance(p.get("section"), str) for p in chapters):
+        return []
+    sections = _sections(outline)
+    slides = {p["slide_number"]: p for p in spec["slides"] if type(p.get("slide_number")) is int}
+    warnings, history = [], []
+    for page in chapters:
+        n = page["slide_number"]
+        slide = slides.get(n, {})
+        blocks = [b for b in (slide.get("blocks") or []) if isinstance(b, dict)]
+        answers = list(_leaves(page.get("prediction_answers")))
+        motion = slide.get("choreography")
+        beats = motion.get("beats") if isinstance(motion, dict) else []
+        groups = [g for b in beats or [] if isinstance(b, dict) and b.get("intent") == "reveal_answer"
+                  for g in b.get("groups", [])]
+        if answers or groups or page.get("page_type") in ("prediction", "quiz") or slide.get("layout_pattern") == "prediction":
+            answers.extend(_leaves([page.get("reveal"), slide.get("reveal"),
+                *[b.get("content") if b.get("block_id") in groups else b.get("content", {}).get("reveal")
+                  for b in blocks if isinstance(b.get("content"), dict)]]))
+            phrases = [p for a in answers for p in re.findall(r"[\u3400-\u9fff]{4,}|[+-]?\d+(?:\.\d+)?(?:%|个百分点|倍|人|次)", a)]
+            for prior, visible in history[-5:]:
+                if sections[prior] != sections[n]:
+                    continue
+                match = next((p for p in phrases if re.search(r"(?<![\d.])"+re.escape(p), visible)), None)
+                if match:
+                    warnings.append(dict(code="CROSS_SLIDE_SPOILER_WARNING", quiz_slide=n,
+                                         spoiler_slide=prior, matched_phrase=match,
+                                         message=f"Slide {prior} may reveal slide {n}: {match}"))
+        history.append((n, "\n".join(_leaves([page.get("key_points"), page.get("must_show"),
+            page.get("footer"), slide.get("footer"), *[b.get("content") for b in blocks]]))))
+    return warnings

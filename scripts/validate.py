@@ -146,6 +146,8 @@ def collect_spec_warnings(path, *, outline=None, templates_root=None) -> list[di
     outline_slides = plan.get("slides")
     warnings = _motion_warnings(path, slides, data.get("motion"), outline_slides)
     if data.get("schema_version") == "1.3":
+        from scripts.plan_validation import check_cross_slide_spoilers
+        warnings.extend(dict(w, file=str(path), path="$.slides") for w in check_cross_slide_spoilers(plan, data))
         warnings.extend(layout_warnings(path, slides, plan))
         warnings.extend(template_warnings(path, plan, templates_root))
     if data.get("schema_version") == "1.3" and isinstance(data.get("theme"), dict):

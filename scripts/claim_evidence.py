@@ -34,9 +34,16 @@ def _normalize(value):
     return re.sub(r"(?<=\d),(?=\d{3}(?:\D|$))", "", text)
 
 
-def _terms(claim):
+def _conditions(claim):
+    return claim.get("visible_conditions", claim["limitations"])
+
+
+def _terms(claim, *, local=False):
+    conditions = _conditions(claim)
+    if local and claim.get("condition_scope", "slide") != "slide":
+        conditions = []
     values = [claim["statement"], *claim["numbers"], claim["unit"],
-              claim["time_range"], *claim["limitations"]]
+              claim["time_range"], *conditions]
     return list(dict.fromkeys(x for x in values if x.strip()))
 
 
@@ -58,7 +65,7 @@ def _matches(term, text):
 def _leaves(value):
     if isinstance(value, dict):
         for key, child in value.items():
-            if key not in {"notes", "speaker_notes", "evidence"}:
+            if key not in {"notes", "speaker_notes", "evidence", "category_tags", "visible_conditions", "limitations"}:
                 yield from _leaves(child)
     elif isinstance(value, list):
         for child in value:
@@ -68,6 +75,11 @@ def _leaves(value):
 
 
 def _basis(claim, item):
+    for field in ("category_tags", "visible_conditions", "condition_scope"):
+        if field in item and field not in claim:
+            yield f"unapproved {field}"
+    if "visible_conditions" in claim and not any(x.strip() for x in _conditions(claim)):
+        yield "empty visible_conditions"
     for field, value in claim.items():
         if item.get(field) != value:
             yield f"{field} differs from the approved claim, repeat Gate 1 for changes"
@@ -100,9 +112,44 @@ def _basis(claim, item):
             yield "precision differs from the reported value"
 
 
+def _sections(outline):
+    # Repeated chapter names separated by a divider are distinct scopes.
+    sections = {}
+    previous = None
+    for page in outline["slides"]:
+        name = page.get("section", "").strip()
+        if not name or name != previous or page.get("page_type") == "section_divider":
+            start = page["slide_number"]
+        sections[page["slide_number"]] = start
+        previous = name
+    return sections
+
+
+def _shared(claim, number, sections, spec, proof=None):
+    scope = claim.get("condition_scope", "slide")
+    conditions = _conditions(claim)
+    if scope == "slide" or not conditions:
+        return None
+    for page in spec["slides"]:
+        n = page["slide_number"]
+        if scope != "deck_once" and sections.get(n) != sections[number]:
+            continue
+        for block in page["blocks"]:
+            content = list(_leaves(block["content"]))
+            if not all(any(next(_matches(c, text), None) for text in content) for c in conditions):
+                continue
+            if proof is None:
+                return None
+            objects = proof(n, block["block_id"], conditions)
+            if objects:
+                return objects
+    return []
+
+
 def check_claim_plan(outline: dict, spec: dict) -> list[str]:
     """Check the whole plan, including slides left outside a pilot or preview."""
     expected = _claims(outline)
+    sections = _sections(outline)
     errors, seen = [], set()
     for page, block, item in _entries(spec):
         cid = item["claim_id"]
@@ -119,7 +166,9 @@ def check_claim_plan(outline: dict, spec: dict) -> list[str]:
             errors.append(f"{_where(number, bid, claim)}: missing or duplicate block_id")
         errors.extend(f"{_where(number, bid, claim)}: {problem}" for problem in _basis(claim, item))
         content = list(_leaves(block["content"]))
-        for term in _terms(claim):
+        if _shared(claim, number, sections, spec) == []:
+            errors.append(f"{_where(number, bid, claim)}: missing shared conditions {_conditions(claim)}")
+        for term in _terms(claim, local=True):
             if not any(next(_matches(term, text), None) for text in content):
                 errors.append(f"{_where(number, bid, claim)}: missing {term!r} in block content")
     for cid, (number, claim) in expected.items():
@@ -193,6 +242,27 @@ def audit_claims(deck, outline, spec, original_numbers, native_text):
     selected, pages = set(original_numbers), {}
     uncertain = {(r["slide_number"], r["shape_id"], r["run_index"])
                  for r in native_text["manual_review"] if r["reason"] == "unmatched_native_text"}
+    sections = _sections(outline)
+    for page in spec["slides"]:
+        n = page["slide_number"]
+        if n in selected and any(b.get("evidence") for b in page["blocks"]):
+            pages[n] = visible_svg_blocks(deck / "04_slides" / page["output_svg"])
+
+    def proof(n, bid, conditions):
+        if n not in selected or not bid.strip():
+            return []
+        if n not in pages:
+            source = next(p for p in spec["slides"] if p["slide_number"] == n)
+            pages[n] = visible_svg_blocks(deck / "04_slides" / source["output_svg"])
+        if not all(next(_matches(c, pages[n].get(bid, "")), None) for c in conditions):
+            return []
+        runs = [r for r in native_text["runs"] if r["slide_number"] == n and r["block_id"] == bid
+                and (n, r["shape_id"], r["run_index"]) not in uncertain]
+        indexes, missing = _object_indexes(runs, conditions)
+        if missing or any((runs[i]["font_pt"] or 0) < max(12, runs[i].get("min_pt", 12)) for i in indexes):
+            return []
+        return [runs[i] for i in sorted(indexes)]
+
     for page, block, item in _entries(spec):
         n, bid = page["slide_number"], block["block_id"]
         landing = {key: item[key] for key in ("claim_id", "source_id", "locator")}
@@ -200,10 +270,13 @@ def audit_claims(deck, outline, spec, original_numbers, native_text):
         result["landings"].append(landing)
         if n not in selected:
             continue
-        if n not in pages:
-            pages[n] = visible_svg_blocks(deck / "04_slides" / page["output_svg"])
         groups = pages[n]
-        terms = _terms(item)
+        terms = _terms(item, local=True)
+        shared = _shared(item, n, sections, spec, proof)
+        if shared == []:
+            result["errors"].append(f"{_where(n, bid, item)}: missing rendered conditions {_conditions(item)}")
+        elif shared:
+            landing["condition_objects"] = shared
         unmarked, absent = [], []
         for term in terms:
             if not next(_matches(term, groups.get(bid, "")), None):
