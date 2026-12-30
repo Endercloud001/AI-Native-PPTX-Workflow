@@ -1,4 +1,4 @@
-# V7.0 使用指南与 Windows 排障
+# V7.1 使用指南与 Windows 排障
 
 **有主题或资料就能开稿。** 例如“做一份 PPT，给新同事讲报销流程。先展示一张发票，点击后再揭晓两笔不合规费用，每次只揭晓一笔。”只说“制作一份 PPT”且没有材料时，代理只问主题。
 
@@ -10,9 +10,11 @@
 | 新建演示文稿 | 直接给主题、材料和可选模板，代理执行第 2 节的五阶段流程 |
 | 继续或改稿 | 指明原项目目录和修改意见，先读第 2 节的恢复与返工说明 |
 | 查交付物 | 打开 `06_output/deck.pptx`，按 `05_qa/qa_report.json` 找本轮图证 |
-| 查看实例 | [实机逐击对照](V70_ACCEPTANCE.md)及[交互架构图](show-me-workflow-v7.html) |
+| 查看实例 | [V7.0 实机逐击对照](V70_ACCEPTANCE.md)及[交互架构图](show-me-workflow-v7.html) |
 
-V7.0 是工作流版本，当前新稿沿用 [1.3 数据契约](../references/candidate-v6.md)。命令或旧文档中的 V6 指这条契约路径。新稿默认在本地保存回复和展示依据，无法据此验证账号身份。未标记的历史 1.3 和签名项目要用[可信事件](../references/trusted-events.md)代替本地回复。改稿沿用原版本与证据策略。
+V7.1 是工作流版本，新稿沿用 [1.3 数据契约](../references/candidate-v6.md)。命令或旧文档中的 V6 指这条契约路径。新稿默认在本地保存回复和展示依据，无法据此验证账号身份。未标记的历史 1.3 和签名项目要用[可信事件](../references/trusted-events.md)代替本地回复。改稿沿用原版本与证据策略，无需重新初始化。
+
+**想让代理保留设计空间，可以直接说出你在意的效果。** 例如“沿用模板左侧竖排目录，标题要能整段修改。保留照片的明暗层次，别用大色块盖住主体。第 8 页先让听众猜，前面几页的页脚也别给出答案。”代理会在大纲阶段检查标题和版式是否可行，在样页阶段用实图核对字形、背景与揭晓顺序。
 
 ## 1. 环境准备与约定目录
 
@@ -30,7 +32,7 @@ uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
 - 静态样页和终稿需要 PowerPoint、WPS 演示或 LibreOffice + Poppler。逐击放映取证需要 WPS，详见第 3 节 Q1。
 - 纯文本环境可以做资料和大纲。样页和终稿都需要能逐张看图的独立会话。无法组织独审时项目保持待审。
-- 开发回归另装 `requirements-dev.txt`，命令见[工程验收记录](V70_ACCEPTANCE.md)。制稿无需先跑测试。
+- 开发回归另装 `requirements-dev.txt`，V7.1 专项与全量命令见[开发检查](../AGENTS.md#development-checks)。制稿无需先跑测试。
 
 ### 1.2 两个用户投递目录约定
 
@@ -101,7 +103,13 @@ $d = "decks\q3-review"
 
 有指定模板时，代理在起草前按[原页预选](../references/template-preselection.md)查库，必要时提前执行下文模板导入。缺少几何数据时，代理在项目内生成校准草稿并对照原图复核，列出每个模板在各页应保留的可见特征。没有指定模板就直接起草。
 
+目录预选时，带上拟用的 `action_title` 和 `title_size_px`，查看 `directory_compatibility` 中的槽数、标题容量、`compatible` 和原因。竖排标题只支持纯汉字，例如“学习路线”。“AI 学习路线”要保留英文时改用横排。容量不足时，先调整候选版式或在大纲里提出短标题，避免批准后再拆字凑版。
+
 ### Stage 2：生成大纲并过 Gate 1（人工锁结构）
+
+先按[演示场景](../references/duties-gate1.md)试讲一遍。培训用一次操作串起输入、判断和结果，管理评审先给待决事项和结论，技术分享用反例说明适用边界。
+
+**大纲确认时分清哪些字要上屏。** 比如“合规”只是研究分类，可放入 `category_tags`。“仍须人工授权”会改变观众的判断，要放入 `visible_conditions`。默认在原页展示，确实通用的限制才可按章或全稿集中展示一次。请核对放在哪一页，以及听众在看到结论时能否理解适用范围。主张、数字、单位与时间范围仍在原页。旧稿未填 `visible_conditions` 时继续核对 `limitations`，详见[主张与可见证据](../references/claim-evidence.md)。
 
 1. Agent 在 `01_sources/draft.json` 写新稿，省略版本和批准字段。仅新建时执行第一行，改稿直接更新原大纲并保留策略。
    ```powershell
@@ -153,6 +161,8 @@ $d = "decks\q3-review"
      .\.venv\Scripts\python.exe scripts\validate.py svg templates\corp-main\elements --asset-root templates\corp-main
      ```
 2. **锁定 `03_spec.json` 并执行双轨视觉素材采集**：
+   - 目录先按[实际字体试排](../references/template-measurement.md)，再生成[目录骨架](../references/template-skeleton.md)。竖排标题在 PPTX 中应能一次选中、整段修改。徽章数字与横排标题可按[字形实际墨迹](../references/svg-authoring-guide.md)居中，出图后复查上下留白。
+   - 正文的四个步骤如果构成循环，可在 Gate 1 说明改编理由并取得批准，再用 [`semantic_override`](../references/layout-decision.md) 将四格重排为环形。保留原页引用、必需特征、主题色、字体与安全边距。封面、目录、章节页和结尾不走此路径。
    - 中西文可按展示、标题、正文分槽，命令用等宽字。主控核对字体安装、伪粗体和卡片内混用。`author_notes` 放制作指令，`speaker_notes` 仅放讲稿。
    - 可用 `layout_archetype` 标明 12 类版式之一。对照整稿检查连续双栏、重复十字与三圆。按[图示写法](../references/diagram-patterns.md)检索和嵌入图标，整目录校验才能发现跨页雷同。品牌元素可标记 `data-brand-mark="true"`。
    - 先通过 Gate 1 与模板引用校验（使用 `hero_photo` / `split_media` / `editorial_feature` 版式时会自动校验已声明 `image_slots`）：
@@ -176,6 +186,8 @@ $d = "decks\q3-review"
      .\.venv\Scripts\python.exe scripts\generate_assets.py decks\<slug> --update-spec --role coordinator --json
      ```
 3. **安排动画和读题态**。大纲里的预测题先展示题目。逐页在 `group_animations` 和 `choreography` 中二选一，或者沿用默认动画。前者控制组的触发、延时与后效，后者明确首帧和每次点击。把图片和说明放在同一击，两个答案分两击揭晓。见[可复制的编排示例](../references/motion-audit.md)。`--no-motion` 仅作静态调试。
+
+   **回看前页。** `validate.py spec` 最多回看同章前五页。出现 `CROSS_SLIDE_SPOILER_WARNING` 时，按 `quiz_slide`、`spoiler_slide` 和 `matched_phrase` 对照题目与可疑原句。题干重复可以保留，提前写出的答案应移到揭晓处。跨章提示、图中线索和换一种说法的答案仍需看图判断。
 4. **构建和渲染样页**。主控用 `review_packet.py $d --select-pilot --json` 核对样页选择。艺术指导只制作选定的代表页，通常 2–3 张。先核验 SVG，再构建样稿。下面以静态导出为例，本批任一页含 `choreography` 时把 `--renderer auto` 替换为 `--renderer wps --capture-steps`。
 
    ```powershell
@@ -186,6 +198,8 @@ $d = "decks\q3-review"
    ```
 
 5. **先独审再展示**。按[派发协议](../references/critic-dispatch.md)用 `--viewer-brief` 生成看图包。独审只收到 `viewer`、分类说明和授权附件，主控保留完整包。原样传递 `page_facts`，逐页查收观察，确认 `ready` 后将 `event_id` 写入 `observation_id`。需要模板二读时，先封存首读原话，再由同一独审[对照原页](../references/template-comparison.md)。主控另看全套实图，在规格内定位样页以外的事实。修复后重新构建、出图、独审并按[当轮记录](../references/workflow-commands.md)写评。
+
+   样页和终稿都按第 3 节 Q5 处理对比度。独审可在 `overall_visual_friction` 写一两处最影响第一眼阅读的问题，例如“深色横条截断了主图”。这项可留空，不计入问题数，逐页观察仍须完整。优先从宿主提取原答，采用转录时向用户标明“主控转录，未经宿主核验”。
 6. **Gate 2**。内部阻断清零后，主控运行 `approvals.py show-2`，依原页码展示归档的总览图、每张样页、适用的对照图、逐击图和延期验证的模板职责，立即暂停。查看字体与留白、品牌特征和揭晓顺序。若样页选了第 1、7、9 页，第二张图对应原第 7 页。
 7. 收到明确批准后，主控用 `approve-2` 绑定快照与用户原话或可信事件，核对 `pilot_approved_by_user`。改变主张先回 Gate 1。样页或共享依赖变更要重新验证和批准，仅重选非样页先复核现有回执。
 
@@ -215,6 +229,7 @@ $d = "decks\q3-review"
    按 `05_qa/qa_report.json` 中的相对路径从 `05_qa/` 读取本轮文件。新 1.3 导出使用 `05_qa/<render_id>/`，旧项目按报告定位。不要根据文件时间或固定子目录猜本轮图片。
 2. **独立终审与定点返工**。重新派发全稿给新的隔离审稿人。主控另查 `static_warnings`，两人都要看联系表、每张原尺寸 PNG 和可用的 `allsteps.png`，核实首帧、每击和全部事实锚点。
    - [基础清单](../references/failure-modes-checklist.md)覆盖五条红线和 FM-01～08。[设计清单](../references/design-review-checklist.md)的 FM-09～12 检查图形复用、动画节拍、版式层次和字体可读性。重复告警需要结合实图判断，P0 必须修复后复审。
+   - 整套 SVG 齐备后重跑规格校验，结合构建报告的 `density[].warnings` 和实图决定是否合并碎字、放大正文或改变布局。第 3 节 Q4 列出了四类提示的触发条件。
    - 先调内容密度，再改结构，最后处理装饰。保留关键事实与限制条件。预测题仍需[独立播放观察](../references/fulfillment.md)，逐帧差分无法识别从首帧起一直不动的答案。
 
 3. 主控按[逐页复看规则](../references/orca-parallel-guide.md)核对本轮 PNG 和告警，将五条红线、锚点落点与[问题处置](../references/issue-history.md)写入项目内的 `review.json`。将本轮 `qa_report.json` 的 `render_id` 赋给 `$renderId`，主控复看后用下面的命令签收终稿。省略 `--status passed` 只登记审查。
@@ -259,7 +274,9 @@ $d = "decks\q3-review"
 - 使用非 PowerPoint 后端时，`05_qa/qa_report.json` 会写入提示性字段 `fallback_warning`（例如 `"Rendered by wps_com. Recheck fonts and line breaks in PowerPoint."`）。这不是报错，而是提醒你留意中文字体行宽差异。
 - 若 3 级后端全部不可用，会提示 `RendererUnavailable`：请安装 Microsoft Office / WPS Office（`requirements.txt` 已含 `pywin32`），或将 LibreOffice (`soffice`) 与 Poppler (`pdftoppm`) 加入系统 `PATH`。
 
-**逐击放映单独处理。** 1.3 编排页需要 WPS 桌面放映，当前取证路径按 16:9 和 Qt5 窗口设计。图上出现工具栏或异常变化时，先核对对应帧。错误中的 `Open`、`Export`、`Run`、`Next` 或 `Capture` 指向首次失败的操作，另列的 `cleanup` 是清理阶段错误。记录页码、击次及可用的 HRESULT、scode。静态导出无法验证揭晓时序。
+**逐击放映单独处理。** 1.3 编排页需要 WPS 桌面放映，当前取证路径按 16:9 和 Qt5 窗口设计。长稿通常省略 `--timeout`，逐击导出会在默认 120 秒上按各页首帧和点击次数追加等待预算。显式传值会覆盖自动预算。抓帧会短暂观察左下角工具栏是否稳定，保存完整画面。
+
+若出现异常变化，先查对应帧与前一帧，区分工具栏、动画未结束和内容提前出现。排除干扰后重新放映取证，保留左下角参与校验。错误中的 `Open`、`Export`、`Run`、`Next` 或 `Capture` 指向首次失败的操作，另列的 `cleanup` 是清理阶段错误。记录页码、击次及可用的 HRESULT、scode。静态导出无法验证揭晓时序。
 
 ### Q2：中文字体缺失、换行错位或触发 `FM-01` / `FM-03` 告警怎么处理？
 
@@ -309,6 +326,27 @@ $env:GEMINI_API_KEY = "<your-key>"
 | 正文页触发 `SHORT_SPEAKER_NOTES_WARNING` | 备注缺失或不足 25 个有效字符 | 补充讲解所需的数字口径或上下文 |
 | `validate.py svg` 拦截径向渐变 | 焦点越界、半径非正或色标少于两个 | 按转换器返回的诊断修改 `<radialGradient>`，再跑 SVG 校验 |
 | `validate.py svg --spec` 拦截 | SVG `viewBox` 与 `03_spec.json` `canvas` 不一致、`<image>` 路径越界、字号 `< 12px` 或含禁用滤镜 | 按报错路径与错误码修正对应 `04_slides/slide_NN.svg` 后重检；若是在单独校验引用 `../assets/` 的模板 SVG，需补充 `--asset-root templates\<name>` |
+
+以下四项是设计提示，本身不阻断交付。比如编号“01”到“06”可能触发碎片提示，六个编号本来就需要独立编辑时可以保留。
+
+| 来源与提示 | 复看重点 |
+| --- | --- |
+| 规格 `CONSECUTIVE_LAYOUT_WARNING` | 连续三张正文页的 `layout_pattern` 和网格相同。检查讲解关系是否真的相同。 |
+| 规格 `DUPLICATE_VECTOR_GROUP_WARNING` | 多页复用了相同的复杂矢量组。核对它在不同页是否表达同一含义。 |
+| 构建 `FRAGMENTED_TEXTBOX_WARNING` | 单页至少 6 个独立文本框各只有 1～2 个非空白字符。检查是否把本应整体编辑的词句拆散了。 |
+| 构建 `SMALL_BODY_SHARE_WARNING` | `live_talk` 中，纳入统计的正文文字片段里超过 35% 小于 18 pt。按投影距离复看，尤其是图注。 |
+
+### Q5：图上有文字，对比度还需要逐字取样吗？
+
+只为本轮 `05_qa/qa_report.json` 中 `pages[].contrast_review` 列出的项目提交人工取样。构建时待查的文字，渲染后可能已经有自动结论。
+
+| 本轮报告 | 应做的事 |
+| --- | --- |
+| `auto_contrast_checks` 中的 `auto_verified` | 无需重复填坐标，仍看原图检查遮挡和阅读效果。 |
+| `auto_contrast_checks` 中的 `auto_failed` | FM-04 阻断。按原页和最弱取样点定位，优先移动文字、调整字色或背景，再重新构建和渲染。 |
+| `contrast_review` 中的条目 | 按[局部取样示例](../references/contrast.md)逐字核对笔画和紧邻底色，在当轮审查文件的 `pages[].contrast` 中逐项登记。 |
+
+例如白字只有一个笔画落在亮山脊上，先尝试把标题移到深色天空。整张照片的平均亮度无法说明这个笔画是否可读。
 
 ## 4. 实验记录样表 · 中断交接
 

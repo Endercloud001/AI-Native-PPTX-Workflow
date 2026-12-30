@@ -4,7 +4,7 @@
 
 ## 把门 1 的原文交给制页者
 
-门 1 逐页批准 `required_claims[]`。将每一项原样放入同一原页、唯一一个 `blocks[].evidence[]`，保留来源编号和能在来源中唯一定位的原文摘录。每个承载证据的 `block_id` 在该页只能出现一次。正文同时写入该块的 `content`，讲者备注、证据元数据和其他页不能代替正文。
+门 1 逐页批准 `required_claims[]`。将每一项原样放入同一原页、唯一一个 `blocks[].evidence[]`，保留来源编号和能在来源中唯一定位的原文摘录。每个承载证据的 `block_id` 在该页只能出现一次。主张、数字、单位和时间范围同时写入该块的 `content`。讲者备注和证据元数据不能代替正文。
 
 以下为 `03_spec.json` 的一个内容块。
 
@@ -35,6 +35,28 @@
   <text x="80" y="200" data-text-role="source" font-size="12">[S02]</text>
 </g>
 ```
+
+## 分类与必显条件
+
+1.3 可在上述主张中增加以下字段。门 1 前写入大纲，批准后连同原有字段一起复制到规格。只在规格中追加或改写会被拒绝。
+
+```json
+{
+  "category_tags": ["权限管理"],
+  "visible_conditions": ["仍须人工授权"],
+  "condition_scope": "section_once"
+}
+```
+
+`category_tags` 供归类，不能用来证明某句已上屏。`limitations` 仍保留原始限制。提供 `visible_conditions` 时按这份非空清单核对可见文字，省略时沿用 `limitations`。不要把会改变结论的限定词降为标签。若条件也列在该页的 [`must_show`](duties-gate1.md)，仍须按该页的标题或要点原文展示。
+
+| `condition_scope` | 本轮如何证明观众能看到条件 |
+| --- | --- |
+| `slide`（默认） | 在主张所在页、同一内容块内展示。 |
+| `section_once` | 在同一连续章节的一页完整展示。章节名变化或遇到 `section_divider` 即重新计章，同名章节也不能跨分隔页借用。 |
+| `deck_once` | 在本稿任一页完整展示，只用于适用全稿的条件。 |
+
+共享条件可分布在同一页的多个块，不能拆到几页拼齐。每个块要能通过 `data-block-id` 追到 SVG 与合格的原生文字。构建样稿或选页预览时，若选中了引用条件的主张，也要选中完整展示条件的页。例如第 7 页引用了第 3 页的范围说明，单独预览第 7 页可能报 `missing rendered conditions`。在已有批准允许的范围内一起构建第 3、7 页，核对 `claim_evidence.landings[].condition_objects`。变更获批主张或范围须重走门 1。
 
 ## 保存计数与报道口径
 
@@ -71,6 +93,4 @@
 | `errors` | 按原页和块修正缺字、错页、漏数或字号错误。只写在备注里的限制条件不会取得原生文字落点。 |
 
 
-## V6.9 execution
-
-One visible native sentence can serve a key point, must_show and the required claim. For example, bind “月末超出时取当月最后一天” to the main text block once. Repeating it in a footer adds no evidence. Keep claim_id → block_id → visible text traceable. Put internal research notes in speaker notes while preserving every approved condition on screen.
+同一句“月末超出时取当月最后一天”可以同时满足要点、`must_show` 和必留主张。保留从 `claim_id` 经 `block_id` 到可见文字的对应关系即可，无需在页脚重复。制作说明写入 `author_notes`，`speaker_notes` 只放讲稿。

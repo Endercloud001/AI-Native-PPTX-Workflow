@@ -25,6 +25,23 @@ $rows | Out-File -LiteralPath $report -Encoding utf8
 
 人工模式保留已指定的本地引用。规格中用 `{"mode":"manual","layout_id":"dual_flow","reason":"共用三列，独有动作各自单列"}` 表示这一决定。两种方式都重新核对门 1、页序、标题、正文与子断言。选版不会替主控批准样稿。
 
+## 按正文含义改编已批准的结构
+
+例如四个动作首尾相接，原页却是四格并列。门 1 按[模板职责](duties-gate1.md)使用允许改编结构的 `template_fusion`，将目标页的结构职责登记为 `reuse=adapted`，写明理由和必留特征。获批后，主控在该页原有的 `layout_decision` 内增加以下字段。
+
+```json
+{
+  "semantic_override": {
+    "reason": "四个动作构成闭环，用回到起点的箭头表达复查后的再次修订",
+    "preserve_visual_genes": true
+  }
+}
+```
+
+保留 `duty_refs` 中的结构职责、原 `layout_id`、`template_layout_ref` 和已有测量依据。此选项不适用于封面、目录、章节页、结尾或要求原样复用的结构。若改动超出批准范围，先重走门 1。
+
+按主题色与字体制页，复核变换后的文字尺寸和边距。1280 × 720 画布的文字左右各留 64 px、上留 48 px、下留 24 px，其他画布按宽度等比换算。出现 `SEMANTIC_OVERRIDE` 时，仍需在[模板对照](template-comparison.md)中逐项核对保留的特征。
+
 ## 交接单页
 
 全部页面都有决定后，执行以下命令。交接只读，返回全稿共用的 `canvas` 和 `theme`，以及指定页的标题、正文、选版决定、`required_claims`、`element_refs` 和 `image_slots`。1.1 的单图在返回值中改用槽名 `main`，1.2 保留各槽原名。交接仍核对全稿。其他页的正文与大纲不符时，作者会看到出错页码，主控可从选版命令查看完整诊断。

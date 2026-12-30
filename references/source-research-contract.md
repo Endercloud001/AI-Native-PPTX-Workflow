@@ -221,6 +221,8 @@ Use `numbers: []` for a qualitative claim and repeat its statement in the anchor
 }
 ```
 
+For 1.3, separate research labels from [visible conditions](claim-evidence.md) before Gate 1. Keep the original `limitations` and put labels in `category_tags`. If `visible_conditions` is absent, the visibility check uses `limitations`. Agree on the scope and placement of shared conditions before selecting pilots.
+
 Record exclusions in the outline's top-level `source_decisions` array. Include each
 omitted data row, including text-only rows, and any unselected numbers from a partly
 retained row, heading or paragraph. A reason cannot validate a number absent from

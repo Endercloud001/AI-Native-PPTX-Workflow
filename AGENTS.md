@@ -1,6 +1,6 @@
 # AGENTS.md — AI Native PPTX Workflow
 
-V7.0 runs on Windows. New decks still use the 1.3 data contract (called V6 in older tools).
+V7.1 runs on Windows. New decks use the [1.3 data contract](references/candidate-v6.md), called V6 in older tools.
 
 ## Start here
 
@@ -39,9 +39,11 @@ Use `references/critic-dispatch.md` for each new isolated viewer, original obser
 Work from the repository root. Follow [the five stages](skills/ppt-workflow/SKILL.md) in order. [Workflow commands](references/workflow-commands.md) covers JSON logging, template imports, review and recovery. Use a fresh project-local log directory with `scripts/run_logged.py` for JSON output. Check both the exit code and business decision before the next write.
 
 - **Resume or revise** — Run `scripts/recover_delivery.py <deck> --json`. Follow `next_step`, `blockers` and any `recovery_guide`. Before revisions run `scripts/project_artifacts.py inventory <deck> --purpose revision --json` and protect manual edits. For cross-session 1.3 work [register verbatim requests](references/critic-dispatch.md) in `revision_NN/revision_directives.json`. Check count and last item against the message. Verify each active item against the final `render_id` or obtain an explicit user waiver.
-- **Sources and templates** — Follow [source registration](references/source-research-contract.md) and [preselection](references/template-preselection.md). Review calibration drafts outside the shared library. Extract assets to `04_slides/` only after Gate 1.
+- **Sources and outline** — Follow [source registration](references/source-research-contract.md). For [required claims](references/claim-evidence.md), separate `category_tags` from `visible_conditions`. Share only genuinely common limits via `condition_scope`. Keep all shared conditions together on a page included in each build that needs them. Use the [scenario prompts](references/duties-gate1.md) during outlining only.
+- **Templates** — Before Gate 1 review calibration drafts outside the library and inspect [directory compatibility](references/template-preselection.md) with the intended title. After approval extract assets to `04_slides/`, [measure](references/template-measurement.md) and generate [directory titles](references/template-skeleton.md) as editable text. Use [semantic_override](references/layout-decision.md) only for approved adapted body structures.
 - **Spec and pages** — Follow [role ownership](references/orca-parallel-guide.md). Only the Coordinator updates shared files, imports media into the spec, builds, renders and records reviews. Keep production directions in `author_notes`. Check [SVG rules](references/svg-authoring-guide.md), [icon reuse](references/diagram-patterns.md) and [animation groups](references/motion-audit.md). Validate the whole SVG directory before assembly.
-- **Render and review** — Select the renderer separately for pilots and the full deck. Run `validate.py qa <deck> --for-review --json` before dispatch. Use only the current viewer packet for independent review. Keep review pending if an isolated viewer cannot open the images. After repairs rebuild, render and request fresh review. Stop delivery after two unsuccessful automatic final repair rounds.
+- **Render and review** — Select the renderer separately for pilots and the full deck. Check [contrast](references/contrast.md) on the current PNGs. Fix `auto_failed` and supply manual decisions only for `pages[].contrast_review`. Run `validate.py qa <deck> --for-review --json` before dispatch. Review earlier slides for spoilers and inspect density and repetition warnings in context. After repairs rebuild, render and request fresh review. Stop delivery after two unsuccessful automatic final repair rounds.
+- **Independent evidence** — Send only the current viewer brief, instructions and allowed attachments. Prefer host-extracted replies and disclose unverified transcripts. Optional `overall_visual_friction` supplements per-page findings. Keep review pending if an isolated viewer cannot open the images.
 - **Release** — Pilot input or shared dependency changes require fresh pilots and approval. Recheck existing approval after non-pilot reselection. After strict validation, deliver `06_output/deck.pptx` only when `next_step` equals `deliver`. Preserve the project. Never run cleanup automatically. Explicit `clean.py --apply` invalidates QA.
 
 ## Development checks
@@ -56,8 +58,11 @@ $env:PYTHONDONTWRITEBYTECODE = '1'
 $env:PYTHONUTF8 = '1'
 & $py -B -m pytest -q tests/test_e2e_workflow.py -k test_skill_md
 & $py -B -m pytest -q tests/test_v6_navigation.py tests/test_v66_architecture.py tests/test_v6_history.py
+# V7.1 regression tests. Expand filenames in PowerShell before invoking Python.
+$v71 = (Get-ChildItem -File tests -Filter 'test_v71_*.py').FullName
+& $py -B -m pytest -q @v71
 # Full suite in disjoint shards
 & $py -B scripts/verify_v6.py
 ```
 
-See the [Windows guide](docs/USER_GUIDE.md) for setup and the [V7.0 verification record](docs/V70_ACCEPTANCE.md) for historical replay and WPS-only checks.
+See the [Windows guide](docs/USER_GUIDE.md) for setup and WPS troubleshooting. The [V7.0 verification record](docs/V70_ACCEPTANCE.md) documents historical replay and separate WPS host tests.

@@ -90,6 +90,16 @@ SVG 字节及所引本地图片的相对路径和字节摘要。同名换图也�
 后续交接可调用 `scripts.template_preselect.verify_calibration(root, calibration)`
 从原页复核校准。旧的单品牌 `layout_fit.py` 和内置 `--trials` 的行为保留。
 
+## 门 1 前核对目录
+
+目录任务可在上述 `task.json` 顶层增加 `"action_title": "学习路线"` 和 `"title_size_px": 32`。字号为正数，默认 32 px。未传标题时仍检查槽位是否有容量，无法据此确认具体文案能放下。
+
+从 `directory_compatibility` 按 `source` 查目录候选。核对 `kind`、正文槽数 `slots`、标题列数 `title_columns`、预计总字数 `title_capacity`、`compatible` 和拒绝原因 `reason`。几何错误时部分容量字段可能缺失。遇到 `TITLE_CAPACITY` 先调整候选或标题，遇到 `TOC_GEOMETRY` 先对照原图复核校准。
+
+- `cross_quadrant` 核对十字分隔与四区顺序，`list_strip` 核对横排标题和条目顺序，`custom` 需对照原页确认结构。
+- 竖排须在校准的版式记录中明确写入 `"skeleton_kind": "vertical_columns"`。标题槽高大于宽，位于全部正文槽左侧，右侧条目自上而下排列。高窄槽本身不会触发竖排。
+- 竖排标题限纯汉字。含空格、标点、数字或拉丁字母时，保留原文可改选横排。门 1 后仍要按[批准的文字和实际字体测量](template-measurement.md)，再生成[目录骨架](template-skeleton.md)。
+
 ## 自制样本复跑
 
 ```powershell
@@ -100,6 +110,4 @@ SVG 字节及所引本地图片的相对路径和字节摘要。同名换图也�
 换同名原页、换同名媒体、三章和五章、必留词过长、禁入区冲突和零模板分支。
 
 
-## V6.9 execution
-
-Start with a page contact sheet. Expand only the elements of candidate pages. Check whether missing fonts or WDP images occur on a selected page. Use preselect --probe-convert to check conversion of selected originals. A four-strip directory keeps its measured slots. A damaged cross still requires its separators. Disclose fallback mappings and changes in duty counts at Gate 1.
+先看原页总览，只展开候选页的素材。检查入选页是否缺字体或引用 WDP 图片，可用 `preselect --probe-convert` 试转。四条目录保留实测槽位，损坏的十字布局仍须核查分隔线。门 1 展示替代映射与模板职责数量变化。

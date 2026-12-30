@@ -36,7 +36,11 @@ $d = "decks\〈项目名〉"
 & $py scripts/render_qa.py $d --renderer wps --capture-steps --json
 ```
 
-按 `05_qa/qa_report.json` 的相对路径从 `05_qa` 打开本轮图，1.3 的新图片在 `<render_id>/` 下。联系表、每页原图和可用的逐击图都要查。下列本地命令使用真实会话 ID，须先确认独审能看图。收件、改派、旧版和签名路径见[独审派发](critic-dispatch.md)。主控在派审前绑定实际身份，每名作者分别提供一个 `--author`。隔离上下文逐张看图并返回可定位观察。主控另看原图后在项目内完成 [审查包字段](orca-parallel-guide.md) 和 [问题处置](issue-history.md)。
+静态导出默认限时 120 秒。逐击导出省略 `--timeout` 时，在此基础上按各页首帧和点击次数追加放映与画面稳定时间。显式秒数覆盖整个导出预算。等待桌面锁的默认上限仍为 120 秒。
+
+按 `05_qa/qa_report.json` 的相对路径从 `05_qa` 打开本轮图，1.3 的新图片在 `<render_id>/` 下。联系表、每页原图和可用的逐击图都要查。按[对比度分流](contrast.md)修复 `auto_failed`，仅对 `contrast_review` 逐项填报本轮人工取样。
+
+下列本地命令使用真实会话 ID，须先确认独审能看图。收件、改派、旧版和签名路径见[独审派发](critic-dispatch.md)。主控在派审前绑定实际身份，每名作者分别提供一个 `--author`。隔离上下文逐张看图并返回可定位观察。主控另看原图后在项目内完成 [审查包字段](orca-parallel-guide.md) 和 [问题处置](issue-history.md)。
 
 ```powershell
 & $py scripts\validate.py qa $d --for-review --json
