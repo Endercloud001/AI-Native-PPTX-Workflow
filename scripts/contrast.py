@@ -76,6 +76,50 @@ def _regions(shape, box, layers, base):
         y += height
 
 
+def _paint(props, box):
+    geom = props.find(qn("a:prstGeom")) if props is not None else None
+    kind = geom.get("prst") if geom is not None else None
+    if not box or kind not in ("rect", "roundRect"):
+        return box, None
+    color = _solid(props)
+    transform = props.find(qn("a:xfrm"))
+    if transform is not None and transform.get("rot", "0") != "0":
+        return None, None
+    if kind == "roundRect":
+        adj = geom.find(f"{qn('a:avLst')}/{qn('a:gd')}[@name='adj']")
+        formula = adj.get("fmla", "") if adj is not None else "val 16667"
+        if not color or not re.fullmatch(r"val [0-9]+", formula):
+            return box, None
+        x, y, r, b = box
+        inset = math.ceil(min(r-x, b-y)*int(formula[4:])/100000)
+        return box, {"inner": (x+inset, y+inset, r-inset, b-inset), "color": color}
+    grad = props.find(qn("a:gradFill"))
+    if grad is None or grad.find(qn("a:lin")) is None:
+        return box, color
+    stops = []
+    for stop in grad.findall(f"{qn('a:gsLst')}/{qn('a:gs')}"):
+        rgb = stop.find(qn("a:srgbClr"))
+        if rgb is None or any(c.tag != qn("a:alpha") or c.get("val") != "100000" for c in rgb):
+            return box, None
+        stops.append(bytes.fromhex(rgb.get("val")))
+    return box, tuple(stops) if len(stops) >= 2 else None
+
+
+def _safe_ratio(ink, bg, minimum):
+    if ink is None or bg is None:
+        return None
+    if not isinstance(bg, tuple):
+        return _ratio(ink, bg)
+    # Luminance is monotone per channel. Bound the entire interpolation,
+    # including opposite polarities and mixed-channel interior minima.
+    lo, hi = ([fn(channel) for channel in zip(*bg)] for fn in (min, max))
+    if _ratio(ink, lo) >= minimum and _ratio(ink, hi) >= minimum:
+        white = [255]*3
+        if not _ratio(hi, white) <= _ratio(ink, white) <= _ratio(lo, white):
+            return min(_ratio(ink, lo), _ratio(ink, hi))
+    return None
+
+
 def _background(box, layers, base):
     x, y, right, bottom = box
     for bounds, color in reversed(layers):
@@ -84,6 +128,9 @@ def _background(box, layers, base):
         l, t, r, b = bounds
         if r <= x or l >= right or b <= y or t >= bottom:
             continue
+        if isinstance(color, dict):
+            l, t, r, b = color["inner"]
+            color = color["color"]
         return color if l <= x and t <= y and r >= right and b >= bottom else None
     return base
 
@@ -166,9 +213,7 @@ def audit_contrast(pptx_path, pages, native_text):
             box = _box(shape)
             props = shape.find(qn("p:spPr"))
             if props is None or props.find(qn("a:noFill")) is None:
-                geom = props.find(qn("a:prstGeom")) if props is not None else None
-                color = _solid(props) if geom is not None and geom.get("prst") == "rect" else None
-                layers.append((box, color))
+                layers.append(_paint(props, box))
             index = 0
             for region, bounds, background in _regions(shape, box, layers, base):
                 nodes = list(region.iter(qn("a:r"), qn("a:fld")))
@@ -182,7 +227,8 @@ def audit_contrast(pptx_path, pages, native_text):
                     minimum = _minimum(item["font_pt"], item["bold"])
                     block = item["block_id"]
                     occurrences[block] += 1
-                    if css or foreground is None or background is None or item["font_pt"] is None:
+                    ratio = _safe_ratio(foreground, background, minimum)
+                    if css or ratio is None or item["font_pt"] is None:
                         if bounds and glyphs is None:
                             glyphs = list(_glyphs(nodes, bounds, (prs.slide_width, prs.slide_height)))
                         manual.append({**item, "minimum": minimum, "foreground": foreground,
@@ -192,7 +238,6 @@ def audit_contrast(pptx_path, pages, native_text):
                                        "reason": "unresolved_style" if css else "local_background",
                                        "issue_id": f"contrast-{number}-{block}-{occurrences[block]}"})
                         continue
-                    ratio = _ratio(foreground, background)
                     checks.append({**item, "minimum": minimum, "ratio": ratio})
                     if ratio < minimum:
                         errors.append(f"[FM-04] real_low_contrast slide {number} block {block} "
@@ -306,3 +351,72 @@ def validate_contrast_review(deck, report, review):
             image = source.convert("RGB")
             for target in targets:
                 _validate_target(image, target, findings[target["issue_id"]], row, decisions)
+
+
+def _measure(image, target, pad_x, pad_y, margin):
+    boxes, ink = target["glyph_boxes"], target["foreground"]
+    result = dict(target, status="manual_review")
+    if not ink or not boxes or target.get("reason") == "unresolved_style":
+        return result
+    pixels = image.load()
+    width, height = image.size
+    left, top, right, bottom = zip(*boxes)
+    worst = math.inf
+    sampled = set()
+    for y in range(max(0, min(top)-pad_y), min(height, max(bottom)+pad_y)):
+        for x in range(max(0, min(left)-pad_x), min(width, max(right)+pad_x)):
+            fg = pixels[x, y]
+            if math.dist(fg, ink) > 24:
+                continue
+            for dx, dy in ((1,0), (-1,0), (0,1), (0,-1)):
+                u, v = x+2*dx, y+2*dy
+                if not (0 <= u+dx+dy < width and 0 <= v+dx+dy < height):
+                    continue
+                bg = pixels[u, v]
+                if math.dist(bg, ink) <= 24 or not all(
+                    math.dist(bg, pixels[u+a, v+b]) <= 8
+                    for a, b in ((dx,dy), (dy,dx), (dx+dy,dx+dy))
+                ):
+                    continue
+                sampled.add((x, y))
+                ratio = _ratio(fg, bg)
+                if ratio < worst:
+                    worst = ratio
+                    result.update(measured_min_ratio=ratio, fg=[x,y], bg=[u,v])
+    if len(sampled) < 3:
+        return result
+    if worst < target["minimum"]:
+        return dict(result, status="auto_failed")
+    if worst >= target["minimum"] + margin:
+        # Require distinct local stroke evidence in every nonblank cell.
+        for l, t, r, b in boxes:
+            local = sorted((p for p in sampled if l-pad_x <= p[0] < r+pad_x
+                            and t-pad_y <= p[1] < b+pad_y),
+                           key=lambda p: (abs(2*p[0]-l-r), p))
+            if len(local) < 3:
+                return result
+            sampled.difference_update(local[:3])
+        result["status"] = "auto_verified"
+    return result
+
+
+def auto_verify_contrast(image_path, targets, *, pad_x=6, pad_y=2, margin=0.5):
+    with Image.open(image_path) as source:
+        image = source.convert("RGB")
+        return [_measure(image, t, pad_x, pad_y, margin) for t in targets]
+
+
+def classify_page(path, targets):
+    results = auto_verify_contrast(path, targets) if targets else []
+    return dict(auto_contrast_checks=[r for r in results if r["status"] != "manual_review"],
+                contrast_review=[t for t, r in zip(targets, results) if r["status"] == "manual_review"])
+
+
+def verify_auto_page(path, page, targets):
+    expected = classify_page(path, targets)
+    if any(page.get(k) != v for k, v in expected.items()):
+        raise ValueError("Changed automatic contrast evidence")
+    for row in expected["auto_contrast_checks"]:
+        if row["status"] == "auto_failed":
+            raise ValueError(f"[FM-04] real_low_contrast {row['issue_id']} "
+                             f"{row['measured_min_ratio']:.2f} at {row['fg']}, {row['bg']}")

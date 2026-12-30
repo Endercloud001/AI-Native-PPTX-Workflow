@@ -133,6 +133,10 @@ def _check_render(deck, report, purposes, *, release=None):
         path = (out / name).resolve()
         if not path.is_relative_to(out) or file_digest(path) != expected:
             raise ValueError(f"Changed render file: {name}")
+    from scripts.contrast import render_targets, verify_auto_page
+    for page in report["pages"]:
+        if "auto_contrast_checks" in page:
+            verify_auto_page(out / page["png_path"], page, render_targets(build, page))
     return build
 
 

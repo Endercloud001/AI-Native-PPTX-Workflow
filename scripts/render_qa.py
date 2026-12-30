@@ -202,9 +202,13 @@ def _export(source, directory, deck, out, renderer, width, height, timeout, atte
         engine, paths, records = export_pages(copy, root, numbers, renderer, width, height, timeout,
                                               on_engine=attempt.engine, **options)
         if attempt.build:
-            from scripts.contrast import render_targets
+            from scripts.contrast import classify_page, render_targets
             for page in records:
-                page["contrast_review"] = render_targets(attempt.build, page)
+                targets = render_targets(attempt.build, page)
+                if version == versions.CANDIDATE:
+                    page.update(classify_page(root / page["png_path"], targets))
+                else:
+                    page["contrast_review"] = targets
         sheet = root / "contact_sheet.png"
         make_contact_sheet(paths, sheet, source.name if directory else deck.stem, ENGINES[engine], numbers)
         report = dict(
