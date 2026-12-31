@@ -2,108 +2,78 @@
 name: ppt-workflow
 description: >-
   制作一份 PPT、做幻灯片、修改演示文稿。Create, revise or render editable PowerPoint decks on Windows from a topic,
-  local documents, URLs or a reference PPTX. Use this five-stage workflow
+  local documents, URLs, local videos, or an existing PPTX. Use this five-stage workflow
   for deck production in this repository. Skip text extraction, summaries,
   standalone reports and development or testing of the workflow itself.
 ---
 
-# Native editable PowerPoint
+# AI Native Editable PowerPoint · V7.2
 
-“制作一份 PPT”即可启动。缺主题和材料时只问要讲什么。有主题就直接开始，自动取项目名、选择合理的受众和篇幅，在大纲展示假设。不要让用户选版本、准备命令、校准文件或签名。正常只等两次反馈。
+“制作一份 PPT”即可启动。仅在主题与材料全缺时问要讲什么；否则立即开干，自动命名 `decks/<slug>/`，正常流程只等两次自然语言确认（大纲定内容、样页定风格）。
 
-Run in order from the repository root. In PowerShell set `$py = ".\.venv\Scripts\python.exe"` and `$d = "decks\<slug>"` with the target slug. For JSON commands use `scripts/run_logged.py` with a fresh deck log directory. Check exit code and business status before dependent writes. Stop on the first failure. See references/workflow-commands.md. Use `--help` after the script and any subcommand. Write JSON and SVG as UTF-8.
-- **Single-Deck Isolation** — work inside `$d`. Never inspect or copy anything from `decks/<other>/`. Treat designated template sources as read-only.
-- **Gate-Pause Discipline** — at either gate end your turn immediately after presenting. No polling, timers or background work across the pause. Only a later explicit user decision can advance that snapshot.
-- **Coordinator** alone handles user contact, shared files, `--update-spec`, builds, renders and review records. Roles, serial fallback and isolated review follow `references/orca-parallel-guide.md`.
-- **Resume** with `scripts/recover_delivery.py $d --json`. Follow next_step, blockers and recovery_guide. Before revisions, inventory the project with scripts/project_artifacts.py inventory $d --purpose revision --json. Protect manual edits and reuse all unchanged inputs. For historical tools use `scripts/history.py 1.2` with the actual version and `references/history-v6.md`. New decks use V6 (1.3) and local records per `references/candidate-v6.md`. Preserve existing versions and evidence policies.
+## 什么叫好 PPT（反 AI Slop 铁律）
 
-- **Revision** — For cross-session 1.3 changes archive every verbatim request in `revision_NN/revision_directives.json` via `scripts/revision_directives.py` per `references/critic-dispatch.md`. Check count and last item against the original. Surface conflicts at Gate 1.
+- **成品像专业设计师手制且打开即改**：每页一个清晰视觉焦点，25–35% 呼吸留白，行动导向标题（`<= 22` 字）；拒绝连续多页机械套用“三等分圆角灰框”，拒绝全稿清一色微软雅黑。
+- **原生可编辑优先**：图表用 `data-chart-slot` 注入原生 `c:chart`（内嵌 `.xlsx`），表格用 `data-table-slot` 注入原生 `a:tbl`，本地视频用 `data-video-slot` 嵌入原生 `.mp4` + 封面帧；禁止在图表下方用散文复读已展示的数字。
+- **既有 PPT 局部改版无损保真**：只重做需要修改的页面，其余原页通过 `source_pptx` + `preserve_original: true` 逐字节无损保留完整 OPC 依赖闭包（含图表/图片/音视频/动画/备注）。
 
-## Stage 1 — Research and optional template selection
+## 运行前提（Windows PowerShell 5.1）
 
-The Researcher follows `references/source-research-contract.md`. For local files pass the whole `00_raw/` directory so quoted filenames survive. For URLs or research notes see `ingest.py --help`.
+在仓库根目录执行，统一使用共享环境与 UTF-8（绝不用 PowerShell `Set-Content` 写中文 JSON/SVG，统一由 Python `encoding="utf-8"` 写入）：
 
 ```powershell
-& $py scripts\ingest.py "decks\<slug>\00_raw" --deck "decks\<slug>"
+$env:PYTHONDONTWRITEBYTECODE = '1'; $env:PYTHONUTF8 = '1'
+$py = ".\.venv\Scripts\python.exe"; $d = "decks\<slug>"
 ```
 
-Verify `01_sources/manifest.json`. Supplement a single document unless restricted to that source. Record all indispensable anchors (5–10 is an example), locators, units, conditions and terminology in `01_sources/KEY_FACTS_ANCHOR.md`.
-With no template, continue directly. For designated templates, inspect the page overview first, expand only selected elements and follow `references/template-preselection.md` before drafting. For missing geometry review a `template_onboard.py auto-calibrate` draft inside the deck, calibrate, preselect across sources and bind visible page duties per `references/duties-gate1.md`. Check directory_compatibility and record unmet requirements.
+- **单稿隔离**：只在 `$d` 内工作，严禁读取或复制其他 `decks/<other>/`；`third_party/ppt_master/` 只读不可改。
+- **两次停顿**：Gate 1 与 Gate 2 呈交后立即结束本轮等待用户自然语言回复（禁止任何轮询或后台定时唤醒）；无审批正则，确认后在 `state.json` 记 1 行状态即可继续。
+- **跨会话返工**：将用户修改要求逐条写入 `$d\revision.md`，终稿审图逐项核销。
 
-## Stage 2 — Outline and first decision
+## Stage 1 — 吸收资料、视频与可选模板
 
-For a new deck author `01_sources/draft.json` against `contracts/v1.3/outline.schema.json`, omitting version and approval fields. Run the following command once. On revision edit the existing outline, preserving its policy.
+把本地文档（`.pdf`/`.docx`/`.md`/`.txt`/`.pptx`/`.html`）、图片与本地视频（`.mp4`/`.mov`/`.webm`）放入 `$d\00_raw\`，传整个目录路径给 `ingest.py`（避免中文弯引号拆参）：
 
 ```powershell
-& $py scripts\contract_versions.py init $d --outline "$d\01_sources\draft.json"
+& $py scripts\ingest.py "$d\00_raw" --deck $d
 ```
 
-Map anchors to slides and real `source_refs`. Separate category_tags from visible_conditions. Preserve numbers, units and omissions. Use condition_scope only for shared limits. For prediction slides keep the answer for the reveal. Avoid four consecutive high-density pages. Plan `visual_strategy` including media rights, `icon_count`, vector fallback and `discarded_layouts` reasons for unused originals. Explain ZERO_MEDIA_WARNING.
-Before show-1 check `references/typography-pairing.md`. Preserve risky font requests verbatim in principles or pass `--font-request`.
+核对 `01_sources/manifest.json`（含视频分辨率/宽高比/编解码与自动抽取的非黑屏封面帧）并整理 `01_sources/facts.md`。若视频非 H.264 `.mp4`，运行 `scripts\media.py prepare-video <file> --out-dir "$d\01_sources\media" --transcode`。指定模板时用 `scripts\templates.py onboard` / `search` / `extract-element`。详情见 `references/svg-and-native-slots.md`。
+
+## Stage 2 — 撰写 `outline.md` 并过 Gate 1
+
+在 `$d\outline.md` 写出人类 10 秒能看懂的逐页方案：每页标题、核心论点、拟用版式、原生图表/表格/视频规划、以及局部改版中哪些原页保留。
+
+**GATE 1 — 暂停确认**：展示 `outline.md` 后立即停下等待用户自然语言回复。用户确认后在 `$d\state.json` 记录 `{"gate1_approved": true}` 并进入 Stage 3。
+
+## Stage 3 — `spec.json`、2–3 页样页与 Gate 2
+
+按 `contracts/spec.schema.json` 编写 `$d\spec.json`（配色与本机已装字体配对参考 `references/design-taste-and-anti-slop.md` 与 `scripts/slide_kit.py`）。优先使用 `slide_kit.py` 的光学居中 `center_in_box`、中文折行 `wrap_cjk_text`、悬挂引号与商务组件撰写 2–3 页样页 `slides/slide_NN.svg`（自动跳过 `preserve_original` 原页）：
 
 ```powershell
-& $py scripts\validate.py outline "$d\02_outline.json" --sources-dir "$d\01_sources"
-& $py scripts\approvals.py show-1 $d
-```
-
-**GATE 1 — MANDATORY PAUSE** — Present the archived outline page by page, all claim and source differences, template duties, pilot policy, density, omissions, reasons and any `font_risk.sample` with alternatives. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
-On the next turn use `scripts/approvals.py approve-1 $d --snapshot <id> --reply <verbatim>` with the actual user response. Unmarked historical 1.3 and explicitly signed projects require `--event` instead per `references/trusted-events.md`. Check the decision even on exit 0. For `clarify` follow guidance, separate supplements from approval and re-present changes. Font risk requires the specific confirmation. Require the receipt and derived `approved_by_user`. Revisions or changed content require a fresh presentation. Never author an approval or use test overrides.
-
-## Stage 3 — Spec, pilots and second decision
-
-Inherit the outline schema_version in `03_spec.json` using `contracts/v1.3/spec.schema.json` for V6. Use `scripts/review_packet.py $d --select-pilot --json` and follow `next_step` per `references/template-comparison.md`. The Art Director selects 2–3 representative `pilot_slides`, semantic colors and installed fonts. The Coordinator locks `03_spec.json` with canvas, theme, approved text, sources, roles, media, layout decisions and speaker notes. Keep production instructions in optional 1.3 `author_notes` only. Check `theme.fonts` CJK/Latin slots, mono, faux bold and card conflicts. Review `layout_archetype` repetition across pages.
-Set `default_transition`, `default_animation`, `animation_stagger`. Per slide choose `group_animations` or 1.3 `choreography` per `references/motion-audit.md`. Bind unique top-level IDs, keep the question in `stage_0_visible`, group image and caption in one beat and reveal answers separately.
-
-```powershell
-& $py scripts\validate.py spec "$d\03_spec.json" --outline "$d\02_outline.json" --check-templates
-```
-
-- Import before drafting if needed. Only extract assets to 04_slides after Gate 1. For approved template imports from `templates/_inbox/`, follow `references/workflow-commands.md`. Use `template_onboard.py search` with `--image-hash`, then `template_onboard.py extract-element` with `--copy-assets-to` and `--asset-href-prefix` or `--embed-images`. Check `elements_index.json`, `el_<hash12>.svg`, `img_<hash12>`, actual `data-template-ref` placement and old labels. Scope `--asset-root` to the template for original checks. Only maintainers run `template_onboard.py refresh-brand` for font diagnostics using `brand.json`. Check imported `small_font_warnings` separately.
-- For 1.3 plan named `image_slots` and visible crops. Use `--role coordinator` on spec updates. Serialize `fetch_media.py` for `local_asset` and `web_photo` per `references/fetch-slots.md`. Follow `references/generate-slots.md` for `generate_assets.py` and `ai_generate`. Check credits, watermarks and fallback. Revalidate after updates.
-- Measure approved copy, media and installed fonts per `references/template-measurement.md` for calibrated originals. Use `scripts/layout_decision.py $d --slide 2 --handoff --json` for the chosen original page per `references/layout-decision.md`. Resolve overflow first.
-- For diagrams follow `references/diagram-patterns.md`. Use `icon_catalog.py search` then `icon_catalog.py embed`. Check duplicate icons, repeated vectors and shells across the SVG directory. Reserve `data-brand-mark="true"` for brand elements.
-- Follow `references/author-ready.md` for assigned pages, enabling design cards for complex types. Author only the pilots using `references/svg-authoring-guide.md`. Validate the SVGs with the spec before each build. Use `--no-motion` only for debugging.
-- During V6 revisions, run `scripts/preview.py $d` for changed pilots or add `--slides 4,7-9` for specific authorized pages. For repeated WPS edits add `--renderer wps --session`, send `next` after edits and `quit` before review. Use `--refresh` after host, font or converter updates. Inspect the returned original-numbered PNGs. Always rebuild and render the complete pilot or final set below for review.
-
-If any selected pilot uses `choreography`, replace `--renderer auto` with `--renderer wps --capture-steps` below. Other 1.3 decks may opt in. Keep 1.1–1.2 static.
-
-```powershell
-& $py scripts\validate.py svg "$d\04_slides" --spec "$d\03_spec.json"
+& $py scripts\preflight.py $d
 & $py scripts\build_pptx.py $d --pilot --json
-& $py scripts\render_qa.py "$d\06_output\pilot.pptx" --out-dir "$d\05_qa" --renderer auto --json
-& $py scripts\validate.py qa $d --for-review --json
+& $py scripts\qa_render.py "$d\output\pilot.pptx" --out-dir "$d\qa\pilot" --renderer auto --json
 ```
 
-**Pre-Gate Critic Pass** — Bind a fresh read-only Independent Critic via `scripts/review_packet.py $d --author <author> --critic <critic> --coordinator <coordinator> --isolation fresh_read_only --can-view --viewer-brief --json` with actual session IDs after confirming viewing capability. Send only the viewer and classification instructions. Forward viewer.page_facts unchanged. Keep `coordinator.packet_path` for scoring. See `references/critic-dispatch.md` for signed and legacy routes. Prefer --observe-session with --host and --inspect for host_extracted records. Mark transcripts unverified. Label file fallback --observe-file <file> --provenance transcribed --inspect. Check every returned page and require `ready`. Use `--observations` for prior findings. Collect --compare-session or a labeled --compare-file when required. Copy `event_id` to `observation_id` and packet fields per `references/workflow-commands.md`. Follow the five red lines and eight checks in `references/failure-modes-checklist.md`. Inspect real PNGs, check original page numbers and anchor coverage. Without an independent viewer keep review pending.
-Both reviewers apply `references/design-review-checklist.md` (FM-09–12) on new packets. Inspect `allsteps.png` when present, including frame zero and each reveal.
-The Coordinator checks `static_warnings` and resolves `contact_sheet.png`, every `pages/` PNG and playback from `05_qa/qa_report.json` relative to 05_qa. New 1.3 renders use `05_qa/<render_id>/`. Follow recorded paths for older batches. Record findings with `--record-review` using the current render ID and review file per `references/issue-history.md`. The frozen checklist's legacy writing examples do not apply to registered renders.
-Inspect every pilot and map all remaining anchors to the spec. Complete internal review, fix blockers and repeat validation, build, rendering and independent inspection after changes. Only then run `scripts/approvals.py show-2 $d`.
+含 `choreography` 动效时改用 `--renderer wps --capture-steps`（见 `references/motion-and-playback.md`）。渲染后派 1 次新鲜只读视觉审稿查看 `contact_sheet.png` 与逐页 1920×1080 PNG，按 `references/visual-qa-checklist.md` 写入 `$d\qa\pilot\review.md` 并修复硬伤。
 
-**GATE 2 — MANDATORY PAUSE** — Present the returned archived contact sheet and every pilot PNG with original slide numbers, archived `allsteps` and `steps` when present, required comparisons and every deferred duty/page pair in `pilot_coverage` when present. Save the snapshot ID, end your turn immediately and **WAIT for explicit user approval**.
-On the next turn use `scripts/approvals.py approve-2 $d --snapshot <id> --reply <verbatim>` with the same version rules as Gate 1. Require the matching decision and derived `pilot_approved_by_user`. Changed pilot inputs or shared dependencies require fresh pilots and approval. For non-pilot reselection recheck the receipt before reusing it.
+**GATE 2 — 暂停确认**：展示样页 `contact_sheet.png`、逐页 PNG 与审美要点后立即停下等待用户自然语言回复。确认后更新 `state.json` 的 `gate2_approved: true`。
 
-## Stage 4 — Author and assemble
+## Stage 4 — 完成剩余页面与整稿组装
 
-Slide Authors work serially or on disjoint remaining pages. Use the approved spec and ready handoffs. Validate each page. The Coordinator reruns the Stage 3 SVG check on the full set and assembles `06_output/deck.pptx`.
+串行或按不重叠页码并行补齐其余 `slides/slide_NN.svg`（见 `references/windows-and-parallel.md`），由主控统一执行静态预检、事实核对与组装：
 
 ```powershell
+& $py scripts\preflight.py $d
 & $py scripts\build_pptx.py $d --json
+& $py scripts\facts_check.py $d --pptx "$d\output\deck.pptx"
 ```
 
-## Stage 5 — Render, review and sign off
-
-Recheck the full spec. For any `choreography` use `--renderer wps --capture-steps` in place of `--renderer auto` even if the pilots were static.
+## Stage 5 — 全稿实图终审与交付
 
 ```powershell
-& $py scripts\render_qa.py $d --renderer auto --json
+& $py scripts\qa_render.py "$d\output\deck.pptx" --out-dir "$d\qa\final" --renderer auto --json
 ```
 
-**Pre-Gate Critic Pass** — Repeat the Stage 3 procedure with a fresh read-only Independent Critic on this full render. Both reviewers inspect every PNG. Verify visible contributions and actual playback where required per `references/fulfillment.md`. Verify all anchors on screen. Keep unresolved red lines at `needs_fix`. Repair content, then structure, then decoration. After at most two automatic repair rounds with fresh reviews, withhold delivery for any remaining blockers.
-For revisions verify each applicable directive against this final render or record an explicit user waiver. Only the Coordinator requests `passed` with `--record-review` on a reviewed final. Repeat strict outline, spec and SVG validation, then run the following checks with `p0_count` zero. `--allow-pending` is for intermediate diagnostics only.
-
-```powershell
-& $py scripts\validate.py qa $d --json
-& $py scripts\recover_delivery.py $d --json
-```
-
-Deliver only the verified current package when recovery reports `deliver`. Give the editable PPTX first, project location next, then evidence gaps and requested materials. Keep the project. Never automatically call scripts/clean.py. Skip nested slugs. Explicit --apply invalidates QA.
+再派 1 次新鲜只读视觉审稿逐页检查 `qa/final/` 实图与 `revision.md` 全部条目，写入 `$d\qa\final\review.md`。修复所有硬伤后重新构建与渲染；确认零硬伤后交付 `$d\output\deck.pptx`（如含视频或保留页动画，如实注明放映态回放需在 PowerPoint/WPS 中实测）。保留工程目录，绝不自动调用 `scripts/clean.py --apply`。
