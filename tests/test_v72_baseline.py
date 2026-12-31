@@ -243,3 +243,43 @@ def test_10_spec_schema_single_source_of_truth() -> None:
         source_pptx={"path": "00_raw/orig.pptx"},
     )
     jsonschema.validate(instance=sample, schema=schema)
+
+
+def test_11_build_retries_transient_windows_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    deck = tmp_path / "deck_retry"
+    _write_svg(
+        deck / "slides" / "slide_01.svg",
+        '<rect width="1280" height="720" fill="#FFFFFF"/>'
+        '<text x="80" y="120" font-size="36" fill="#0F172A">瞬态文件锁重试测试</text>'
+        '<text x="80" y="200" font-size="22" fill="#475569">验证 Windows Access Denied 短退避重试</text>',
+    )
+    spec = _minimal_spec([{"slide_number": 1, "output_svg": "slide_01.svg", "action_title": "瞬态重试"}])
+    (deck / "spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    real_convert = build_pptx.convert_svgs_to_native_pptx
+    calls = {"n": 0}
+
+    def flaky_convert(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise PermissionError(13, "Access is denied", "slideMaster1.xml.rels")
+        return real_convert(*args, **kwargs)
+
+    monkeypatch.setattr(build_pptx, "convert_svgs_to_native_pptx", flaky_convert)
+    monkeypatch.setattr(build_pptx.time, "sleep", lambda _d: None)
+
+    report = build_pptx.build_deck(deck, backup=False)
+    assert calls["n"] == 3
+    assert report["ok"] is True
+    assert Path(report["pptx_path"]).is_file()
+
+    # Non-transient errors must not be retried
+    non_lock_calls = {"n": 0}
+
+    def fail_value_error():
+        non_lock_calls["n"] += 1
+        raise ValueError("bad input")
+
+    with pytest.raises(ValueError, match="bad input"):
+        build_pptx._retry_transient_lock(fail_value_error)
+    assert non_lock_calls["n"] == 1

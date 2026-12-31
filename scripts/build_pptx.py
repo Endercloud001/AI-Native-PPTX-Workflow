@@ -19,7 +19,8 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any, Sequence
+import time
+from typing import Any, Callable, Sequence, TypeVar
 import uuid
 import zipfile
 from xml.etree import ElementTree as ET
@@ -51,6 +52,37 @@ SVG_NS = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
 SVG_BLIP_EXT_URI = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}"
 SPEC_SCHEMA_PATH = REPO_ROOT / "contracts" / "spec.schema.json"
 _SLIDE_XML_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
+_TRANSIENT_WINERRORS = frozenset({5, 32, 33})
+_T = TypeVar("_T")
+
+
+def _is_transient_windows_lock(exc: BaseException) -> bool:
+    """True for transient Windows AV/indexer file-lock errors (WinError 5/32/33)."""
+    if isinstance(exc, PermissionError):
+        return True
+    return isinstance(exc, OSError) and getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS
+
+
+def _retry_transient_lock(
+    fn: Callable[[], _T],
+    *,
+    cleanup: Callable[[], None] | None = None,
+    delays: Sequence[float] = (0.2, 0.5, 1.0),
+) -> _T:
+    """Retry transient Windows file-lock errors with short backoff; never mask other errors."""
+    for delay in (*delays, None):
+        try:
+            return fn()
+        except OSError as exc:
+            if delay is None or not _is_transient_windows_lock(exc):
+                raise
+            if cleanup is not None:
+                try:
+                    cleanup()
+                except OSError:
+                    pass
+            time.sleep(delay)
+    raise AssertionError("unreachable")  # pragma: no cover
 
 
 class BuildError(Exception):
@@ -489,22 +521,27 @@ def build_deck(
                 spec, rebuilt_plans, motion=motion
             )
             mkw = {"animation_stagger": m_stagger} if motion_enabled else {}
-            convert_svgs_to_native_pptx(
-                [p.svg_path for p in rebuilt_plans if p.svg_path is not None],
-                target_for_svg,
-                resource_root=slides_dir,
-                notes=notes_map or None,
-                transition=m_trans,
-                transition_duration=m_dur,
-                animation=m_anim,
-                animation_trigger=m_trig,
-                animation_config=m_cfg,
-                **mkw,
-                verbose=verbose,
-                spec_fonts=spec["theme"].get("fonts"),
-                image_optimize=False,
+            _retry_transient_lock(
+                lambda: convert_svgs_to_native_pptx(
+                    [p.svg_path for p in rebuilt_plans if p.svg_path is not None],
+                    target_for_svg,
+                    resource_root=slides_dir,
+                    notes=notes_map or None,
+                    transition=m_trans,
+                    transition_duration=m_dur,
+                    animation=m_anim,
+                    animation_trigger=m_trig,
+                    animation_config=m_cfg,
+                    **mkw,
+                    verbose=verbose,
+                    spec_fonts=spec["theme"].get("fonts"),
+                    image_optimize=False,
+                ),
+                cleanup=lambda: target_for_svg.unlink(missing_ok=True),
             )
-            notes_written = _finalize_notes_and_vertical(target_for_svg, rebuilt_plans)
+            notes_written = _retry_transient_lock(
+                lambda: _finalize_notes_and_vertical(target_for_svg, rebuilt_plans)
+            )
 
             # Slice 2 hook: inject native charts, tables, videos if declared
             if any(p.native_slots for p in rebuilt_plans):
@@ -567,7 +604,10 @@ def build_deck(
     finally:
         for tmp in (temp_deck, temp_rebuilt):
             if tmp.exists():
-                tmp.unlink(missing_ok=True)
+                try:
+                    _retry_transient_lock(lambda p=tmp: p.unlink(missing_ok=True), delays=(0.1, 0.3))
+                except OSError:
+                    pass
 
 
 def main(argv: list[str] | None = None) -> int:
