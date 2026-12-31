@@ -1,159 +1,97 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://local.ai-ppt-workflow/contracts/spec.schema.json",
-  "title": "DeckDesignSpec",
-  "description": "门禁 2 产物（03_spec.json）：固化全局视觉 Token、模板引用与每页版式/元素/图表/配图契约，供单页独立渲染。",
+  "title": "DeckSpecV72",
+  "description": "V7.2 single-source-of-truth deck specification for native editable PPTX assembly.",
   "type": "object",
-  "required": [
-    "schema_version",
-    "project_slug",
-    "canvas",
-    "theme",
-    "pilot_slides",
-    "slides"
-  ],
-  "additionalProperties": false,
+  "required": ["project_slug", "canvas", "theme", "slides"],
+  "additionalProperties": true,
   "properties": {
     "schema_version": {
       "type": "string",
-      "const": "1.1"
+      "default": "2.0"
     },
     "project_slug": {
       "type": "string",
-      "pattern": "^[a-z0-9][a-z0-9-]{1,62}$"
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "title": {
+      "type": "string"
+    },
+    "scenario": {
+      "type": "string",
+      "enum": ["live_talk", "executive_brief", "read_ahead", "training", "pitch"],
+      "default": "live_talk"
+    },
+    "source_pptx": {
+      "type": "object",
+      "description": "Optional existing PPTX used as OPC base for partial revision and lossless slide preservation.",
+      "required": ["path"],
+      "additionalProperties": false,
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+      }
     },
     "canvas": {
       "type": "object",
-      "required": [
-        "width_px",
-        "height_px",
-        "aspect_ratio"
-      ],
+      "required": ["width_px", "height_px"],
       "additionalProperties": false,
       "properties": {
-        "width_px": {
-          "type": "integer",
-          "enum": [
-            1280,
-            1920
-          ]
-        },
-        "height_px": {
-          "type": "integer",
-          "enum": [
-            720,
-            1080
-          ]
-        },
-        "aspect_ratio": {
-          "type": "string",
-          "const": "16:9"
-        }
+        "width_px": { "type": "integer", "enum": [1280, 1920] },
+        "height_px": { "type": "integer", "enum": [720, 1080] },
+        "aspect_ratio": { "type": "string", "const": "16:9", "default": "16:9" }
       }
     },
     "theme": {
       "type": "object",
-      "required": [
-        "source_type",
-        "name",
-        "palette",
-        "fonts"
-      ],
-      "additionalProperties": false,
+      "required": ["palette", "fonts"],
+      "additionalProperties": true,
       "properties": {
         "source_type": {
           "type": "string",
-          "enum": [
-            "user_template",
-            "builtin_style"
-          ]
+          "enum": ["builtin_style", "user_template"],
+          "default": "builtin_style"
         },
-        "name": {
-          "type": "string",
-          "minLength": 1
-        },
-        "template_dir": {
-          "type": "string"
-        },
+        "name": { "type": "string", "minLength": 1 },
+        "template_dir": { "type": "string" },
         "palette": {
           "type": "object",
-          "required": [
-            "bg_primary",
-            "bg_surface",
-            "text_primary",
-            "text_secondary",
-            "accent_primary"
-          ],
-          "additionalProperties": {
-            "type": "string",
-            "pattern": "^#[0-9A-Fa-f]{6}$"
-          },
+          "required": ["bg_primary", "bg_surface", "text_primary", "accent_primary"],
+          "additionalProperties": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
           "properties": {
-            "bg_primary": {
-              "type": "string",
-              "pattern": "^#[0-9A-Fa-f]{6}$"
-            },
-            "bg_surface": {
-              "type": "string",
-              "pattern": "^#[0-9A-Fa-f]{6}$"
-            },
-            "text_primary": {
-              "type": "string",
-              "pattern": "^#[0-9A-Fa-f]{6}$"
-            },
-            "text_secondary": {
-              "type": "string",
-              "pattern": "^#[0-9A-Fa-f]{6}$"
-            },
-            "accent_primary": {
-              "type": "string",
-              "pattern": "^#[0-9A-Fa-f]{6}$"
-            },
-            "accent_secondary": {
-              "type": "string",
-              "pattern": "^#[0-9A-Fa-f]{6}$"
-            }
+            "bg_primary": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "bg_surface": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "text_primary": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "text_secondary": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "accent_primary": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+            "accent_secondary": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
           }
         },
         "fonts": {
           "type": "object",
-          "required": [
-            "heading",
-            "body",
-            "mono"
-          ],
-          "additionalProperties": false,
+          "required": ["heading", "body"],
+          "additionalProperties": { "type": "string", "minLength": 1 },
           "properties": {
-            "heading": {
-              "type": "string"
-            },
-            "body": {
-              "type": "string"
-            },
-            "mono": {
-              "type": "string"
-            }
+            "heading": { "type": "string", "minLength": 1 },
+            "body": { "type": "string", "minLength": 1 },
+            "mono": { "type": "string", "minLength": 1 },
+            "heading_cjk": { "type": "string", "minLength": 1 },
+            "heading_latin": { "type": "string", "minLength": 1 },
+            "body_cjk": { "type": "string", "minLength": 1 },
+            "body_latin": { "type": "string", "minLength": 1 }
           }
         }
       }
     },
     "pilot_slides": {
       "type": "array",
-      "minItems": 1,
-      "maxItems": 60,
-      "items": {
-        "type": "integer",
-        "minimum": 1
-      },
-      "description": "门禁 2 先行渲染的标杆样页编号（通常为封面 + 1 页核心内容页）。"
-    },
-    "pilot_approved_by_user": {
-      "type": "boolean",
-      "default": false
+      "items": { "type": "integer", "minimum": 1 },
+      "default": [1, 2]
     },
     "motion": {
       "type": "object",
-      "description": "可选的全局页面切换与对象入场动效配置（透传至原生 ppt_master 引擎）。",
       "additionalProperties": false,
       "properties": {
         "default_transition": {
@@ -161,243 +99,162 @@
           "enum": ["none", "fade", "push", "wipe", "cover", "reveal", "uncover", "split", "morph"],
           "default": "fade"
         },
-        "transition_duration": {
-          "type": "number",
-          "minimum": 0.1,
-          "maximum": 3.0,
-          "default": 0.4
-        },
-        "default_animation": {
-          "type": "string",
-          "enum": ["none", "auto", "entrance_appear", "entrance_fade", "entrance_fly", "entrance_wipe", "entrance_zoom", "entrance_split", "entrance_peek"],
-          "default": "none"
-        },
-        "animation_trigger": {
-          "type": "string",
-          "enum": [
-            "after-previous",
-            "on-click",
-            "with-previous"
-          ],
-          "default": "after-previous"
-        },
-        "animation_stagger": {
-          "type": "number",
-          "minimum": 0.0,
-          "maximum": 1.0,
-          "default": 0.15
-        }
+        "transition_duration": { "type": "number", "minimum": 0.1, "maximum": 3.0, "default": 0.4 },
+        "default_animation": { "type": "string", "default": "none" },
+        "animation_trigger": { "type": "string", "enum": ["after-previous", "on-click", "with-previous"], "default": "after-previous" },
+        "animation_stagger": { "type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.15 }
       }
     },
     "slides": {
       "type": "array",
-      "minItems": 3,
+      "minItems": 1,
       "items": {
         "type": "object",
-        "required": [
-          "slide_number",
-          "output_svg",
-          "layout_pattern",
-          "action_title",
-          "blocks"
-        ],
-        "additionalProperties": false,
+        "required": ["slide_number"],
+        "additionalProperties": true,
         "properties": {
-          "slide_number": {
-            "type": "integer",
-            "minimum": 1
-          },
-          "output_svg": {
+          "slide_number": { "type": "integer", "minimum": 1 },
+          "preserve_original": { "type": "boolean", "default": false },
+          "original_slide_index": { "type": "integer", "minimum": 1 },
+          "output_svg": { "type": "string", "pattern": "^slide_[0-9]{2,3}\\.svg$" },
+          "layout_pattern": { "type": "string" },
+          "action_title": { "type": "string" },
+          "subtitle": { "type": "string" },
+          "template_layout_ref": { "type": "string" },
+          "element_refs": { "type": "array", "items": { "type": "string" } },
+          "author_notes": { "type": "string" },
+          "speaker_notes": { "type": "string" },
+          "transition": {
             "type": "string",
-            "pattern": "^slide_[0-9]{2,3}\\.svg$"
+            "enum": ["none", "fade", "push", "wipe", "cover", "reveal", "uncover", "split", "morph"]
           },
-          "layout_pattern": {
-            "type": "string",
-            "minLength": 2
-          },
-          "template_layout_ref": {
-            "type": "string"
-          },
-          "layout_decision": {
+          "transition_duration": { "type": "number", "minimum": 0.1, "maximum": 3.0 },
+          "animation": { "type": "string" },
+          "group_animations": { "type": "object" },
+          "choreography": {
             "type": "object",
-            "additionalProperties": false,
-            "required": ["mode", "layout_id", "reason"],
+            "required": ["stage_0_visible", "beats"],
+            "additionalProperties": true,
             "properties": {
-              "mode": {"enum": ["manual", "selected"]},
-              "layout_id": {"type": "string", "pattern": "\\S"},
-              "reason": {"type": "string", "pattern": "\\S"},
-              "assignments": {"type": "object", "additionalProperties": {"type": "string", "pattern": "\\S"}},
-              "report_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-              "style_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-              "input_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-            }
-          },
-          "element_refs": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "default": []
-          },
-          "action_title": {
-            "type": "string",
-            "minLength": 4
-          },
-          "subtitle": {
-            "type": "string"
-          },
-          "blocks": {
-            "type": "array",
-            "minItems": 1,
-            "items": {
-              "type": "object",
-              "required": [
-                "block_id",
-                "kind",
-                "content"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "block_id": {
-                  "type": "string"
-                },
-                "kind": {
-                  "type": "string",
-                  "enum": [
-                    "kpi",
-                    "text_card",
-                    "bullet_list",
-                    "table",
-                    "svg_chart",
-                    "svg_diagram",
-                    "quote"
-                  ]
-                },
-                "content": {
-                  "type": "object"
-                },
-                "evidence": {
-                  "description": "本块在原页承载的门 1 子断言。保留原文定位和口径，复算结果另列。",
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "additionalProperties": false,
-                    "required": [
-                      "claim_id", "source_id", "locator", "statement", "numbers",
-                      "unit", "time_range", "limitations"
-                    ],
-                    "properties": {
-                      "claim_id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
-                      "source_id": {"type": "string", "pattern": "^S[0-9]{2,}$"},
-                      "locator": {"type": "string", "pattern": "\\S"},
-                      "statement": {"type": "string", "pattern": "\\S"},
-                      "numbers": {"type": "array", "items": {"type": "string", "pattern": "\\S"}},
-                      "unit": {"type": "string"},
-                      "time_range": {"type": "string"},
-                      "limitations": {"type": "array", "items": {"type": "string", "pattern": "\\S"}},
-                      "numerator": {"type": "number"},
-                      "denominator": {"type": "number", "exclusiveMinimum": 0},
-                      "reported_value": {"type": "number"},
-                      "computed_value": {"type": "number"},
-                      "precision": {"type": "integer", "minimum": 0},
-                      "task": {"type": "string", "pattern": "\\S"},
-                      "comparison": {"enum": ["percentage_points", "relative_change", "qualitative", "incomparable"]},
-                      "axis_id": {"type": "string", "pattern": "\\S"},
-                      "magnitude": {"type": "string", "pattern": "\\S"},
-                      "conflict_status": {"type": "string", "pattern": "\\S"}
-                    }
+              "stage_0_visible": { "type": "array", "items": { "type": "string" } },
+              "max_clicks": { "type": "integer", "minimum": 1, "default": 5 },
+              "beats": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["beat"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "beat": { "type": "integer", "minimum": 1 },
+                    "groups": { "type": "array", "items": { "type": "string" } },
+                    "swap_in_place": {
+                      "type": "object",
+                      "required": ["out", "in"],
+                      "properties": {
+                        "out": { "type": "string" },
+                        "in": { "type": "string" }
+                      }
+                    },
+                    "effect": { "type": "string" },
+                    "intent": { "type": "string" }
                   }
                 }
               }
             }
           },
-          "image_slot": {
-            "description": "单页唯一的权威配图槽位声明（禁止在 blocks[].kind 中声明 image_slot）。",
+          "native_slots": {
             "type": "object",
-            "required": [
-              "prompt",
-              "aspect_ratio",
-              "fallback_mode"
-            ],
             "additionalProperties": false,
             "properties": {
-              "prompt": {
-                "type": "string"
-              },
-              "aspect_ratio": {
-                "type": "string",
-                "enum": [
-                  "16:9",
-                  "4:3",
-                  "1:1",
-                  "3:4"
-                ]
-              },
-              "fallback_mode": {
-                "type": "string",
-                "const": "vector_only"
-              },
-              "resolved_asset_path": {
-                "type": "string"
-              },
-                "acquisition_mode": {
-                  "type": "string",
-                  "enum": ["ai_generate", "web_photo", "template_asset", "local_asset"],
-                  "default": "ai_generate"
-                },
-                "source_url": {
-                  "type": "string"
-                },
-                "credit": {
-                  "type": "string"
-                },
-                "watermark_checked": {
-                  "type": "boolean",
-                  "default": false
+              "charts": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["kind", "categories", "series"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "kind": { "type": "string", "enum": ["column", "bar", "line", "doughnut", "pie"] },
+                    "title": { "type": "string" },
+                    "categories": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                    "series": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "object",
+                        "required": ["name", "values"],
+                        "properties": {
+                          "name": { "type": "string" },
+                          "values": { "type": "array", "minItems": 1, "items": { "type": "number" } },
+                          "unit": { "type": "string" }
+                        }
+                      }
+                    },
+                    "colors": { "type": "array", "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" } },
+                    "data_labels": { "type": "boolean", "default": true },
+                    "font_family": { "type": "string" },
+                    "font_size_pt": { "type": "number", "minimum": 6, "maximum": 36 },
+                    "legend": { "type": "boolean", "default": true }
+                  }
                 }
+              },
+              "tables": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["headers", "rows"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "headers": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+                    "rows": {
+                      "type": "array",
+                      "items": { "type": "array", "items": { "type": ["string", "number"] } }
+                    },
+                    "col_widths": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 } },
+                    "header_fill": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "header_text": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "zebra_fill": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "row_fill": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "text_color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "border_color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+                    "font_family": { "type": "string" },
+                    "font_size_pt": { "type": "number", "minimum": 7, "maximum": 28 },
+                    "align": {
+                      "oneOf": [
+                        { "type": "string", "enum": ["left", "center", "right"] },
+                        { "type": "array", "items": { "type": "string", "enum": ["left", "center", "right"] } }
+                      ]
+                    }
+                  }
+                }
+              },
+              "videos": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["source"],
+                  "additionalProperties": true,
+                  "properties": {
+                    "source": { "type": "string", "minLength": 1 },
+                    "poster": { "type": "string" },
+                    "play_mode": { "type": "string", "enum": ["on_click", "auto"], "default": "on_click" },
+                    "loop": { "type": "boolean", "default": false },
+                    "mute": { "type": "boolean", "default": false }
+                  }
+                }
+              }
             }
           },
-          "speaker_notes": {
-            "type": "string"
-          },
-          "transition": {
-            "type": "string",
-            "enum": ["none", "fade", "push", "wipe", "cover", "reveal", "uncover", "split", "morph"]
-          },
-          "animation": {
-            "type": "string",
-            "enum": ["none", "auto", "entrance_appear", "entrance_fade", "entrance_fly", "entrance_wipe", "entrance_zoom", "entrance_split", "entrance_peek"]
-          },
-          "transition_duration": {
-            "type": "number",
-            "minimum": 0.1,
-            "maximum": 3.0
-          },
-          "group_animations": {
-            "type": "object",
-            "description": "按顶层 <g id> 指定的对象入场动画（映射至 ppt_master animation_config slides[*].groups）。",
-            "additionalProperties": {
+          "facts": {
+            "type": "array",
+            "description": "Optional structured label-value facts checked against slide SVG and native chart/table data.",
+            "items": {
               "type": "object",
-              "additionalProperties": false,
+              "required": ["value"],
+              "additionalProperties": true,
               "properties": {
-                "effect": {
-                  "type": "string",
-                  "enum": ["none", "auto", "entrance_appear", "entrance_fade", "entrance_fly", "entrance_wipe", "entrance_zoom", "entrance_split", "entrance_peek"]
-                },
-                "trigger": {
-                  "type": "string",
-                  "enum": ["after-previous", "on-click", "with-previous"]
-                },
-                "delay": {
-                  "type": "number",
-                  "minimum": 0.0,
-                  "maximum": 10.0
-                },
-                "duration": {
-                  "type": "number",
-                  "minimum": 0.1,
-                  "maximum": 5.0
-                }
+                "label": { "type": "string" },
+                "value": { "type": ["string", "number"] },
+                "unit": { "type": "string" }
               }
             }
           }
