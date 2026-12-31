@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageDraw
+import pytest
 
 from scripts import build_pptx, preflight, slide_kit
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows TrueType font registry")
 def test_optical_center_y_accuracy_within_1_5px() -> None:
     box_top, box_h = 100.0, 80.0
     text = "2026 Q4 核心增长 24.5%"
