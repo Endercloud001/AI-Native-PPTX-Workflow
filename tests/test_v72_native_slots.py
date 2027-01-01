@@ -1,6 +1,7 @@
 """Slice 2 tests: unified native slots (charts, tables, local .mp4 videos) + timing merge + video ingest/transcode."""
 from __future__ import annotations
 
+import io
 import json
 from pathlib import Path
 import shutil
@@ -11,7 +12,7 @@ from xml.etree import ElementTree as ET
 from pptx import Presentation
 import pytest
 
-from scripts import build_pptx, choreography, ingest, media
+from scripts import build_pptx, choreography, ingest, media, opc_preserve
 
 SVG_HEADER = '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720" viewBox="0 0 1280 720">'
 P_NS = "{http://schemas.openxmlformats.org/presentationml/2006/main}"
@@ -244,3 +245,109 @@ def test_native_charts_tables_videos_and_timing_merge(tmp_path: Path) -> None:
         assert cond is not None and cond.get("delay") == "0" and cond.get("evt") is None
 
     assert choreography.validate_unique_timing_ids(out_pptx) == []
+
+
+def test_chart_unit_visible_without_legend_and_in_workbook(tmp_path: Path) -> None:
+    deck = tmp_path / "chart_unit_deck"
+    (deck / "slides").mkdir(parents=True)
+    (deck / "slides" / "slide_01.svg").write_text(
+        f'{SVG_HEADER}<rect width="1280" height="720" fill="#FFFFFF"/>'
+        '<text x="72" y="80" font-size="32" fill="#0F172A">隐藏图例横条图单位</text>'
+        '<rect id="slot_bar" data-chart-slot="shelter" x="72" y="140" width="960" height="440" fill="#E2E8F0"/></svg>',
+        encoding="utf-8",
+    )
+    (deck / "slides" / "slide_02.svg").write_text(
+        f'{SVG_HEADER}<rect width="1280" height="720" fill="#FFFFFF"/>'
+        '<text x="72" y="80" font-size="32" fill="#0F172A">默认图例环形图单位与原题保留</text>'
+        '<rect id="slot_pie" data-chart-slot="share" x="140" y="140" width="600" height="440" fill="#E2E8F0"/></svg>',
+        encoding="utf-8",
+    )
+    spec = {
+        "schema_version": "2.0",
+        "project_slug": "chart-unit-test",
+        "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
+        "theme": {
+            "palette": {"bg_primary": "#FFFFFF", "bg_surface": "#F8FAFC", "text_primary": "#0F172A", "accent_primary": "#0F766E"},
+            "fonts": {"heading": "Microsoft YaHei", "body": "Microsoft YaHei"},
+        },
+        "slides": [
+            {
+                "slide_number": 1,
+                "output_svg": "slide_01.svg",
+                "native_slots": {
+                    "charts": {
+                        "shelter": {
+                            "kind": "bar",
+                            "categories": ["25个收容所（约）", "整个安全区（估计）"],
+                            "series": [{"name": "难民人数", "values": [7, 25], "unit": "万人"}],
+                            "legend": False,
+                        }
+                    }
+                },
+            },
+            {
+                "slide_number": 2,
+                "output_svg": "slide_02.svg",
+                "native_slots": {
+                    "charts": {
+                        "share": {
+                            "kind": "doughnut",
+                            "title": "人数分布",
+                            "categories": ["甲", "乙"],
+                            "series": [{"name": "人数", "values": [60, 40], "unit": "人"}],
+                        }
+                    }
+                },
+            },
+        ],
+    }
+    (deck / "spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    built = build_pptx.build_deck(deck)
+    out_pptx = Path(built["pptx_path"])
+
+    C_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    S_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    def _slide_chart_and_b1(zf: zipfile.ZipFile, slide_part: str) -> tuple[ET.Element, str]:
+        sroot = ET.fromstring(zf.read(slide_part))
+        chart_ref = sroot.find(f".//{{{C_NS}}}chart")
+        assert chart_ref is not None
+        srels = {r["id"]: opc_preserve._resolve_target(slide_part, r["target"]) for r in opc_preserve._parse_rels(zf, slide_part)}
+        chart_part = srels[chart_ref.get(f"{{{R_NS}}}id", "")]
+        croot = ET.fromstring(zf.read(chart_part))
+        ext = croot.find(f".//{{{C_NS}}}externalData")
+        assert ext is not None
+        crels = {r["id"]: opc_preserve._resolve_target(chart_part, r["target"]) for r in opc_preserve._parse_rels(zf, chart_part)}
+        xlsx_part = crels[ext.get(f"{{{R_NS}}}id", "")]
+        with zipfile.ZipFile(io.BytesIO(zf.read(xlsx_part))) as xzf:
+            shared = []
+            if "xl/sharedStrings.xml" in xzf.namelist():
+                s_root = ET.fromstring(xzf.read("xl/sharedStrings.xml"))
+                shared = ["".join(t.text or "" for t in si.iter(f"{{{S_NS}}}t")) for si in s_root.findall(f"{{{S_NS}}}si")]
+            wb = ET.fromstring(xzf.read("xl/workbook.xml"))
+            sh = wb.find(f".//{{{S_NS}}}sheet")
+            assert sh is not None
+            wrels = {r["id"]: opc_preserve._resolve_target("xl/workbook.xml", r["target"]) for r in opc_preserve._parse_rels(xzf, "xl/workbook.xml")}
+            ws = ET.fromstring(xzf.read(wrels[sh.get(f"{{{R_NS}}}id", "")]))
+            b1 = next(c for c in ws.findall(f".//{{{S_NS}}}c") if c.get("r") == "B1")
+            v = b1.find(f"{{{S_NS}}}v")
+            hdr = shared[int(v.text)] if (b1.get("t") == "s" and v is not None and v.text) else "".join(b1.itertext())
+        return croot, hdr
+
+    with zipfile.ZipFile(out_pptx) as zf:
+        c1, b1_slide1 = _slide_chart_and_b1(zf, "ppt/slides/slide1.xml")
+        assert c1.find(f".//{{{C_NS}}}legend") is None
+        val_ax_title = "".join(t.text or "" for t in c1.findall(f".//{{{C_NS}}}valAx/{{{C_NS}}}title//{{{A_NS}}}t"))
+        assert "万人" in val_ax_title
+        ser1_tx = "".join(v.text or "" for v in c1.findall(f".//{{{C_NS}}}ser/{{{C_NS}}}tx//{{{C_NS}}}v"))
+        assert ser1_tx == "难民人数（万人）"
+        assert b1_slide1 == "难民人数（万人）"
+
+        c2, b1_slide2 = _slide_chart_and_b1(zf, "ppt/slides/slide2.xml")
+        assert c2.find(f".//{{{C_NS}}}legend") is not None
+        chart2_title = "".join(t.text or "" for t in c2.findall(f".//{{{C_NS}}}chart/{{{C_NS}}}title//{{{A_NS}}}t"))
+        assert chart2_title == "人数分布（单位：人）"
+        assert b1_slide2 == "人数（人）"

@@ -159,6 +159,24 @@ def _remove_placeholder_shape(slide: Any, box: SlotBox) -> bool:
     return False
 
 
+def _series_header_with_unit(name: str, unit: str) -> str:
+    raw = name.strip()
+    u = unit.strip()
+    if not u:
+        return raw
+    if f"（{u}）" in raw or f"({u})" in raw:
+        return raw
+    return f"{raw}（{u}）"
+
+
+def _title_declares_unit(title: str, unit_str: str) -> bool:
+    if not title or not unit_str:
+        return False
+    if f"（{unit_str}）" in title or f"({unit_str})" in title:
+        return True
+    return re.search(rf"(?:单位|unit)\s*[：:]\s*{re.escape(unit_str)}(?:\s|[）)]|$)", title, re.IGNORECASE) is not None
+
+
 def _inject_chart(slide: Any, box: SlotBox, cfg: Mapping[str, Any], theme: Mapping[str, Any]) -> None:
     kind = str(cfg.get("kind", "column")).lower()
     chart_type = CHART_KIND_MAP.get(kind)
@@ -170,6 +188,9 @@ def _inject_chart(slide: Any, box: SlotBox, cfg: Mapping[str, Any], theme: Mappi
     if not categories or not series_list:
         raise NativeSlotError(f"Chart slot {box.slot_id} requires non-empty categories and series")
 
+    units = list(dict.fromkeys(str(s.get("unit") or "").strip() for s in series_list if str(s.get("unit") or "").strip()))
+    unit_str = " / ".join(units)
+
     chart_data = CategoryChartData()
     chart_data.categories = categories
     for s in series_list:
@@ -178,7 +199,8 @@ def _inject_chart(slide: Any, box: SlotBox, cfg: Mapping[str, Any], theme: Mappi
             raise NativeSlotError(
                 f"Chart slot {box.slot_id} series {s.get('name')!r} has {len(vals)} values, expected {len(categories)}"
             )
-        chart_data.add_series(str(s["name"]), tuple(vals))
+        ser_label = _series_header_with_unit(str(s["name"]), str(s.get("unit") or ""))
+        chart_data.add_series(ser_label, tuple(vals))
 
     left = Emu(round(box.x * EMU_PER_PX))
     top = Emu(round(box.y * EMU_PER_PX))
@@ -245,6 +267,21 @@ def _inject_chart(slide: Any, box: SlotBox, cfg: Mapping[str, Any], theme: Mappi
         for idx, pt in enumerate(plot.series[0].points):
             pt.format.fill.solid()
             pt.format.fill.fore_color.rgb = _rgb(colors[idx % len(colors)])
+        # Pie/doughnut legends only display category labels, never series names, so always surface unit in chart title.
+        if unit_str:
+            base_title = str(cfg.get("title") or "").strip()
+            title_text = (
+                base_title
+                if _title_declares_unit(base_title, unit_str)
+                else (f"{base_title}（单位：{unit_str}）" if base_title else f"单位：{unit_str}")
+            )
+            chart.has_title = True
+            chart.chart_title.text_frame.text = title_text
+            for p in chart.chart_title.text_frame.paragraphs:
+                p.font.name = font_family
+                p.font.size = Pt(font_size + (3 if base_title else 0))
+                p.font.bold = bool(base_title)
+                p.font.color.rgb = text_rgb if base_title else muted_rgb
     else:
         for idx, ser in enumerate(plot.series):
             rgb = _rgb(colors[idx % len(colors)])
@@ -262,6 +299,13 @@ def _inject_chart(slide: Any, box: SlotBox, cfg: Mapping[str, Any], theme: Mappi
             chart.value_axis.tick_labels.font.size = Pt(max(9.0, font_size - 1))
             chart.value_axis.tick_labels.font.color.rgb = muted_rgb
             chart.value_axis.has_major_gridlines = True
+            if unit_str and not chart.has_legend:
+                chart.value_axis.has_title = True
+                chart.value_axis.axis_title.text_frame.text = f"单位：{unit_str}"
+                for p in chart.value_axis.axis_title.text_frame.paragraphs:
+                    p.font.name = font_family
+                    p.font.size = Pt(max(9.0, font_size - 1))
+                    p.font.color.rgb = muted_rgb
         except ValueError:
             pass
 

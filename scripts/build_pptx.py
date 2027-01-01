@@ -349,22 +349,23 @@ def inspect_pptx(pptx_path: str | Path) -> dict[str, Any]:
     for slide in prs.slides:
         texts: list[str] = []
         non_pic = pic = full_canvas = 0
+        slide_charts = slide_tables = slide_videos = 0
 
         def walk(shapes) -> None:
-            nonlocal non_pic, pic, full_canvas, total_charts, total_tables, total_videos
+            nonlocal non_pic, pic, full_canvas, slide_charts, slide_tables, slide_videos
             for shape in shapes:
                 if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
                     non_pic += 1
                     walk(shape.shapes)
                     continue
                 if shape.shape_type == MSO_SHAPE_TYPE.MEDIA:
-                    total_videos += 1
+                    slide_videos += 1
                     non_pic += 1
                 elif getattr(shape, "has_chart", False):
-                    total_charts += 1
+                    slide_charts += 1
                     non_pic += 1
                 elif getattr(shape, "has_table", False):
-                    total_tables += 1
+                    slide_tables += 1
                     non_pic += 1
                 elif shape.shape_type == MSO_SHAPE_TYPE.PICTURE:
                     pic += 1
@@ -378,11 +379,14 @@ def inspect_pptx(pptx_path: str | Path) -> dict[str, Any]:
                         texts.append(txt)
 
         walk(slide.shapes)
-        if len(texts) < 2 and total_charts == 0 and total_tables == 0 and total_videos == 0:
+        if len(texts) < 2 and slide_charts == 0 and slide_tables == 0 and slide_videos == 0:
             total_full_raster += full_canvas
         total_text += len(texts)
         total_non_pic += non_pic
         total_pic += pic
+        total_charts += slide_charts
+        total_tables += slide_tables
+        total_videos += slide_videos
 
     return {
         "pptx_path": str(path),
@@ -442,6 +446,13 @@ def _build_svg_backup(plans: Sequence[SlidePlan], out_path: Path, width_px: int,
                 )
             )
     prs.save(str(out_path))
+
+
+def _scan_leftover_build_dirs(output_dir: Path) -> list[str]:
+    """Report any leftover .pptx-build-* directories in output_dir without deleting them."""
+    if not output_dir.is_dir():
+        return []
+    return sorted(child.name for child in output_dir.glob(".pptx-build-*") if child.is_dir())
 
 
 def build_deck(
@@ -584,6 +595,7 @@ def build_deck(
                 rebuilt_plans, backup_path, int(spec["canvas"]["width_px"]), int(spec["canvas"]["height_px"])
             )
 
+        leftover_build_dirs = _scan_leftover_build_dirs(primary_path.parent)
         report: dict[str, Any] = {
             "ok": True,
             "pptx_path": str(primary_path),
@@ -597,6 +609,7 @@ def build_deck(
             "transitions_applied": transitions_applied,
             "animated_slides": animated_slides,
             "metrics": info,
+            "leftover_build_dirs": leftover_build_dirs,
         }
         if preserve_report is not None:
             report["opc_preserve"] = preserve_report
@@ -641,6 +654,12 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
         print(f"Built {report['slide_count']} slide(s): {report['pptx_path']}")
+        if report.get("leftover_build_dirs"):
+            print(
+                f"WARN: leftover .pptx-build-* dir(s) in {Path(report['pptx_path']).parent}: "
+                + ", ".join(report["leftover_build_dirs"]),
+                file=sys.stderr,
+            )
     return 0
 
 

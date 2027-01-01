@@ -387,6 +387,7 @@ def convert_svgs_to_native_pptx(
     use_native_shapes: bool = True,
     use_compat_mode: bool = True,
     pptx_structure: str = "flat",
+    text_flow: str | None = "reflow",
     transition: str | None = None,
     transition_duration: float = 0.5,
     animation: str | None = None,
@@ -411,6 +412,8 @@ def convert_svgs_to_native_pptx(
         theme_font_spec = build_theme_font_spec(spec_fonts, installed_fonts=installed_fonts)
         if theme_font_spec is not None:
             kwargs["theme_font_spec"] = theme_font_spec
+    if text_flow is not None and "merge_paragraphs" not in kwargs:
+        kwargs["text_flow"] = text_flow
 
     resolved_svgs = [Path(p).resolve() for p in svg_files]
     if not resolved_svgs:

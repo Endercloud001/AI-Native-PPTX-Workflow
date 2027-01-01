@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import re
 import sys
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
@@ -18,6 +18,7 @@ if __package__ in (None, ""):
 
 import jsonschema
 
+from scripts.build_pptx import BuildError, _select_slides
 from scripts.media import probe_video
 from scripts.native_slots import parse_svg_slots
 from scripts.ppt_master_runtime import REPO_ROOT, validate_svg_project_gradients
@@ -74,11 +75,22 @@ def contrast_ratio(fg_hex: str, bg_hex: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+_STRICT_PX_RE = re.compile(r"^\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))(?:px)?\s*$", re.IGNORECASE)
+
+
 def _num(raw: str | None, default: float = 0.0) -> float:
     if not raw:
         return default
     m = re.match(r"^\s*([+-]?[\d.]+)", raw)
     return float(m.group(1)) if m else default
+
+
+def _strict_px(raw: str | None) -> float | None:
+    """Parse a single plain pixel coordinate/length; return None for %, em, coordinate lists, or invalid text."""
+    if raw is None:
+        return None
+    m = _STRICT_PX_RE.match(raw)
+    return float(m.group(1)) if m else None
 
 
 def _style_prop(node: ET.Element, name: str) -> str | None:
@@ -168,8 +180,17 @@ def _estimate_text_box(node: ET.Element, ox: float, oy: float) -> tuple[float, f
     fs = _num(_style_prop(node, "font-size"), 18.0)
     x = ox + _num(node.get("x"), 0.0)
     y = oy + _num(node.get("y"), 0.0)
-    # Estimate width conservatively
-    width = sum(fs * (1.0 if ord(ch) > 127 else 0.58) for ch in text)
+    tspans = [c for c in node if c.tag.split("}")[-1].lower() == "tspan"]
+    if tspans:
+        line_texts = ["".join(t.itertext()).strip() for t in tspans if "".join(t.itertext()).strip()]
+        width = max(
+            (sum(fs * (1.0 if ord(ch) > 127 else 0.58) for ch in lt) for lt in line_texts),
+            default=0.0,
+        )
+        total_dy = sum(_strict_px(t.get("dy")) or 0.0 for t in tspans if t.get("dy") is not None)
+    else:
+        width = sum(fs * (1.0 if ord(ch) > 127 else 0.58) for ch in text)
+        total_dy = 0.0
     anchor = (_style_prop(node, "text-anchor") or "start").lower()
     if anchor == "middle":
         x1, x2 = x - width / 2.0, x + width / 2.0
@@ -177,16 +198,78 @@ def _estimate_text_box(node: ET.Element, ox: float, oy: float) -> tuple[float, f
         x1, x2 = x - width, x
     else:
         x1, x2 = x, x + width
-    y1, y2 = y - fs * 0.85, y + fs * 0.2
+    y1, y2 = y - fs * 0.85, y + max(0.0, total_dy) + fs * 0.2
     return (x1, y1, x2, y2)
 
 
-def _check_solid_contrast_on_svg(root: ET.Element, canvas_w: float, canvas_h: float) -> list[dict[str, Any]]:
+def _tspan_layout_is_uncertain(node: ET.Element, parent_fg: str | None) -> bool:
+    """Return True if <text>/<tspan> has non-px coordinates, coordinate lists, or varying child position/style."""
+    for attr in ("x", "y"):
+        raw = node.get(attr)
+        if raw is not None and _strict_px(raw) is None:
+            return True
+    for attr in ("dx", "dy"):
+        raw = node.get(attr)
+        if raw is not None:
+            val = _strict_px(raw)
+            if val is None or abs(val) > 1e-6:
+                return True
+    parent_fs_raw = _style_prop(node, "font-size")
+    if parent_fs_raw is not None and _strict_px(parent_fs_raw) is None:
+        return True
+
+    children = list(node)
+    if not children:
+        return False
+    if (node.text or "").strip():
+        return True
+    base_x = _strict_px(node.get("x"))
+    parent_fs = _strict_px(parent_fs_raw) if parent_fs_raw is not None else 18.0
+    parent_anchor = (_style_prop(node, "text-anchor") or "start").lower()
+    for child in children:
+        if child.tag.split("}")[-1].lower() != "tspan" or len(child) > 0 or (child.tail or "").strip():
+            return True
+        if child.get("y") is not None or child.get("transform") or child.get("visibility") or child.get("display"):
+            return True
+        if child.get("dx") is not None:
+            cdx = _strict_px(child.get("dx"))
+            if cdx is None or abs(cdx) > 1e-6:
+                return True
+        if child.get("dy") is not None:
+            cdy = _strict_px(child.get("dy"))
+            if cdy is None or cdy < 0:
+                return True
+        if child.get("x") is not None:
+            cx = _strict_px(child.get("x"))
+            if cx is None or base_x is None or abs(cx - base_x) > 1e-6:
+                return True
+        c_fill = _style_prop(child, "fill")
+        if c_fill is not None and _norm_hex(c_fill) != parent_fg:
+            return True
+        if _opacity(child, 1.0) < 0.99:
+            return True
+        c_fs = _style_prop(child, "font-size")
+        if c_fs is not None:
+            cfs = _strict_px(c_fs)
+            if cfs is None or abs(cfs - parent_fs) > 1e-6:
+                return True
+        c_anchor = _style_prop(child, "text-anchor")
+        if c_anchor is not None and c_anchor.lower() != parent_anchor:
+            return True
+    return False
+
+
+def _check_solid_contrast_on_svg(
+    root: ET.Element, canvas_w: float, canvas_h: float
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
     """Block ONLY 100%-certain solid-fill low-contrast text (< 3.0). Zero false positives on complex/gradient/photo/diagonal BGs."""
     layers: list[_Layer] = []
     errors: list[dict[str, Any]] = []
+    checked_count = 0
+    total_text_count = 0
 
     def walk(node: ET.Element, ox: float, oy: float, inherited_op: float, inherited_complex: bool) -> None:
+        nonlocal checked_count, total_text_count
         tag = node.tag.split("}")[-1].lower()
         if tag == "defs" or node.get("visibility") == "hidden" or node.get("display") == "none":
             return
@@ -240,7 +323,9 @@ def _check_solid_contrast_on_svg(root: ET.Element, canvas_w: float, canvas_h: fl
         elif tag == "text":
             fg_hex = _norm_hex(_style_prop(node, "fill"))
             tbox = _estimate_text_box(node, cx, cy)
-            if fg_hex and tbox and op >= 0.99 and not is_complex:
+            if tbox is not None:
+                total_text_count += 1
+            if fg_hex and tbox and op >= 0.99 and not is_complex and not _tspan_layout_is_uncertain(node, fg_hex):
                 # Find the topmost layer that intersects the text bbox
                 resolved_bg: str | None = None
                 for layer in reversed(layers):
@@ -257,6 +342,7 @@ def _check_solid_contrast_on_svg(root: ET.Element, canvas_w: float, canvas_h: fl
                     resolved_bg = None
                     break
                 if resolved_bg is not None:
+                    checked_count += 1
                     ratio = contrast_ratio(fg_hex, resolved_bg)
                     if ratio < 3.0:
                         snippet = "".join(node.itertext()).strip()[:32]
@@ -273,7 +359,7 @@ def _check_solid_contrast_on_svg(root: ET.Element, canvas_w: float, canvas_h: fl
             walk(child, cx, cy, op, is_complex)
 
     walk(root, 0.0, 0.0, 1.0, False)
-    return errors
+    return errors, {"checked": checked_count, "total": total_text_count}
 
 
 def preflight_svg(
@@ -332,7 +418,8 @@ def preflight_svg(
         errors.append({"code": "GRADIENT_ERROR", "message": g_err})
 
     # Solid-only low contrast check (< 3.0)
-    errors.extend(_check_solid_contrast_on_svg(root, w or 1280.0, h or 720.0))
+    contrast_errors, contrast_coverage = _check_solid_contrast_on_svg(root, w or 1280.0, h or 720.0)
+    errors.extend(contrast_errors)
 
     # Native slots check (including video aspect ratio > 5% warning)
     native_slots = (slide_spec or {}).get("native_slots") or {}
@@ -378,11 +465,22 @@ def preflight_svg(
             }
         )
 
-    return {"ok": len(errors) == 0, "file": str(path), "errors": errors, "warnings": warnings}
+    return {
+        "ok": len(errors) == 0,
+        "file": str(path),
+        "solid_contrast_coverage": contrast_coverage,
+        "errors": errors,
+        "warnings": warnings,
+    }
 
 
-def preflight_deck(deck_dir: str | Path) -> dict[str, Any]:
-    """Validate spec.json schema + run preflight on all non-preserved slides."""
+def preflight_deck(
+    deck_dir: str | Path,
+    *,
+    slides: str | Sequence[int] | None = None,
+    pilot: bool = False,
+) -> dict[str, Any]:
+    """Validate spec.json schema + run preflight on selected non-preserved slides."""
     deck = Path(deck_dir).expanduser().resolve()
     spec_path = deck / "spec.json" if (deck / "spec.json").is_file() else deck / "03_spec.json"
     if not spec_path.is_file():
@@ -398,25 +496,53 @@ def preflight_deck(deck_dir: str | Path) -> dict[str, Any]:
     if schema_errors:
         return {"ok": False, "errors": schema_errors, "warnings": []}
 
+    try:
+        selected_entries, _ = _select_slides(spec, slides=slides, pilot=pilot)
+    except (BuildError, ValueError) as exc:
+        return {"ok": False, "errors": [{"code": "SLIDE_SELECTION_ERROR", "message": str(exc)}], "warnings": []}
+
     slides_dir = deck / "slides" if (deck / "slides").is_dir() else deck / "04_slides"
     canvas = (int(spec["canvas"]["width_px"]), int(spec["canvas"]["height_px"]))
     all_errors: list[dict[str, Any]] = []
     all_warnings: list[dict[str, Any]] = []
+    slides_checked: list[int] = []
+    total_contrast_checked = 0
+    total_text_nodes = 0
+    uncovered_slides: list[int] = []
 
-    for entry in spec["slides"]:
+    for entry in selected_entries:
         if entry.get("preserve_original"):
             continue
+        snum = int(entry["slide_number"])
+        slides_checked.append(snum)
         svg_name = entry.get("output_svg")
         if not svg_name:
-            all_errors.append({"slide_number": entry["slide_number"], "code": "MISSING_SVG", "message": "output_svg required for non-preserved slide"})
+            all_errors.append({"slide_number": snum, "code": "MISSING_SVG", "message": "output_svg required for non-preserved slide"})
             continue
         res = preflight_svg(slides_dir / svg_name, expected_canvas=canvas, slide_spec=entry, deck_dir=deck)
+        cov = res.get("solid_contrast_coverage") or {}
+        c_checked = int(cov.get("checked", 0))
+        c_total = int(cov.get("total", 0))
+        total_contrast_checked += c_checked
+        total_text_nodes += c_total
+        if c_total > 0 and c_checked == 0:
+            uncovered_slides.append(snum)
         for err in res["errors"]:
-            all_errors.append({"slide_number": entry["slide_number"], **err})
+            all_errors.append({"slide_number": snum, **err})
         for warn in res["warnings"]:
-            all_warnings.append({"slide_number": entry["slide_number"], **warn})
+            all_warnings.append({"slide_number": snum, **warn})
 
-    return {"ok": len(all_errors) == 0, "errors": all_errors, "warnings": all_warnings}
+    return {
+        "ok": len(all_errors) == 0,
+        "slides_checked": slides_checked,
+        "solid_contrast_coverage": {
+            "checked": total_contrast_checked,
+            "total": total_text_nodes,
+            "uncovered_slides": uncovered_slides,
+        },
+        "errors": all_errors,
+        "warnings": all_warnings,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -447,15 +573,28 @@ def append_revision_directive(deck_dir: str | Path, directive: str) -> Path:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("target", type=Path, help="Deck directory or single .svg file")
+    grp = parser.add_mutually_exclusive_group()
+    grp.add_argument("--slides", help="Slide numbers/ranges for deck preflight, e.g. 1,4,7")
+    grp.add_argument("--pilot", action="store_true", help="Preflight pilot_slides only")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     target = args.target.expanduser().resolve()
-    res = preflight_svg(target) if target.is_file() else preflight_deck(target)
+    if target.is_file():
+        if args.pilot or args.slides:
+            print("ERROR: --pilot and --slides require a deck directory, not a single SVG", file=sys.stderr)
+            return 2
+        res = preflight_svg(target)
+    else:
+        res = preflight_deck(target, slides=args.slides, pilot=args.pilot)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
         status = "PASS" if res["ok"] else "FAIL"
-        print(f"[{status}] errors={len(res['errors'])} warnings={len(res['warnings'])}")
+        cov = res.get("solid_contrast_coverage")
+        cov_str = f" solid_contrast_checked={cov['checked']}/{cov['total']}" if cov else ""
+        print(f"[{status}] errors={len(res['errors'])} warnings={len(res['warnings'])}{cov_str}")
+        if cov and cov.get("uncovered_slides"):
+            print(f"  INFO  solid_contrast uncovered slides (inspect in rendered PNGs): {cov['uncovered_slides']}")
         for item in res["errors"]:
             print(f"  ERROR [{item['code']}] {item['message']}", file=sys.stderr)
         for item in res["warnings"]:

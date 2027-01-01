@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
@@ -283,3 +284,120 @@ def test_11_build_retries_transient_windows_lock(tmp_path: Path, monkeypatch: py
     with pytest.raises(ValueError, match="bad input"):
         build_pptx._retry_transient_lock(fail_value_error)
     assert non_lock_calls["n"] == 1
+
+
+def test_12_inspect_pptx_per_slide_raster_before_and_after_table(tmp_path: Path) -> None:
+    img_path = tmp_path / "full.png"
+    Image.new("RGB", (1280, 720), "#334155").save(img_path)
+
+    def build_pair(raster_first: bool, out_path: Path) -> Path:
+        prs = Presentation()
+        prs.slide_width = 1280 * build_pptx.EMU_PER_PX
+        prs.slide_height = 720 * build_pptx.EMU_PER_PX
+        blank = prs.slide_layouts[6]
+        order = ("raster", "table") if raster_first else ("table", "raster")
+        for kind in order:
+            slide = prs.slides.add_slide(blank)
+            if kind == "raster":
+                slide.shapes.add_picture(str(img_path), 0, 0, width=prs.slide_width, height=prs.slide_height)
+            else:
+                tbl = slide.shapes.add_table(2, 2, 100000, 100000, 4000000, 1000000).table
+                tbl.cell(0, 0).text = "指标"
+                tbl.cell(0, 1).text = "数值"
+                tbl.cell(1, 0).text = "营收"
+                tbl.cell(1, 1).text = "100"
+        prs.save(str(out_path))
+        return out_path
+
+    before_metrics = build_pptx.inspect_pptx(build_pair(True, tmp_path / "raster_before_table.pptx"))
+    after_metrics = build_pptx.inspect_pptx(build_pair(False, tmp_path / "raster_after_table.pptx"))
+
+    for metrics in (before_metrics, after_metrics):
+        assert metrics["slide_count"] == 2
+        assert metrics["total_tables"] == 1
+        assert metrics["full_page_raster_images"] == 1
+        assert metrics["is_native_editable"] is False
+
+
+def test_13_build_leftovers_and_qa_render_labels_and_review_hash(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deck = tmp_path / "deck_qa_p1"
+    for n in (1, 2):
+        _write_svg(
+            deck / "slides" / f"slide_0{n}.svg",
+            f'<rect width="1280" height="720" fill="#FFFFFF"/>'
+            f'<text x="80" y="120" font-size="36" fill="#0F172A">第 {n} 页测试标题</text>'
+            f'<text x="80" y="200" font-size="22" fill="#475569">正文内容 {n}</text>',
+        )
+    spec = _minimal_spec(
+        [
+            {"slide_number": 1, "output_svg": "slide_01.svg", "action_title": "第 1 页"},
+            {"slide_number": 2, "output_svg": "slide_02.svg", "action_title": "第 2 页"},
+        ]
+    )
+    (deck / "spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Simulate both foreign-PID and own-PID leftover .pptx-build-* dirs in output/ — must ONLY report, NEVER delete
+    stale_dir = deck / "output" / ".pptx-build-99999-stale"
+    own_dir = deck / "output" / f".pptx-build-{os.getpid()}-own"
+    for d in (stale_dir, own_dir):
+        d.mkdir(parents=True)
+        (d / "leftover.xml").write_text("<x/>", encoding="utf-8")
+
+    built = build_pptx.build_deck(deck, backup=False)
+    assert ".pptx-build-99999-stale" in built["leftover_build_dirs"]
+    assert own_dir.name in built["leftover_build_dirs"]
+    assert (stale_dir / "leftover.xml").is_file()
+    assert (own_dir / "leftover.xml").is_file()
+
+    # Mock COM export and capture labels passed to make_contact_sheet
+    captured_labels: list = []
+    real_sheet = qa_render.make_contact_sheet
+
+    def spy_sheet(paths, output, title, renderer, labels=None):
+        captured_labels.append(labels)
+        return real_sheet(paths, output, title, renderer, labels=labels)
+
+    def fake_com(engine, source, pages, width, height, timeout, *, steps=None):
+        for i in (1, 2):
+            img = Image.new("RGB", (width, height), "#F8FAFC")
+            img.putpixel((10, 10), (15, 118, 110))
+            img.save(pages / f"slide_0{i}.png")
+
+    monkeypatch.setattr(qa_render, "render_com", fake_com)
+    monkeypatch.setattr(qa_render, "make_contact_sheet", spy_sheet)
+
+    qa_out = deck / "qa" / "pilot"
+    rep1 = qa_render.render_qa(built["pptx_path"], out_dir=qa_out, renderer="wps", labels="1,4")
+    assert captured_labels[-1] == ["1", "4"]
+    assert rep1["labels"] == ["1", "4"]
+
+    review_path = qa_out / "review.md"
+    review_text_1 = review_path.read_text(encoding="utf-8")
+    assert rep1["pptx_sha256"] in review_text_1
+
+    # Add human review comments and re-render identical PPTX -> must NOT add stale banner
+    custom_note = "\n- 人工审阅意见：第 04 页表格对齐良好。\n"
+    review_path.write_text(review_text_1 + custom_note, encoding="utf-8")
+    qa_render.render_qa(built["pptx_path"], out_dir=qa_out, renderer="wps", labels="1,4")
+    same_text = review_path.read_text(encoding="utf-8")
+    assert not same_text.startswith("> [待复核]")
+    assert "人工审阅意见：第 04 页表格对齐良好。" in same_text
+
+    # Modify slide 1 and rebuild -> new SHA-256 -> re-render inserts top [待复核] banner and preserves notes
+    _write_svg(
+        deck / "slides" / "slide_01.svg",
+        '<rect width="1280" height="720" fill="#FFFFFF"/>'
+        '<text x="80" y="120" font-size="36" fill="#0F172A">第 1 页更新后标题</text>'
+        '<text x="80" y="200" font-size="22" fill="#475569">更新后正文</text>',
+    )
+    built2 = build_pptx.build_deck(deck, backup=False)
+    rep2 = qa_render.render_qa(built2["pptx_path"], out_dir=qa_out, renderer="wps", labels="1,4")
+    assert rep2["pptx_sha256"] != rep1["pptx_sha256"]
+
+    stale_text = review_path.read_text(encoding="utf-8")
+    first_line = stale_text.splitlines()[0]
+    assert first_line.startswith("> [待复核]")
+    assert rep2["pptx_sha256"] in first_line
+    assert "人工审阅意见：第 04 页表格对齐良好。" in stale_text
