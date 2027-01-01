@@ -10,12 +10,13 @@ import json
 import math
 import multiprocessing
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any
+from typing import Any, Sequence
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -408,13 +409,31 @@ def make_contact_sheet(paths: list[Path], output: Path, title: str, renderer: st
     sheet.save(output)
 
 
+_REVIEW_STALE_RE = re.compile(r"^>\s*\[待复核\]\s*PPTX\s*已更新为\s*`?([0-9a-fA-F]{64})`?")
+_REVIEW_HASH_RE = re.compile(r"^-\s*PPTX SHA-256:\s*`?([0-9a-fA-F]{64})`?", re.MULTILINE)
+
+
+def _parse_labels(labels: str | Sequence[Any] | None, count: int) -> list[str] | None:
+    if labels is None:
+        return None
+    if isinstance(labels, str):
+        parsed = [tok.strip() for tok in labels.split(",") if tok.strip()]
+    else:
+        parsed = [str(tok).strip() for tok in labels if str(tok).strip()]
+    if len(parsed) != count:
+        raise ValueError(f"labels count ({len(parsed)}) does not match slide count ({count})")
+    return parsed
+
+
 def _write_review_template(out: Path, report: dict[str, Any]) -> Path:
     review_path = out / "review.md"
+    new_hash = str(report.get("pptx_sha256") or "")
     if not review_path.exists():
         lines = [
             f"# Visual QA Review ({report['renderer']})",
             "",
             f"- Source: `{report['pptx_path']}`",
+            f"- PPTX SHA-256: `{new_hash}`",
             f"- Rendered at: `{report['rendered_at']}`",
             f"- Slides: `{report['slide_count']}`",
             "",
@@ -429,6 +448,23 @@ def _write_review_template(out: Path, report: dict[str, Any]) -> Path:
             "",
         ]
         write_text(review_path, "\n".join(lines))
+        return review_path
+
+    if new_hash:
+        existing = review_path.read_text(encoding="utf-8")
+        first_line, sep, rest = existing.partition("\n")
+        stale_match = _REVIEW_STALE_RE.match(first_line)
+        hash_match = _REVIEW_HASH_RE.search(existing)
+        prev_hash = (
+            stale_match.group(1) if stale_match else (hash_match.group(1) if hash_match else "")
+        )
+        if prev_hash.casefold() != new_hash.casefold():
+            banner = f"> [待复核] PPTX 已更新为 `{new_hash}`"
+            if stale_match:
+                updated = f"{banner}{sep}{rest}"
+            else:
+                updated = f"{banner}\n\n{existing}"
+            write_text(review_path, updated)
     return review_path
 
 
@@ -441,6 +477,7 @@ def render_qa(
     height: int = 1080,
     timeout: float | None = None,
     capture_steps: bool = False,
+    labels: str | Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Render every slide of a PPTX to PNG, build contact_sheet.png, and scaffold review.md."""
     from pptx import Presentation
@@ -461,6 +498,7 @@ def render_qa(
     count = len(prs.slides)
     if count == 0:
         raise ValueError("Presentation has no slides")
+    parsed_labels = _parse_labels(labels, count)
 
     steps = [count_slide_clicks(s.element) for s in prs.slides] if capture_steps else None
     if capture_steps:
@@ -519,7 +557,7 @@ def render_qa(
             )
 
         sheet_path = out / "contact_sheet.png"
-        make_contact_sheet(final_pngs, sheet_path, deck_pptx.stem, ENGINES[chosen_engine])
+        make_contact_sheet(final_pngs, sheet_path, deck_pptx.stem, ENGINES[chosen_engine], labels=parsed_labels)
 
         playback_frames: list[str] = []
         if capture_steps and steps is not None:
@@ -549,6 +587,7 @@ def render_qa(
         "rendered_at": datetime.now(timezone.utc).isoformat(),
         "slide_count": count,
         "contact_sheet_path": str(sheet_path),
+        "labels": parsed_labels,
         "pages": pages_meta,
         "playback_frames": playback_frames,
     }
@@ -566,6 +605,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--timeout", type=float)
+    parser.add_argument("--labels", help="Comma-separated slide labels for contact sheet, e.g. 1,4,7")
     parser.add_argument("--capture-steps", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
@@ -578,6 +618,7 @@ def main(argv: list[str] | None = None) -> int:
             height=args.height,
             timeout=args.timeout,
             capture_steps=args.capture_steps,
+            labels=args.labels,
         )
     except Exception as exc:
         if args.json:

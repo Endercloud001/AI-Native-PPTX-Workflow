@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sys
 from typing import Any, Iterable, Mapping, Sequence
 
 from PIL import ImageFont
@@ -13,9 +14,12 @@ from PIL import ImageFont
 from scripts.ppt_master_runtime import font_is_installed, get_installed_windows_fonts
 
 _WEIGHTS = {
+    "thin": 100, "extralight": 200, "ultralight": 200,
     "regular": 400, "normal": 400, "book": 400, "light": 300, "medium": 500,
-    "semibold": 600, "demibold": 600, "bold": 700, "extrabold": 800, "black": 900,
+    "semibold": 600, "demibold": 600, "bold": 700, "extrabold": 800, "black": 900, "heavy": 900,
 }
+_FONT_REG_SUFFIX_RE = re.compile(r"\s*\((?:TrueType|OpenType|All res|VGA res)[^)]*\)\s*$", re.IGNORECASE)
+_WARNED_MISSING_FONTS: set[str] = set()
 _WORD_RE = re.compile(r"[A-Za-z0-9]+(?:[._/%+-][A-Za-z0-9]+)*|\r\n|[\r\n]|.")
 _NO_LINE_START = set("，。！？、；：）】」』》〉”’…,.?!;:)]}%％‰")
 _NO_LINE_END = set("（【「『《〈“‘([{")
@@ -132,12 +136,15 @@ def resolve_preset(name: str = "obsidian-teal", *, installed_fonts: Iterable[str
     return {"name": preset["name"], "palette": dict(preset["palette"]), "fonts": fonts}
 
 
-def _find_font_file(family: str) -> list[Path]:
+def _find_font_entries(family: str) -> list[tuple[Path, list[str]]]:
     if os.name != "nt":
         return []
     import winreg
 
-    paths: list[Path] = []
+    wanted = " ".join(family.split()).casefold()
+    if not wanted:
+        return []
+    ranked: list[tuple[int, Path, list[str]]] = []
     for hive, folder in (
         (winreg.HKEY_CURRENT_USER, Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Windows/Fonts"),
         (winreg.HKEY_LOCAL_MACHINE, Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"),
@@ -146,37 +153,74 @@ def _find_font_file(family: str) -> list[Path]:
             with winreg.OpenKey(hive, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
                 for i in range(winreg.QueryInfoKey(key)[1]):
                     label, filename, _ = winreg.EnumValue(key, i)
-                    if isinstance(filename, str) and family.casefold() in label.casefold():
-                        p = Path(filename) if Path(filename).is_absolute() else folder / filename
-                        if p.is_file():
-                            paths.append(p)
+                    if not isinstance(filename, str):
+                        continue
+                    clean_label = _FONT_REG_SUFFIX_RE.sub("", label)
+                    parts = [" ".join(part.split()) for part in clean_label.split(" & ") if part.strip()]
+                    if not font_is_installed(family, parts):
+                        continue
+                    p = Path(filename) if Path(filename).is_absolute() else folder / filename
+                    if not p.is_file():
+                        continue
+                    rank = 0 if any(part.casefold() == wanted for part in parts) else 1
+                    ranked.append((rank, p, parts))
         except OSError:
             continue
-    return list(dict.fromkeys(paths))
+    ranked.sort(key=lambda item: item[0])
+    seen: set[Path] = set()
+    out: list[tuple[Path, list[str]]] = []
+    for _, p, parts in ranked:
+        if p not in seen:
+            seen.add(p)
+            out.append((p, parts))
+    return out
 
 
 def load_pil_font(family: str, size_px: float, weight: int = 400) -> ImageFont.FreeTypeFont | None:
-    """Resolve an installed TrueType/OpenType face matching family and weight."""
+    """Resolve an installed TrueType/OpenType face matching family (English or localized registry name) and weight."""
     size = max(6, round(float(size_px)))
-    candidates = _find_font_file(family)
+    entries = _find_font_entries(family)
     best: ImageFont.FreeTypeFont | None = None
     best_diff = 9999
-    for path in candidates:
+
+    def consider(font: ImageFont.FreeTypeFont) -> bool:
+        nonlocal best, best_diff
+        _, variant = font.getname()
+        w = _WEIGHTS.get(variant.casefold().replace(" ", ""), 400)
+        diff = abs(w - weight)
+        if diff < best_diff:
+            best = font
+            best_diff = diff
+        return diff == 0
+
+    for path, parts in entries:
+        faces: list[tuple[int, ImageFont.FreeTypeFont]] = []
         for idx in range(4):
             try:
-                font = ImageFont.truetype(str(path), size, index=idx)
+                faces.append((idx, ImageFont.truetype(str(path), size, index=idx)))
             except OSError:
                 break
-            fname, variant = font.getname()
-            if fname.casefold() != family.casefold() and family.casefold() not in fname.casefold():
-                continue
-            w = _WEIGHTS.get(variant.casefold().replace(" ", ""), 400)
-            diff = abs(w - weight)
-            if diff < best_diff:
-                best = font
-                best_diff = diff
-                if diff == 0:
+        if not faces:
+            continue
+        name_matched = [font for _, font in faces if font_is_installed(family, [font.getname()[0]])]
+        if name_matched:
+            for font in name_matched:
+                if consider(font):
                     return font
+            continue
+        # Localized registry hit (e.g. Chinese registry name whose TTF/OTF name table returns English family)
+        if len(faces) == 1:
+            if consider(faces[0][1]):
+                return faces[0][1]
+        else:
+            part_idx = next((i for i, p in enumerate(parts) if font_is_installed(family, [p])), 0)
+            chosen = faces[part_idx][1] if part_idx < len(faces) else faces[0][1]
+            if consider(chosen):
+                return chosen
+
+    if best is None and family and family not in _WARNED_MISSING_FONTS:
+        _WARNED_MISSING_FONTS.add(family)
+        print(f"[slide_kit] PIL font {family!r} not found; falling back to glyph estimate", file=sys.stderr)
     return best
 
 
@@ -282,6 +326,38 @@ def center_in_box(
     )
 
 
+def multiline_text(
+    lines: Sequence[str],
+    *,
+    x: float,
+    y: float,
+    line_height_px: float,
+    family: str = "Microsoft YaHei",
+    size_px: float = 18.0,
+    fill: str = "#0F172A",
+    weight: int = 400,
+    align: str = "left",
+    element_id: str | None = None,
+    indent: str = "",
+) -> str:
+    """Emit a single reflowable SVG <text> using positional <tspan> lines for text_flow='reflow'."""
+    if not lines:
+        return ""
+    id_attr = f' id="{escape(element_id, quote=True)}"' if element_id else ""
+    fw = f' font-weight="{weight}"' if weight != 400 else ""
+    anchor = ' text-anchor="middle"' if align == "center" else (' text-anchor="end"' if align == "right" else "")
+    head = (
+        f'{indent}<text{id_attr} x="{x:.1f}" y="{y:.1f}"{anchor} '
+        f'font-family="{escape(family, quote=True)}" font-size="{size_px:g}"{fw} fill="{fill}">'
+    )
+    if len(lines) == 1:
+        return f"{head}{escape(lines[0])}</text>"
+    spans = [f'<tspan x="{x:.1f}">{escape(lines[0])}</tspan>']
+    for line in lines[1:]:
+        spans.append(f'<tspan x="{x:.1f}" dy="{line_height_px:g}">{escape(line)}</tspan>')
+    return f"{head}{''.join(spans)}</text>"
+
+
 def format_hanging_quote(
     quote: str,
     *,
@@ -300,17 +376,12 @@ def format_hanging_quote(
     lines = wrap_cjk_text(f"{clean}”", max_width_px, family=family, size_px=size_px)
     hang_x = x - size_px * 0.55
     parts = [
-        f'<g class="hanging-quote">',
+        '<g class="hanging-quote">',
         f'  <text x="{hang_x:.1f}" y="{y:.1f}" font-family="{escape(family, quote=True)}" '
         f'font-size="{size_px:g}" font-weight="700" fill="{quote_color}">“</text>',
+        multiline_text(lines, x=x, y=y, line_height_px=lh, family=family, size_px=size_px, fill=fill, indent="  "),
+        "</g>",
     ]
-    for i, line in enumerate(lines):
-        ly = y + i * lh
-        parts.append(
-            f'  <text x="{x:.1f}" y="{ly:.1f}" font-family="{escape(family, quote=True)}" '
-            f'font-size="{size_px:g}" fill="{fill}">{escape(line)}</text>'
-        )
-    parts.append("</g>")
     return "\n".join(parts)
 
 
@@ -333,7 +404,7 @@ def asymmetric_cover(
     bg_dark = pal.get("bg_dark", "#0F172A")
     accent = pal["accent_primary"]
     accent2 = pal.get("accent_secondary", "#1D4ED8")
-    title_lines = wrap_cjk_text(title, 760, family=fonts["heading"], size_px=48, weight=700)
+    title_lines = wrap_cjk_text(title, 760, family=fonts["heading"], size_px=48, weight=700)[:3]
     parts = [
         f'<rect width="1280" height="720" fill="{bg_dark}"/>',
         f'<polygon points="920,0 1280,0 1280,720 820,720" fill="{accent}"/>',
@@ -345,19 +416,18 @@ def asymmetric_cover(
             f'<text x="104" y="168" font-family="{escape(fonts["data"], quote=True)}" '
             f'font-size="16" font-weight="700" letter-spacing="2" fill="#94A3B8">{escape(kicker.upper())}</text>'
         )
-    for i, line in enumerate(title_lines[:3]):
+    if title_lines:
         parts.append(
-            f'<text x="104" y="{232 + i * 64}" font-family="{escape(fonts["heading"], quote=True)}" '
-            f'font-size="48" font-weight="700" fill="#FFFFFF">{escape(line)}</text>'
+            multiline_text(title_lines, x=104, y=232, line_height_px=64, family=fonts["heading"], size_px=48, weight=700, fill="#FFFFFF")
         )
-    sub_y = 248 + len(title_lines[:3]) * 64
-    for i, line in enumerate(wrap_cjk_text(subtitle, 720, family=fonts["body"], size_px=22)[:2]):
+    sub_y = 248 + len(title_lines) * 64
+    sub_lines = wrap_cjk_text(subtitle, 720, family=fonts["body"], size_px=22)[:2]
+    if sub_lines:
         parts.append(
-            f'<text x="104" y="{sub_y + i * 34}" font-family="{escape(fonts["body"], quote=True)}" '
-            f'font-size="22" fill="#CBD5E1">{escape(line)}</text>'
+            multiline_text(sub_lines, x=104, y=sub_y, line_height_px=34, family=fonts["body"], size_px=22, fill="#CBD5E1")
         )
     if meta:
-        parts.append(f'<line x1="104" y1="610" x2="760" y2="610" stroke="#334155" stroke-width="1"/>')
+        parts.append('<line x1="104" y1="610" x2="760" y2="610" stroke="#334155" stroke-width="1"/>')
         parts.append(
             f'<text x="104" y="648" font-family="{escape(fonts["body"], quote=True)}" '
             f'font-size="16" fill="#94A3B8">{escape(meta)}</text>'
@@ -450,11 +520,18 @@ def dual_compare(
         for item in items:
             wrapped = wrap_cjk_text(item, col_w - 72, family=fonts["body"], size_px=17)
             parts.append(f'  <circle cx="{cx + 34}" cy="{cur_y - 6}" r="4" fill="{bar_color}"/>')
-            for j, line in enumerate(wrapped):
-                parts.append(
-                    f'  <text x="{cx + 50}" y="{cur_y + j * 26}" font-family="{escape(fonts["body"], quote=True)}" '
-                    f'font-size="17" fill="{pal["text_primary"]}">{escape(line)}</text>'
+            parts.append(
+                multiline_text(
+                    wrapped,
+                    x=cx + 50,
+                    y=cur_y,
+                    line_height_px=26,
+                    family=fonts["body"],
+                    size_px=17,
+                    fill=pal["text_primary"],
+                    indent="  ",
                 )
+            )
             cur_y += len(wrapped) * 26 + 18
     parts.append("</g>")
     return "\n".join(parts)
@@ -487,10 +564,19 @@ def stage_timeline(stages: Sequence[tuple[str, str]], *, y: float = 210, preset:
             f'  <text x="{cx + 18:.1f}" y="{y + 108}" font-family="{escape(fonts["heading"], quote=True)}" '
             f'font-size="19" font-weight="700" fill="{pal["text_primary"]}">{escape(title)}</text>'
         )
-        for j, line in enumerate(wrap_cjk_text(desc, card_w - 36, family=fonts["body"], size_px=15)[:5]):
+        desc_lines = wrap_cjk_text(desc, card_w - 36, family=fonts["body"], size_px=15)[:5]
+        if desc_lines:
             parts.append(
-                f'  <text x="{cx + 18:.1f}" y="{y + 144 + j * 25}" font-family="{escape(fonts["body"], quote=True)}" '
-                f'font-size="15" fill="{pal["text_secondary"]}">{escape(line)}</text>'
+                multiline_text(
+                    desc_lines,
+                    x=cx + 18,
+                    y=y + 144,
+                    line_height_px=25,
+                    family=fonts["body"],
+                    size_px=15,
+                    fill=pal["text_secondary"],
+                    indent="  ",
+                )
             )
     parts.append("</g>")
     return "\n".join(parts)

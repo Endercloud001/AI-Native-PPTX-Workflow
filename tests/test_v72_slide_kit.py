@@ -4,12 +4,13 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import zipfile
 from xml.etree import ElementTree as ET
 
 from PIL import Image, ImageDraw
 import pytest
 
-from scripts import build_pptx, preflight, slide_kit
+from scripts import build_pptx, ppt_master_runtime, preflight, slide_kit
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Requires Windows TrueType font registry")
@@ -126,3 +127,81 @@ def test_slide_kit_e2e_preflight_and_native_build(tmp_path: Path) -> None:
     assert built["slide_count"] == 3
     assert built["is_native_editable"] is True
     assert built["native_slots"]["charts"] == 1
+
+
+def test_multiline_components_reflow_to_single_wrappable_textbox(tmp_path: Path) -> None:
+    deck = tmp_path / "reflow_deck"
+    slides_dir = deck / "slides"
+    slides_dir.mkdir(parents=True)
+
+    c1 = slide_kit.SlideCanvas("obsidian-teal")
+    long_bullet = "通过单文本框自动换行与段落重排，普通用户在 WPS 中加长任意一句话都不必手工挪动下方多个独立文本框。"
+    long_quote = "“让每一页幻灯片既保持平面设计师的版式秩序，又能在 PowerPoint 和 WPS 中像原生段落一样顺畅修改。”"
+    c1.add(slide_kit.dual_compare("旧痛点", [long_bullet], "新方案", ["正文改用 tspan 配合 text_flow=reflow 输出可换行文本框。"], y=80, height=260, preset=c1.preset))
+    c1.add(slide_kit.format_hanging_quote(long_quote, x=120, y=420, max_width_px=420))
+    svg_content = c1.render()
+    assert "<tspan " in svg_content
+    (slides_dir / "slide_01.svg").write_text(svg_content, encoding="utf-8")
+
+    spec = {
+        "schema_version": "2.0",
+        "project_slug": "reflow-test",
+        "canvas": {"width_px": 1280, "height_px": 720, "aspect_ratio": "16:9"},
+        "theme": {
+            "palette": c1.preset["palette"],
+            "fonts": {"heading": "Microsoft YaHei", "body": "Microsoft YaHei"},
+        },
+        "slides": [{"slide_number": 1, "output_svg": "slide_01.svg", "layout_pattern": "closing"}],
+    }
+    (deck / "spec.json").write_text(json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    built = build_pptx.build_deck(deck)
+    A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+
+    with zipfile.ZipFile(built["pptx_path"]) as zf:
+        root = ET.fromstring(zf.read("ppt/slides/slide1.xml"))
+        wrappable_texts: list[str] = []
+        for sp in root.iter(f"{{{P_NS}}}sp"):
+            bp = sp.find(f".//{{{A_NS}}}bodyPr")
+            txt = "".join(t.text or "" for t in sp.iter(f"{{{A_NS}}}t")).strip()
+            if bp is not None and bp.get("wrap") == "square" and txt:
+                wrappable_texts.append(txt)
+
+    assert any(long_bullet in t for t in wrappable_texts), f"Expected reflowable bullet in one square-wrap box, got {wrappable_texts}"
+    assert any("普通用户" in t and "独立文本框" in t for t in wrappable_texts)
+    assert any("平面设计师" in t and "顺畅修改" in t for t in wrappable_texts)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Requires Windows font registry")
+def test_load_pil_font_localized_cjk_registry_and_missing_notice(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # 1. Direct _find_font_entries lookup rejects unrelated substrings (e.g. 'YaHei' != 'Microsoft YaHei')
+    arial_entries = slide_kit._find_font_entries("Arial")
+    assert arial_entries, "Expected Arial in Windows font registry"
+    assert slide_kit._find_font_entries("rial") == []
+    assert slide_kit._find_font_entries("YaHei") == []
+
+    # 2. Localized Chinese registry name pointing to a single-face TTF whose getname() is English
+    arial = arial_entries[0][0]
+    monkeypatch.setattr(
+        slide_kit,
+        "_find_font_entries",
+        lambda fam: [(arial, ["虚构中文注册名"])] if fam == "虚构中文注册名" else [],
+    )
+    resolved = slide_kit.load_pil_font("虚构中文注册名", 24)
+    assert resolved is not None
+
+    # 3. Missing font returns None and emits a brief stderr notice once
+    slide_kit._WARNED_MISSING_FONTS.discard("__DefinitelyMissingFont__")
+    assert slide_kit.load_pil_font("__DefinitelyMissingFont__", 24) is None
+    err = capsys.readouterr().err
+    assert "__DefinitelyMissingFont__" in err
+
+    # 4. Live host verification for installed CJK Source Han faces when present
+    monkeypatch.undo()
+    installed = ppt_master_runtime.get_installed_windows_fonts()
+    for fam in ("思源宋体 CN Heavy", "思源黑体 CN", "思源黑体 CN Bold"):
+        if ppt_master_runtime.font_is_installed(fam, installed):
+            assert slide_kit.load_pil_font(fam, 24) is not None, f"Installed CJK font {fam!r} failed load_pil_font()"

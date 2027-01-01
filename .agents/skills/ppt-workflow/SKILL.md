@@ -28,7 +28,7 @@ $py = ".\.venv\Scripts\python.exe"; $d = "decks\<slug>"
 
 - **单稿隔离**：只在 `$d` 内工作，严禁读取或复制其他 `decks/<other>/`；`third_party/ppt_master/` 只读不可改。
 - **两次停顿**：Gate 1 与 Gate 2 呈交后立即结束本轮等待用户自然语言回复（禁止任何轮询或后台定时唤醒）；无审批正则，确认后在 `state.json` 记 1 行状态即可继续。
-- **跨会话返工**：将用户修改要求逐条写入 `$d\revision.md`，终稿审图逐项核销。
+- **跨会话与手改稿返工**：将用户修改要求逐条写入 `$d\revision.md`，终稿审图逐项核销；若用户已在 PowerPoint/WPS 手改成品，先将手改稿放入 `$d\00_raw\`，在 `spec.json` 设顶层 `source_pptx` 对象（`{"path": "00_raw/...", "sha256": "..."}`），未改页标 `preserve_original: true` 与 `original_slide_index` 逐字节保真，仅重建需修改页（详见 `references/svg-and-native-slots.md`）。
 
 ## Stage 1 — 吸收资料、视频与可选模板
 
@@ -42,18 +42,19 @@ $py = ".\.venv\Scripts\python.exe"; $d = "decks\<slug>"
 
 ## Stage 2 — 撰写 `outline.md` 并过 Gate 1
 
-在 `$d\outline.md` 写出人类 10 秒能看懂的逐页方案：每页标题、核心论点、拟用版式、原生图表/表格/视频规划、以及局部改版中哪些原页保留。
+在 `$d\outline.md` 开头先用 3 行置顶核心取舍摘要（叙事主线、版式/模板取舍、史料与素材边界），再写出人类 10 秒能看懂的逐页方案：每页标题、核心论点、拟用版式、原生图表/表格/视频规划、以及局部改版中哪些原页保留。
 
 **GATE 1 — 暂停确认**：展示 `outline.md` 后立即停下等待用户自然语言回复。用户确认后在 `$d\state.json` 记录 `{"gate1_approved": true}` 并进入 Stage 3。
 
 ## Stage 3 — `spec.json`、2–3 页样页与 Gate 2
 
-按 `contracts/spec.schema.json` 编写 `$d\spec.json`（配色与本机已装字体配对参考 `references/design-taste-and-anti-slop.md` 与 `scripts/slide_kit.py`）。优先使用 `slide_kit.py` 的光学居中 `center_in_box`、中文折行 `wrap_cjk_text`、悬挂引号与商务组件撰写 2–3 页样页 `slides/slide_NN.svg`（自动跳过 `preserve_original` 原页）：
+按 `contracts/spec.schema.json` 编写 `$d\spec.json`（配色与本机已装字体配对参考 `references/design-taste-and-anti-slop.md` 与 `scripts/slide_kit.py`）；`speaker_notes` 只写讲者可直接念出口的讲稿，严禁夹带内部制作提示。优先使用 `slide_kit.py` 的光学居中 `center_in_box`、中文折行 `wrap_cjk_text`、多行 `<tspan>` 正文、悬挂引号与商务组件撰写 2–3 页样页 `slides/slide_NN.svg`（自动跳过 `preserve_original` 原页）：
 
 ```powershell
-& $py scripts\preflight.py $d
-& $py scripts\build_pptx.py $d --pilot --json
-& $py scripts\qa_render.py "$d\output\pilot.pptx" --out-dir "$d\qa\pilot" --renderer auto --json
+& $py scripts\preflight.py $d --pilot
+$pilot = & $py scripts\build_pptx.py $d --pilot --json | ConvertFrom-Json
+$labels = $pilot.slides_built -join ","
+& $py scripts\qa_render.py "$d\output\pilot.pptx" --out-dir "$d\qa\pilot" --labels $labels --renderer auto --json
 ```
 
 含 `choreography` 动效时改用 `--renderer wps --capture-steps`（见 `references/motion-and-playback.md`）。渲染后派 1 次新鲜只读视觉审稿查看 `contact_sheet.png` 与逐页 1920×1080 PNG，按 `references/visual-qa-checklist.md` 写入 `$d\qa\pilot\review.md` 并修复硬伤。
